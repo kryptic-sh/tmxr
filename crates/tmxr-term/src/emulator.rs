@@ -19,6 +19,26 @@ pub fn screen_size(screen: &vt1k::Screen) -> (u16, u16) {
     (rows.get(), cols.get())
 }
 
+/// The screen row input mark `mark` (as [`Hooks::input_mark`] keeps it) is
+/// on with `history` lines of history: `None` once it scrolled off the top,
+/// or where the history it counted is gone.
+fn input_mark_row((marked_history, row, _): (usize, u16, u16), history: usize) -> Option<usize> {
+    usize::from(row).checked_sub(history.checked_sub(marked_history)?)
+}
+
+/// Whether input mark `mark` is off the normal screen it marks, with
+/// `history` lines of history: on a row fewer rows took (they take those
+/// below the cursor first), or past the columns. Never while the alternate
+/// screen shows, which the normal screen keeps its size under until it
+/// goes.
+fn input_mark_off_screen(mark: (usize, u16, u16), screen: &vt1k::Screen, history: usize) -> bool {
+    if screen.alternate_screen() {
+        return false;
+    }
+    let (rows, cols) = screen_size(screen);
+    mark.2 > cols || input_mark_row(mark, history).is_some_and(|row| row >= usize::from(rows))
+}
+
 /// A screen dimension as vt1k takes it: at least 1, as tmux's
 /// `PANE_MINIMUM`.
 fn dimension(n: u16) -> NonZeroU16 {
@@ -512,14 +532,13 @@ impl Emulator {
     /// once the history is full (lines then scroll away uncounted, and the
     /// mark's row is no longer known).
     pub fn input_start(&self) -> Option<(u16, u16)> {
-        let (marked_history, row, col) = self.parser.callbacks().input_mark?;
+        let mark = self.parser.callbacks().input_mark?;
         let now = self.history_size();
-        let screen = self.parser.screen();
-        if screen.alternate_screen() || now >= self.scrollback || now < marked_history {
+        if self.parser.screen().alternate_screen() || now >= self.scrollback {
             return None;
         }
-        let row = usize::from(row).checked_sub(now - marked_history)?;
-        Some((u16::try_from(row).ok()?, col))
+        let row = input_mark_row(mark, now)?;
+        Some((u16::try_from(row).ok()?, mark.2))
     }
 
     /// Lines of history above the screen (tmux's `#{history_size}`).
@@ -539,6 +558,13 @@ impl Emulator {
     fn count_history(&mut self, resized: bool) {
         self.history = self.parser.screen().scrollback_len();
         self.stamp_history(resized);
+        // The input mark goes with its row, there once the normal screen
+        // shows again.
+        let screen = self.parser.screen();
+        let mark = self.parser.callbacks().input_mark;
+        if mark.is_some_and(|mark| input_mark_off_screen(mark, screen, self.history)) {
+            self.parser.callbacks_mut().input_mark = None;
+        }
     }
 
     /// Lines output scrolled into the history take the time now, as tmux's
@@ -1573,6 +1599,38 @@ mod tests {
         let mut small = Emulator::new(2, 20, 1);
         small.process(b"x\r\ny\r\nz\r\n$ \x1b]133;B\x07");
         assert_eq!(small.input_start(), None);
+        // Fewer rows take those below the cursor first, the mark's here:
+        // it goes with its row, and more rows again do not bring it back.
+        let mut e = Emulator::new(5, 20, 10);
+        e.process(b"\x1b[5;1H$ \x1b]133;B\x07\x1b[H");
+        assert_eq!(e.input_start(), Some((4, 2)));
+        e.resize(2, 20);
+        assert_eq!(e.input_start(), None);
+        e.resize(5, 20);
+        assert_eq!(e.input_start(), None);
+        // Resized under the alternate screen, the normal screen keeps its
+        // size until it shows again, and the mark is kept or dropped then
+        // as without the alternate screen.
+        for alternate in [false, true] {
+            let mut e = Emulator::new(5, 20, 10);
+            e.process(b"\x1b[5;1H$ \x1b]133;B\x07");
+            if alternate {
+                e.process(b"\x1b[?1049h");
+            }
+            e.resize(3, 20);
+            e.process(b"\x1b[?1049l");
+            assert_eq!(e.input_start(), Some((2, 2)), "alternate {alternate}");
+        }
+        let mut e = Emulator::new(5, 20, 10);
+        e.process(b"\x1b[5;1H$ \x1b]133;B\x07\x1b[H\x1b[?1049h");
+        e.resize(2, 20);
+        e.resize(5, 20);
+        e.process(b"\x1b[?1049l");
+        assert_eq!(e.input_start(), Some((4, 2)), "its row kept");
+        e.process(b"\x1b[?1049h");
+        e.resize(2, 20);
+        e.process(b"\x1b[?1049l");
+        assert_eq!(e.input_start(), None, "its row taken on leaving");
     }
 
     #[test]
