@@ -24,7 +24,7 @@ tmxr-proto = { path = "../crates/tmxr-proto" }
 tmxr-server = { path = "../crates/tmxr-server" }
 tmxr-term = { path = "../crates/tmxr-term" }
 ttyr = "0.3.0"
-vt1k = "0.1.1"
+vt1k = "0.2.2"
 
 [[bin]]
 name = "proto_frame"
