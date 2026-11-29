@@ -712,6 +712,52 @@ plan 18 sections here.
   phase 3's SID-named pipes and peer checks are the fix for holders; the
   server's own pipe would need the same.
 
+## Pane holders, plan 19 phase 2: parked (2026-11-29)
+
+- **The tmxr-term snapshot slice is parked on branch `park/holders-snapshot`**
+  (12ae0d7; four commits on `main` 6fc8486: the move to vt1k 0.2.2, the
+  input-mark fix with its CHANGELOG entry, `Emulator::is_idle` / `snapshot` /
+  `from_snapshot` in `crates/tmxr-term/src/emulator/snapshot.rs`, and the
+  `snapshot_load` / `snapshot_roundtrip` fuzz targets with seeds, regressions
+  and the golden snapshot). Two review rounds sent it back and every finding
+  from both is fixed; one Windows-only test expectation was then fixed too
+  (`a_snapshot_waits_for_the_output_to_be_idle` assumed the escape splitter is
+  in use; it now runs each case split and unsplit). Left to do: the full gate on
+  12ae0d7 (workspace nextest, per-commit `cargo metadata --locked` for both
+  manifests and `cargo check -p tmxr-term`, 60 s of each snapshot fuzz target),
+  a Windows nextest of tmxr-term, a third review round, then merge. The older
+  branch `holders-snapshot` (80abf8b) is a superseded copy pushed for a Windows
+  run; delete it once the parked branch lands.
+- **`Emulator::snapshot(&self)` clones the screen to see a pending rewrap**,
+  since vt1k only offers `take_reflow(&mut self)`. vt1k's next release is to add
+  `Screen::pending_reflow(&self)` (being written in the vt1k repo by the Windows
+  tmxr session, with the fix below); switch to it then.
+- **vt1k's `alternate_off` drops the rows its deferred resize loses** (vt1k
+  0.2.2 calls `resize_normal(size, |_| {})`), so with reflow on, history lines
+  lost when the alternate screen closes after a resize never reach tmxr's
+  `dropped` count, and prompt marks and history times can drift. Found by
+  reading; a fix is being written in vt1k, with a test not yet passing. tmxr
+  needs that vt1k release, then a test of its own.
+- **The alternate screen re-stamps history times** (existing behaviour, seen
+  while writing the snapshot): entering it truncates the history times and
+  leaving it stamps every history line with the current time, so `[1, 1, 0]`
+  became `[1795929296, 1795929296, 0]` in a probe. tmux keeps them.
+- **CI never shows tmxr-term's unit tests the bundled ConPTY.**
+  `bundled_conpty()` (`emulator.rs`) looks beside `current_exe()`, but the
+  `test-conpty` job runs `fetch-conpty.sh target/debug`, while test binaries
+  live elsewhere: `target/debug/deps`, or with cargo 1.100's build-dir layout
+  `target/debug/build/<pkg>/<hash>/out/` (found on Windows 11 by the Windows
+  tmxr session). So passthrough and rename paths never run against the bundled
+  ConPTY in CI. The fix has to place the files beside each test binary as found,
+  not in a fixed path.
+- **The fuzz crate does not build on Windows**
+  (`LNK1561: entry point must be defined` for every target: libfuzzer-sys
+  provides `main` only where it is supported), so the replay of seeds and
+  regressions is Linux-only, as CI runs it.
+- **Flaky: `overlays::choose_tree_t_starts_from_its_target`** (e2e) failed once
+  at its 30 s timeout under load (load average about 7) and passed on retry,
+  2026-11-29, on a tree that did not touch it. Not reproduced.
+
 ## Decisions waiting on the owner
 
 - **A tag can release with `audit` or `fuzz-replay` red** (found 2026-11-28, in
