@@ -201,6 +201,11 @@ impl ModeSplitter {
         pieces
     }
 
+    /// Nothing is held waiting for its end.
+    pub fn is_idle(&self) -> bool {
+        self.pending.is_empty()
+    }
+
     /// Whatever is held waiting for its end, given up.
     pub fn flush(&mut self) -> Vec<u8> {
         std::mem::take(&mut self.pending)
@@ -221,6 +226,21 @@ mod tests {
             })
             .flatten()
             .collect()
+    }
+
+    #[test]
+    fn it_is_idle_while_it_holds_nothing() {
+        let mut f = ModeSplitter::default();
+        assert!(f.is_idle());
+        for (held, rest) in [(&b"\x1b"[..], &b"c"[..]), (b"\x1b]4;1;re", b"d\x07")] {
+            f.split(held);
+            assert!(!f.is_idle(), "{held:?}");
+            f.split(rest);
+            assert!(f.is_idle(), "{held:?}");
+        }
+        f.split(b"\x1b]10;?");
+        f.flush();
+        assert!(f.is_idle());
     }
 
     #[test]

@@ -13,9 +13,12 @@ use std::time::{Duration, Instant};
 /// from its last `CSI ? 2026 h`, as tmux's `sync_timer`.
 pub const SYNC_TIMEOUT: Duration = Duration::from_secs(1);
 
+/// DECSCUSR's largest `Ps`, a steady bar.
+pub(crate) const MAX_DECSCUSR: u8 = 6;
+
 /// The screen as it was when its program began holding the redraw: the
 /// cells in view, the hyperlinks they name and the cursor.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Frame {
     cols: u16,
     cells: Vec<Option<vt1k::Cell>>,
@@ -50,6 +53,43 @@ impl Frame {
             cursor_style: screen.cursor_style().decscusr(),
             cursor_colour,
         }
+    }
+
+    /// It is a frame [`Frame::of`] makes of a screen `rows` by `cols`: a
+    /// cell for each place, the cursor on it (a column up to its width,
+    /// where a character just went into the last), each link named once,
+    /// and a cursor shape and colour a program can set.
+    pub(crate) fn check(&self, rows: u16, cols: u16) -> Result<(), &'static str> {
+        if self.cols != cols || self.cells.len() != usize::from(rows) * usize::from(cols) {
+            return Err("the held frame is not the screen's size");
+        }
+        // As vt1k refuses one in a screen's row.
+        for row in self.cells.chunks(usize::from(cols)) {
+            let mut after_wide = false;
+            for cell in row.iter().map(Option::as_ref) {
+                if cell.is_some_and(vt1k::Cell::is_wide_continuation) && !after_wide {
+                    return Err("the held frame has a wide character's second half alone");
+                }
+                after_wide = cell.is_some_and(vt1k::Cell::is_wide);
+            }
+        }
+        if self.cursor.0 >= rows || self.cursor.1 > cols {
+            return Err("the held frame's cursor is off it");
+        }
+        let mut ids = std::collections::BTreeSet::new();
+        if !self.links.iter().all(|(id, _)| ids.insert(id)) {
+            return Err("the held frame names a link twice");
+        }
+        if self.cursor_style > MAX_DECSCUSR {
+            return Err("the held frame's cursor shape is none DECSCUSR sets");
+        }
+        if self
+            .cursor_colour
+            .is_some_and(|rgb| rgb > crate::palette::MAX_RGB)
+        {
+            return Err("the held frame's cursor colour is not RGB");
+        }
+        Ok(())
     }
 }
 
@@ -123,6 +163,62 @@ impl<'a> Shown<'a> {
         match self {
             Self::Live(emu) => emu.cursor_colour(),
             Self::Held(frame) => frame.cursor_colour,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A frame of a screen with a link, its cursor moved, and a colour.
+    fn frame() -> (Frame, u16, u16) {
+        let mut e = crate::Emulator::new(3, 10, 0);
+        e.process(
+            b"\x1b]8;;https://a.example\x1b\\link\x1b]8;;\x1b\\\x1b[3;1H\xe6\x97\xa5\x1b[2;4H",
+        );
+        let (rows, cols) = crate::screen_size(e.screen());
+        (Frame::of(e.screen(), Some(0x10_2030)), rows, cols)
+    }
+
+    /// Each of a held frame's checks, against the size of the screen it
+    /// was made of.
+    #[test]
+    fn a_frame_no_screen_gives_is_refused() {
+        let (good, rows, cols) = frame();
+        assert_eq!(good.check(rows, cols), Ok(()));
+        let wide = good.cells[20].as_ref().zip(good.cells[21].as_ref());
+        assert!(wide.is_some_and(|(a, b)| a.is_wide() && b.is_wide_continuation()));
+        type Break = (fn(&mut Frame), &'static str);
+        let breaks: &[Break] = &[
+            (|f| f.cursor.0 = 3, "the held frame's cursor is off it"),
+            (|f| f.cursor.1 = 11, "the held frame's cursor is off it"),
+            (
+                |f| f.links.push(f.links[0].clone()),
+                "the held frame names a link twice",
+            ),
+            (
+                |f| f.cursor_style = MAX_DECSCUSR + 1,
+                "the held frame's cursor shape is none DECSCUSR sets",
+            ),
+            (
+                |f| f.cursor_colour = Some(crate::palette::MAX_RGB + 1),
+                "the held frame's cursor colour is not RGB",
+            ),
+            (
+                |f| f.cells.truncate(f.cells.len() - 1),
+                "the held frame is not the screen's size",
+            ),
+            (|f| f.cols -= 1, "the held frame is not the screen's size"),
+            (
+                |f| f.cells[20] = f.cells[22].clone(),
+                "the held frame has a wide character's second half alone",
+            ),
+        ];
+        for &(change, why) in breaks {
+            let mut f = good.clone();
+            change(&mut f);
+            assert_eq!(f.check(rows, cols), Err(why));
         }
     }
 }

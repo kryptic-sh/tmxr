@@ -10,7 +10,8 @@
 //!   its output, to make them as tmux does or drop them.
 //! - [`emulator`]: the per-pane `vt1k` screen plus the side channels vt1k
 //!   leaves to its host (title, bell, OSC 52, OSC 7, replies to terminal
-//!   queries, extended-key modes, tmux passthrough via [`dcs`]).
+//!   queries, extended-key modes, tmux passthrough via [`dcs`]), and its
+//!   snapshot ([`Emulator::snapshot`]).
 //! - [`sync`]: what a pane shows while its program holds the redraw
 //!   (synchronized output, mode 2026).
 //! - [`encode`]: turn key, mouse and paste events into the bytes the
@@ -29,7 +30,7 @@ pub mod process;
 pub mod pty;
 pub mod sync;
 
-pub use emulator::{Emulator, Query, screen_size};
+pub use emulator::{Emulator, Query, SnapshotError, screen_size};
 pub use encode::{
     ExtendedKeys, ExtendedKeysFormat, InputModes, conpty_key, encode_key, encode_paste,
 };

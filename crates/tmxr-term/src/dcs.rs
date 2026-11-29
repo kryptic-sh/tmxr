@@ -68,6 +68,12 @@ pub struct DcsSplitter {
 }
 
 impl DcsSplitter {
+    /// Nothing is held: no `ESC` waiting for its next byte, and no string
+    /// begun, so a fresh splitter reads what follows as this one would.
+    pub fn is_idle(&self) -> bool {
+        self.state == State::Ground && self.dcs.is_empty() && !self.name
+    }
+
     pub fn split(&mut self, bytes: &[u8]) -> Split {
         let mut out = Split {
             text: Vec::with_capacity(bytes.len()),
@@ -290,5 +296,29 @@ mod tests {
         let out = s.split(b"\x1b\\after");
         assert_eq!(out.text, b"after");
         assert!(out.strings.is_empty());
+    }
+
+    #[test]
+    fn it_is_idle_while_it_holds_nothing() {
+        let mut s = DcsSplitter::default();
+        assert!(s.is_idle());
+        let cases: &[(&[u8], &[u8])] = &[
+            (b"\x1b", b"[m"),
+            (b"\x1bPtmux;x", b"\x1b\\"),
+            (b"\x1bPtmux;x\x1b", b"\\"),
+            (b"\x1bkname", b"\x1b\\"),
+            (b"\x1bk", b"\x1b\\"),
+        ];
+        for &(held, rest) in cases {
+            s.split(held);
+            assert!(!s.is_idle(), "{held:?}");
+            s.split(rest);
+            assert!(s.is_idle(), "{held:?}");
+        }
+        // Skipping an oversized string to its end.
+        s.state = State::Skip;
+        assert!(!s.is_idle());
+        s.split(b"\x1b\\");
+        assert!(s.is_idle());
     }
 }

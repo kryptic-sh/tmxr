@@ -2,6 +2,9 @@
 //! 104), as tmux's `colour_palette`: an entry set is drawn in its RGB
 //! instead of the outer terminal's colour of that number.
 
+/// The largest colour as RGB: one byte each of red, green and blue.
+pub(crate) const MAX_RGB: u32 = 0xff_ffff;
+
 /// The palette's entries set, as RGB; none until one is.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Palette(Option<Box<[Option<u32>; 256]>>);
@@ -19,6 +22,17 @@ impl Palette {
     /// Every entry unset.
     pub fn clear(&mut self) {
         self.0 = None;
+    }
+
+    /// Every entry, or `None` where none was set or unset since the last
+    /// [`Palette::clear`], for a snapshot.
+    pub(crate) fn entries(&self) -> Option<&[Option<u32>; 256]> {
+        self.0.as_deref()
+    }
+
+    /// A palette of `entries`, as [`Palette::entries`] gave them.
+    pub(crate) fn from_entries(entries: Option<Box<[Option<u32>; 256]>>) -> Self {
+        Self(entries)
     }
 
     /// OSC 4's body (`n;spec;n;spec…`), as tmux's input_osc_4: each spec

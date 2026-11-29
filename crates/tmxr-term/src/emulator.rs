@@ -8,6 +8,10 @@ use crate::encode::{ExtendedKeys, InputModes, KITTY_FLAGS_ENCODED};
 use crate::modes::{ModeSplitter, Piece};
 use crate::sync::{Frame, Hold, SYNC_TIMEOUT, Shown};
 
+mod snapshot;
+
+pub use snapshot::SnapshotError;
+
 /// Most kitty keyboard flag sets a pane keeps. The protocol asks a terminal
 /// to cap the stack, dropping the oldest entry on a push to a full one, so a
 /// program cannot grow it without end; the size is the terminal's choice.
