@@ -725,19 +725,23 @@ plan 18 sections here.
   in use; it now runs each case split and unsplit). Left to do: the full gate on
   12ae0d7 (workspace nextest, per-commit `cargo metadata --locked` for both
   manifests and `cargo check -p tmxr-term`, 60 s of each snapshot fuzz target),
-  a Windows nextest of tmxr-term, a third review round, then merge. The older
-  branch `holders-snapshot` (80abf8b) is a superseded copy pushed for a Windows
-  run; delete it once the parked branch lands.
+  a Windows nextest of tmxr-term on both ConPTYs (for the bundled one, the
+  ConPTY files go beside the test exe, which cargo 1.100 puts under
+  `target/debug/build/tmxr-term/<hash>/out/`), a third review round, then merge.
+  The older branch `holders-snapshot` (80abf8b) is a superseded copy pushed for
+  a Windows run; delete it once the parked branch lands.
 - **`Emulator::snapshot(&self)` clones the screen to see a pending rewrap**,
   since vt1k only offers `take_reflow(&mut self)`. vt1k's next release is to add
-  `Screen::pending_reflow(&self)` (being written in the vt1k repo by the Windows
-  tmxr session, with the fix below); switch to it then.
+  `Screen::pending_reflow(&self)` (written, unreviewed, on vt1k branch
+  `park/alt-screen-fixes` a5779f8 with the fix below; see vt1k's backlog);
+  switch to it then.
 - **vt1k's `alternate_off` drops the rows its deferred resize loses** (vt1k
   0.2.2 calls `resize_normal(size, |_| {})`), so with reflow on, history lines
   lost when the alternate screen closes after a resize never reach tmxr's
   `dropped` count, and prompt marks and history times can drift. Found by
-  reading; a fix is being written in vt1k, with a test not yet passing. tmxr
-  needs that vt1k release, then a test of its own.
+  reading; a fix is parked, unreviewed and with its gate not re-run, on vt1k
+  branch `park/alt-screen-fixes` (a5779f8), as 0.2.3 material. tmxr needs that
+  vt1k release, then a test of its own.
 - **The alternate screen re-stamps history times** (existing behaviour, seen
   while writing the snapshot): entering it truncates the history times and
   leaving it stamps every history line with the current time, so `[1, 1, 0]`
