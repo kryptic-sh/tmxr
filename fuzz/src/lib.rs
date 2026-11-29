@@ -22,6 +22,10 @@ use ttyr::event::{
 };
 use vt1k::{MouseProtocolEncoding, MouseProtocolMode};
 
+mod snapshot;
+
+pub use snapshot::{LOAD_LOADED, ROUNDTRIP_RESUMED, snapshot_load, snapshot_roundtrip};
+
 /// A target's body: the fuzzer's bytes in.
 pub type Target = fn(&[u8]);
 
@@ -41,6 +45,8 @@ pub const TARGETS: &[(&str, Target)] = &[
     ("splitters", splitters),
     ("encode", encode),
     ("menu", menu),
+    ("snapshot_load", snapshot_load),
+    ("snapshot_roundtrip", snapshot_roundtrip),
 ];
 
 /// The bytes as text, lossily: the text parsers take `&str`, and a fuzzer's
