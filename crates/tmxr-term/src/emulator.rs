@@ -19,6 +19,13 @@ pub fn screen_size(screen: &vt1k::Screen) -> (u16, u16) {
     (rows.get(), cols.get())
 }
 
+/// The screen row input mark `mark` (as [`Hooks::input_mark`] keeps it) is
+/// on with `history` lines of history: `None` once it scrolled off the top,
+/// or where the history it counted is gone.
+fn input_mark_row((marked_history, row, _): (usize, u16, u16), history: usize) -> Option<usize> {
+    usize::from(row).checked_sub(history.checked_sub(marked_history)?)
+}
+
 /// A screen dimension as vt1k takes it: at least 1, as tmux's
 /// `PANE_MINIMUM`.
 fn dimension(n: u16) -> NonZeroU16 {
@@ -512,14 +519,13 @@ impl Emulator {
     /// once the history is full (lines then scroll away uncounted, and the
     /// mark's row is no longer known).
     pub fn input_start(&self) -> Option<(u16, u16)> {
-        let (marked_history, row, col) = self.parser.callbacks().input_mark?;
+        let mark = self.parser.callbacks().input_mark?;
         let now = self.history_size();
-        let screen = self.parser.screen();
-        if screen.alternate_screen() || now >= self.scrollback || now < marked_history {
+        if self.parser.screen().alternate_screen() || now >= self.scrollback {
             return None;
         }
-        let row = usize::from(row).checked_sub(now - marked_history)?;
-        Some((u16::try_from(row).ok()?, col))
+        let row = input_mark_row(mark, now)?;
+        Some((u16::try_from(row).ok()?, mark.2))
     }
 
     /// Lines of history above the screen (tmux's `#{history_size}`).
@@ -539,6 +545,17 @@ impl Emulator {
     fn count_history(&mut self, resized: bool) {
         self.history = self.parser.screen().scrollback_len();
         self.stamp_history(resized);
+        // Fewer rows take those below the cursor first, and the input mark
+        // goes with its row.
+        let rows = usize::from(screen_size(self.parser.screen()).0);
+        let hooks = self.parser.callbacks_mut();
+        if hooks
+            .input_mark
+            .and_then(|mark| input_mark_row(mark, self.history))
+            .is_some_and(|row| row >= rows)
+        {
+            hooks.input_mark = None;
+        }
     }
 
     /// Lines output scrolled into the history take the time now, as tmux's
@@ -1573,6 +1590,15 @@ mod tests {
         let mut small = Emulator::new(2, 20, 1);
         small.process(b"x\r\ny\r\nz\r\n$ \x1b]133;B\x07");
         assert_eq!(small.input_start(), None);
+        // Fewer rows take those below the cursor first, the mark's here:
+        // it goes with its row, and more rows again do not bring it back.
+        let mut e = Emulator::new(5, 20, 10);
+        e.process(b"\x1b[5;1H$ \x1b]133;B\x07\x1b[H");
+        assert_eq!(e.input_start(), Some((4, 2)));
+        e.resize(2, 20);
+        assert_eq!(e.input_start(), None);
+        e.resize(5, 20);
+        assert_eq!(e.input_start(), None);
     }
 
     #[test]
