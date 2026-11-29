@@ -111,7 +111,11 @@ server parses them, and three things carry a pane's state across a restart:
   splitters empty) and the snapshot is of that point: the new server resumes the
   ring from there. This needs serde in `vt1k`, as an optional `serde` feature
   off by default (the owner's decision, 2026-11-28), released on its own, and in
-  `tmxr-term`.
+  `tmxr-term`. vte keeps its parser state private, so `vt1k` tells idle points
+  with a tracker of its own: a transcription of vte's state transitions, only as
+  far as "in the ground state or not", checked against vte by a fuzz target that
+  resumes a snapshot from every point it calls idle (the owner's decision,
+  2026-11-29; an accessor upstream and snapshots at any point were declined).
 - **A modes record, always.** Whenever a pane's input-affecting modes change
   (bracketed paste, application cursor and keypad, mouse modes and encoding,
   focus reports, the kitty flag stacks, the alternate screen), the server tells
