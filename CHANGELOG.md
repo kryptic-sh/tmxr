@@ -6,6 +6,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.18.1] - 2026-12-13
+
+### Fixed
+
+- **The Alpine `.apk` is published again.** v0.18.0's release had no Alpine
+  package, because the CI job that builds it failed on abuild 3.18. The job is
+  fixed and this release ships the `.apk` alongside the other packages. There
+  are no code changes since 0.18.0.
+
 ## [0.18.0] - 2026-12-13
 
 ### Breaking
@@ -2730,7 +2739,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   published to GitHub Releases with `.sha256` files, and shell completions and a
   man page from the hidden `tmxr --completions <shell>` and `tmxr --man`.
 
-[Unreleased]: https://github.com/kryptic-sh/tmxr/compare/v0.18.0...HEAD
+[Unreleased]: https://github.com/kryptic-sh/tmxr/compare/v0.18.1...HEAD
+[0.18.1]: https://github.com/kryptic-sh/tmxr/compare/v0.18.0...v0.18.1
 [0.18.0]: https://github.com/kryptic-sh/tmxr/compare/v0.17.1...v0.18.0
 [0.17.1]: https://github.com/kryptic-sh/tmxr/compare/v0.17.0...v0.17.1
 [0.17.0]: https://github.com/kryptic-sh/tmxr/compare/v0.16.0...v0.17.0
