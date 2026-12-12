@@ -739,6 +739,10 @@ plan 18 sections here.
   calls Windows' `tar.exe`. Remove it once the image ships `unzip` again or the
   action stops needing it. `pkg/windows/fetch-conpty.sh` and the hjkl install
   step extract through pwsh instead and need nothing back.
+- **The Alpine job's "Render APKBUILD" step downloads with `curl -sLO`, no
+  `-f`** (found reviewing the abuild 3.18 fix, 2026-12-13): a 404 or other HTTP
+  error saves the error page under the tarball's name and hashes that, so the
+  failure shows up later, as a bad package. pikr's equivalent uses `curl -fsSL`.
 
 ## Pane holders, plan 19 phase 2: parked (2026-11-29)
 
