@@ -471,6 +471,21 @@ jobs:
       - name: Put this tmxr on PATH
         shell: bash
         run: echo "$GITHUB_WORKSPACE/target/debug" >> "$GITHUB_PATH"
+      # The Windows image dropped unzip (actions/runner-images#15504), and
+      # action-setup-vim runs `unzip -q <file>` in its target directory.
+      # Windows' own bsdtar reads zip, so a shim hands that call to it.
+      - name: Provide unzip on Windows
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          shim="$RUNNER_TEMP/unzip-shim"
+          mkdir -p "$shim"
+          cat > "$shim/unzip.cmd" <<'EOF'
+          @echo off
+          for %%a in (%*) do set "last=%%~a"
+          "%SystemRoot%\System32\tar.exe" -xf "%last%"
+          EOF
+          echo "$(cygpath -w "$shim")" >> "$GITHUB_PATH"
       - uses: rhysd/action-setup-vim@v1
         with:
           neovim: true
@@ -484,7 +499,9 @@ jobs:
           archive="hjkl-$HJKL_VERSION-${{ matrix.target }}.${{ matrix.archive }}"
           gh release download "$HJKL_VERSION" -R kryptic-sh/hjkl -p "$archive" -D "$dir"
           if [ "${{ matrix.archive }}" = zip ]; then
-            unzip -q "$dir/$archive" -d "$dir"
+            pwsh -NoProfile -Command "
+              Add-Type -AssemblyName System.IO.Compression.FileSystem
+              [IO.Compression.ZipFile]::ExtractToDirectory('$(cygpath -w "$dir/$archive")', '$(cygpath -w "$dir")')"
           else
             tar -xzf "$dir/$archive" -C "$dir"
           fi

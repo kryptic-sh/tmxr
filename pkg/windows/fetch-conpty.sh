@@ -15,7 +15,11 @@ work=$(mktemp -d)
 url="https://api.nuget.org/v3-flatcontainer/microsoft.windows.console.conpty/$version/microsoft.windows.console.conpty.$version.nupkg"
 curl -sSfL -o "$work/conpty.nupkg" "$url"
 echo "$sha256  $work/conpty.nupkg" | sha256sum -c -
-unzip -q "$work/conpty.nupkg" -d "$work/x"
+# The Windows image no longer ships unzip; .NET reads the package, whatever its
+# extension, and pwsh is already needed for the signature check below.
+pwsh -NoProfile -Command "
+  Add-Type -AssemblyName System.IO.Compression.FileSystem
+  [IO.Compression.ZipFile]::ExtractToDirectory('$(cygpath -w "$work/conpty.nupkg")', '$(cygpath -w "$work/x")')"
 mkdir -p "$dest"
 cp "$work/x/runtimes/win-x64/native/conpty.dll" "$work/x/build/native/runtimes/x64/OpenConsole.exe" "$dest/"
 for f in conpty.dll OpenConsole.exe; do

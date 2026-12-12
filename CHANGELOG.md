@@ -30,6 +30,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `TERM_PROGRAM` of `iTerm.app`, `WezTerm`, `ghostty` or `vscode` (24-bit);
   `TERM=linux`, the Linux console (the 16); a `TERM` naming the 256, or none
   (the 256); and the 16 for any other `TERM`.
+- **`serde_json` is updated to 1.0.157**, which fixes RUSTSEC-2026-0649,
+  RUSTSEC-2026-0650 and RUSTSEC-2026-0659 in 1.0.154, together with `serde`,
+  `serde_core` and `serde_derive` 1.0.230 and `pin-project-lite` 0.2.19, which
+  replace yanked releases.
 
 ## [0.17.1] - 2026-11-28
 
