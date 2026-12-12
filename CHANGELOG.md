@@ -6,6 +6,39 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-13
+
+### Breaking
+
+- **`rgb-colour` defaults to `auto`, and `auto`'s own rules changed**, so a
+  config that sets `rgb-colour auto` explicitly gets different colours too. The
+  default was `on`, 24-bit colour for every client; a client on a terminal that
+  says nothing of truecolor now gets fewer colours, and `rgb-colour on` is the
+  old behaviour. In 0.17.1 `auto` gave 24-bit for a `COLORTERM` of `truecolor`
+  or `24bit`, a `TERM` ending `-direct` or any `WT_SESSION`, even an empty one;
+  else the 256 for a `TERM` naming 256 colours or none; else the 16. It is now
+  capr's rule, shared with the other kryptic-sh tools, and reads, first match
+  winning: `NO_COLOR` (not empty), or a `TERM` of `dumb` or a DEC VT (`vt100`,
+  `vt220`, `vt100-am` and the like), no colour, where they got colour;
+  `COLORTERM` of `truecolor` or `24bit`, a non-empty `WT_SESSION`, a `TERM`
+  naming `-direct`, `truecolor`, `24bit`, kitty, alacritty, wezterm, ghostty or
+  foot, or a `TERM_PROGRAM` of `iTerm.app`, `WezTerm`, `ghostty` or `vscode`,
+  24-bit, so the terminals named now get it and an empty `WT_SESSION` no longer
+  does; `TERM=linux`, the Linux console, the 16; a `TERM` naming 256 colours, or
+  none, the 256; and the 16 for any other `TERM`. It reads the environment
+  alone, not terminfo as tmux does.
+- **`tmxr-server`'s `backend::nearest_256` and `backend::nearest_16` are
+  removed**: the colour quantisation moved to capr, so a caller uses
+  `capr::nearest_256` and `capr::nearest_16` instead.
+- **`tmxr-server`'s `backend::ColourDepth` has a new `None` variant** (no
+  colour), and the enum is not `#[non_exhaustive]`, so a `match` on it outside
+  the crate must handle it.
+- **`tmxr-server`'s `Server::apply_rgb_colour` is renamed
+  `Server::apply_client_terminals`**, as it now applies each client's glyphs as
+  well as its colour depth. A caller updates the call.
+- **`tmxr-config`'s `Config` has a `glyphs` field**, the `glyphs` option; a
+  caller building one with a struct literal sets it.
+
 ### Added
 
 - **`rgb-colour none` sends no colour at all**, for a terminal without colour (a
@@ -14,11 +47,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   line, a selection or a menu still stands out. A reversed cell with a coloured
   foreground is drawn plain, also as tmux, and a bright foreground (SGR 90–97,
   `fg=brightred`) bold.
-- **`NO_COLOR` and colourless terminals are honoured**: under `rgb-colour auto`
-  a client whose environment sets `NO_COLOR` (not empty), or whose `TERM` is
-  `dumb` or a DEC VT (`vt100`, `vt220`, `vt100-am` and the like), gets no
-  colour.
-
 - **`glyphs` option, `auto`, `unicode` or `ascii`**, for a terminal that cannot
   draw Unicode (a raw TTY, a serial console): a client that cannot is sent ASCII
   of the same width, so no column shifts. Borders become `+`, `-` and `|`,
@@ -28,19 +56,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   terminal. `auto` (the default) gives ASCII to a client whose `TERM` is `dumb`,
   `linux` or a DEC VT, or whose locale (`LC_ALL`, `LC_CTYPE`, then `LANG`) is
   `C`, `POSIX` or not UTF-8, and Unicode otherwise, including when it has no
-  locale. The rules are capr's, shared with the other kryptic-sh tools.
+  locale. These rules are capr's too.
+- **New public `tmxr-server` API for the colour and glyph settings**:
+  `backend::ColourDepth::resolve`, which gives the depth an `rgb-colour` value
+  means for a client's environment; `backend::glyph_mode`, which parses a
+  `glyphs` value; `backend::AnsiBackend::set_glyphs` and
+  `backend::AnsiBackend::plain`, which choose and apply a client's glyph set;
+  and `Server::client_glyphs`, which says which set a client gets.
 
 ### Changed
 
-- **`rgb-colour` defaults to `auto`**: each client gets the colours its
-  environment says its terminal takes, where every client got 24-bit colour
-  before. Set `rgb-colour on` for the old behaviour. `auto` now reads, first
-  match winning: `NO_COLOR` and a colourless `TERM` (no colour); `COLORTERM` of
-  `truecolor` or `24bit`, a non-empty `WT_SESSION`, a `TERM` naming `-direct`,
-  `truecolor`, `24bit`, kitty, alacritty, wezterm, ghostty or foot, or a
-  `TERM_PROGRAM` of `iTerm.app`, `WezTerm`, `ghostty` or `vscode` (24-bit);
-  `TERM=linux`, the Linux console (the 16); a `TERM` naming the 256, or none
-  (the 256); and the 16 for any other `TERM`.
+- **Dependencies updated to their latest releases**, among the locked ones
+  interprocess 2.4.11 and unicode-segmentation 1.14.0.
 - **`serde_json` is updated to 1.0.157**, which fixes RUSTSEC-2026-0649,
   RUSTSEC-2026-0650 and RUSTSEC-2026-0659 in 1.0.154, together with `serde`,
   `serde_core` and `serde_derive` 1.0.230 and `pin-project-lite` 0.2.19, which
@@ -2703,7 +2730,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   published to GitHub Releases with `.sha256` files, and shell completions and a
   man page from the hidden `tmxr --completions <shell>` and `tmxr --man`.
 
-[Unreleased]: https://github.com/kryptic-sh/tmxr/compare/v0.17.1...HEAD
+[Unreleased]: https://github.com/kryptic-sh/tmxr/compare/v0.18.0...HEAD
+[0.18.0]: https://github.com/kryptic-sh/tmxr/compare/v0.17.1...v0.18.0
 [0.17.1]: https://github.com/kryptic-sh/tmxr/compare/v0.17.0...v0.17.1
 [0.17.0]: https://github.com/kryptic-sh/tmxr/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/kryptic-sh/tmxr/compare/v0.15.0...v0.16.0
