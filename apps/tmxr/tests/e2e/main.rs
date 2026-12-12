@@ -42,6 +42,16 @@ struct Tmxr {
     config: PathBuf,
 }
 
+/// A UTF-8 locale every platform the tests run on has: macOS ships no
+/// `C.UTF-8`, Linux no `en_US.UTF-8` on every machine. Windows itself reads
+/// none of the locale variables, but `glyphs auto` does, and takes
+/// `C.UTF-8` as Unicode.
+const UTF8_LOCALE: &str = if cfg!(target_os = "macos") {
+    "en_US.UTF-8"
+} else {
+    "C.UTF-8"
+};
+
 impl Tmxr {
     fn new(name: &str) -> Self {
         let dir = tempfile::tempdir().unwrap();
@@ -75,6 +85,16 @@ impl Tmxr {
             // tests. A test of another terminal unsets it in `vars`.
             ("COLORTERM".to_owned(), "truecolor".to_owned()),
             ("TMXR".to_owned(), String::new()),
+            // A UTF-8 locale, whatever ran the tests: the server inherits it
+            // from the client that starts it and the panes from the server,
+            // and a shell without one (macOS's bash 3.2) drops what it is
+            // typed beyond ASCII. `glyphs auto` reads it as Unicode. A test
+            // of another locale, or none, sets or removes it in `vars`.
+            ("LANG".to_owned(), UTF8_LOCALE.to_owned()),
+            // These two win over `LANG`, so the host's must not leak in: an
+            // empty one is unset, to the C library and to `glyphs auto`.
+            ("LC_ALL".to_owned(), String::new()),
+            ("LC_CTYPE".to_owned(), String::new()),
             // Over SSH tmxr leaves the desktop's clipboard alone
             // (`clipboard::Local::copy`): a test that copies must not
             // overwrite it.
@@ -367,13 +387,6 @@ impl Tmxr {
         // COLORTERM for the 256. A test of either sets it in `vars`.
         cmd.env_remove("NO_COLOR");
         cmd.env_remove("TERM_PROGRAM");
-        // The glyphs `glyphs auto` gives this terminal come from its TERM
-        // (`Tmxr::env`'s) and its locale, so one the tests inherited must
-        // not decide: with none, a terminal takes Unicode. A test of a
-        // locale sets it in `vars`.
-        for locale in ["LC_ALL", "LC_CTYPE", "LANG"] {
-            cmd.env_remove(locale);
-        }
         for (k, v) in vars {
             match v {
                 Some(v) => cmd.env(k, v),

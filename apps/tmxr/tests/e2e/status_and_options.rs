@@ -1586,7 +1586,7 @@ fn glyphs_auto_follows_the_client_environment() {
     s.wait_for_cells("Unicode borders", |s| borders(s).0);
     assert!(!borders(&s).1, "{}", s.text());
     // No locale at all (a Windows console): Unicode.
-    let s = attach(&[]);
+    let s = attach(&[("LANG", None)]);
     s.wait_for_cells("Unicode borders", |s| borders(s).0);
 
     // Set to a kind, a client gets it whatever its environment says.

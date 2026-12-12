@@ -158,6 +158,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "64fa3c856b712db6612c019f14756e64e4bcea13337a6b33b696333a9eaa2d06"
 
 [[package]]
+name = "capr"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c7ae964eb88bbc99001c74aa879de722249178bed43d18d2e4eaf5b28e950926"
+dependencies = [
+ "unicode-width",
+]
+
+[[package]]
 name = "castaway"
 version = "0.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2168,6 +2177,7 @@ dependencies = [
 name = "tmxr-server"
 version = "0.17.1"
 dependencies = [
+ "capr",
  "glob",
  "hjkl-clipboard",
  "hjkl-layout",
