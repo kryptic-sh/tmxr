@@ -374,6 +374,11 @@ impl Client {
             cmd.env_remove(k);
         }
         cmd.env("TERM", "xterm-256color");
+        // A UTF-8 locale, whatever ran the oracle: tmux draws as Unicode for
+        // one, and tmxr's `glyphs auto` reads the locale too, so a host one
+        // that is not UTF-8 would give each its own fallback. Not unset,
+        // which tmux reads as no UTF-8 and tmxr as Unicode.
+        cmd.env("LC_ALL", "C.UTF-8");
         cmd.cwd(server.dir.path());
         let child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
         drop(pair.slave);

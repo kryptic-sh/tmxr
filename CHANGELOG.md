@@ -19,6 +19,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `dumb` or a DEC VT (`vt100`, `vt220`, `vt100-am` and the like), gets no
   colour.
 
+- **`glyphs` option, `auto`, `unicode` or `ascii`**, for a terminal that cannot
+  draw Unicode (a raw TTY, a serial console): a client that cannot is sent ASCII
+  of the same width, so no column shifts. Borders become `+`, `-` and `|`,
+  blocks `#`, arrows `<`, `>`, `^` and `v`, a wide character `??`, and the
+  window title is converted too; pane content, the status line, menus, the
+  picker and popups alike, since a program in a pane cannot know the client's
+  terminal. `auto` (the default) gives ASCII to a client whose `TERM` is `dumb`,
+  `linux` or a DEC VT, or whose locale (`LC_ALL`, `LC_CTYPE`, then `LANG`) is
+  `C`, `POSIX` or not UTF-8, and Unicode otherwise, including when it has no
+  locale. The rules are capr's, shared with the other kryptic-sh tools.
+
 ### Changed
 
 - **`rgb-colour` defaults to `auto`**: each client gets the colours its

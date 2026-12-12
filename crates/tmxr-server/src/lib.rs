@@ -82,7 +82,7 @@ pub fn close_inherited_fds() {
 pub fn run(endpoint: Endpoint, config: Option<PathBuf>) -> std::io::Result<()> {
     // Settings the file gets wrong are left out and named, the rest kept,
     // as tmux keeps the config lines that work.
-    let (cfg, cfg_file, errors) = match tmxr_config::load_keeping(config.as_deref()) {
+    let (mut cfg, cfg_file, errors) = match tmxr_config::load_keeping(config.as_deref()) {
         Ok((cfg, source, left_out)) if left_out.is_empty() => {
             (cfg, server::config_file(source), None)
         }
@@ -105,6 +105,22 @@ pub fn run(endpoint: Endpoint, config: Option<PathBuf>) -> std::io::Result<()> {
                 std::io::ErrorKind::InvalidInput,
                 format!("socket-access: unknown value: {other} (owner or users)"),
             ));
+        }
+    };
+    // `glyphs` is cosmetic: a value it cannot read is left out and named
+    // like the loader's, not a reason not to start.
+    let errors = match backend::glyph_mode(&cfg.glyphs) {
+        Ok(_) => {
+            // As `set-option` keeps it.
+            cfg.glyphs = cfg.glyphs.trim().to_ascii_lowercase();
+            errors
+        }
+        Err(e) => {
+            cfg.glyphs = tmxr_config::defaults().glyphs;
+            Some(match errors {
+                Some(left_out) => format!("{left_out}; {e}"),
+                None => format!("settings left out: {e}"),
+            })
         }
     };
     let listener = endpoint.listen(socket_access)?;

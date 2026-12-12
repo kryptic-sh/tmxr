@@ -1543,6 +1543,120 @@ fn rgb_colour_auto_follows_the_client_environment() {
     s.wait_for_cells("24-bit colour", |s| rgb_cells(s) > 0);
 }
 
+/// Whether `s` has drawn a pane border as Unicode (`│`) or as ASCII (`|`),
+/// and sent nothing but ASCII so far.
+fn borders(s: &Screen) -> (bool, bool, bool) {
+    let text = s.text();
+    (
+        text.contains('│'),
+        text.contains('|'),
+        s.raw_text().is_ascii(),
+    )
+}
+
+#[test]
+fn glyphs_auto_follows_the_client_environment() {
+    let t = Tmxr::new("glyphs");
+    t.run(&["new-session", "-d", "-s", "gl"]);
+    t.run(&["split-window", "-h", "-t", "gl"]);
+    assert_eq!(t.run(&["show-options", "-gv", "glyphs"]).trim(), "auto");
+    let attach = |vars: &[(&str, Option<&str>)]| {
+        let s = t.attach_env(&["attach", "-t", "gl"], vars);
+        s.wait_for("status line", |text| text.contains("gl"));
+        s
+    };
+    // A TERM of a raw TTY: ASCII from the first byte, borders and status.
+    for term in ["vt100", "dumb", "linux"] {
+        let s = attach(&[("TERM", Some(term))]);
+        s.wait_for_cells("ASCII borders", |s| {
+            let (unicode, ascii, only_ascii) = borders(s);
+            !unicode && ascii && only_ascii
+        });
+    }
+    // A locale that is not UTF-8, on a terminal that takes it.
+    for locale in ["C", "POSIX", "en_US.ISO-8859-1"] {
+        let s = attach(&[("TERM", Some("xterm-256color")), ("LANG", Some(locale))]);
+        s.wait_for_cells("ASCII borders", |s| {
+            let (unicode, ascii, only_ascii) = borders(s);
+            !unicode && ascii && only_ascii
+        });
+    }
+    // LC_ALL decides over LANG, and a UTF-8 locale keeps Unicode.
+    let s = attach(&[("LANG", Some("C")), ("LC_ALL", Some("en_US.UTF-8"))]);
+    s.wait_for_cells("Unicode borders", |s| borders(s).0);
+    assert!(!borders(&s).1, "{}", s.text());
+    // No locale at all (a Windows console): Unicode.
+    let s = attach(&[]);
+    s.wait_for_cells("Unicode borders", |s| borders(s).0);
+
+    // Set to a kind, a client gets it whatever its environment says.
+    t.run(&["set-option", "-g", "glyphs", "unicode"]);
+    let s = attach(&[("TERM", Some("vt100"))]);
+    s.wait_for_cells("Unicode borders", |s| borders(s).0);
+    t.run(&["set-option", "-g", "glyphs", "ascii"]);
+    s.wait_for_cells("ASCII borders", |s| {
+        let (unicode, ascii, _) = borders(s);
+        !unicode && ascii
+    });
+    let s = attach(&[]);
+    s.wait_for_cells("ASCII borders", |s| {
+        let (unicode, ascii, only_ascii) = borders(s);
+        !unicode && ascii && only_ascii
+    });
+    assert!(
+        !t.output(&["set-option", "-g", "glyphs", "maybe"])
+            .status
+            .success()
+    );
+}
+
+/// The config file's `glyphs` is read as `set-option`'s is: any case, kept
+/// lower case, at startup and on `source-file`; a bad value on reload is
+/// reported and the running one kept.
+#[test]
+fn glyphs_from_the_config_file_are_normalised_and_checked() {
+    let t = Tmxr::new("glyphcfg");
+    let shown = || t.run(&["show-options", "-gv", "glyphs"]).trim().to_owned();
+    let mut config = std::fs::read_to_string(&t.config).unwrap();
+    config.insert_str(0, "glyphs = \"ASCII\"\n");
+    std::fs::write(&t.config, config).unwrap();
+    t.run(&["new-session", "-d", "-s", "gc"]);
+    assert_eq!(shown(), "ascii");
+
+    let other = t.dir.path().join("glyphs.toml");
+    std::fs::write(&other, "glyphs = \"Unicode\"\n").unwrap();
+    t.run(&["source-file", other.to_str().unwrap()]);
+    assert_eq!(shown(), "unicode");
+
+    std::fs::write(&other, "glyphs = \"bogus\"\n").unwrap();
+    let out = t.output(&["source-file", other.to_str().unwrap()]);
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("glyphs: unknown value: bogus"), "{stderr}");
+    assert_eq!(shown(), "unicode");
+}
+
+#[test]
+fn glyphs_change_the_title_a_client_already_has() {
+    let t = Tmxr::new("glyphtitle");
+    t.run(&["new-session", "-d", "-s", "gt"]);
+    t.run(&["set-option", "-g", "set-titles", "on"]);
+    t.run(&["set-option", "-g", "set-titles-string", "\u{65e5}x"]);
+    let s = t.attach_env(&["attach", "-t", "gt"], &[]);
+    s.wait_title("\u{65e5}x");
+    t.run(&["set-option", "-g", "glyphs", "ascii"]);
+    s.wait_title("??x");
+    t.run(&["set-option", "-g", "glyphs", "unicode"]);
+    s.wait_title("\u{65e5}x");
+    // A capitalised spelling is read as capr reads it, and kept lower case.
+    assert!(
+        t.output(&["set-option", "-g", "glyphs", "ASCII"])
+            .status
+            .success()
+    );
+    assert_eq!(t.run(&["show-options", "-gv", "glyphs"]).trim(), "ascii");
+}
+
 #[test]
 fn dash_e_sets_variables_for_new_panes_and_sessions() {
     let t = Tmxr::new("envflag");
@@ -1873,32 +1987,21 @@ fn the_terminal_title_is_the_programs_else_session_and_window() {
     let t = Tmxr::new("title");
     let s = t.attach(&["new", "-s", "tt", "-n", "main"]);
     s.wait_for("the status line", |text| text.contains("tt"));
-    let wait_title = |want: &str| {
-        let deadline = Instant::now() + TIMEOUT;
-        while s.title() != want {
-            assert!(
-                Instant::now() < deadline,
-                "title {:?}, not {want:?}",
-                s.title()
-            );
-            std::thread::sleep(Duration::from_millis(50));
-        }
-    };
     // A pane whose program set no title has the host name for its title,
     // so the session and window names show.
     let host = t.run(&["display-message", "-p", "#{host}"]);
     t.run(&["select-pane", "-t", "tt", "-T", host.trim()]);
-    wait_title("tt:main");
+    s.wait_title("tt:main");
     // A program's title wins; control characters never reach the terminal.
     t.run(&["select-pane", "-t", "tt", "-T", "my [31mprog!"]);
-    wait_title("my [31mprog!");
+    s.wait_title("my [31mprog!");
     // set-titles off leaves the terminal's title alone.
     t.run(&["set", "-g", "set-titles", "off"]);
     t.run(&["select-pane", "-t", "tt", "-T", "other"]);
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(s.title(), "my [31mprog!");
     t.run(&["set", "-g", "set-titles", "on"]);
-    wait_title("other");
+    s.wait_title("other");
 }
 
 #[test]

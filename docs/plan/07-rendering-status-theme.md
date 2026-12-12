@@ -60,9 +60,11 @@ status, border and mode styles reference them with `#{@thm_*}` — the same way
 the catppuccin tmux plugin works. Another palette is a config file overriding
 those options; there is no separate theme file or `theme` key. The colours sent
 follow the `rgb-colour` option, per client: by default `auto`, the depth its
-environment says its terminal takes (24-bit, the 256, the 16 or none; see
-[21-ascii-and-colour.md](21-ascii-and-colour.md)), and `on` sends 24-bit RGB to
-every terminal as the tmux config's `terminal-overrides ",*:RGB"` does.
+environment says its terminal takes (24-bit, the 256, the 16 or none, by capr's
+`ColorMode::Auto`), and `on` sends 24-bit RGB to every terminal as the tmux
+config's `terminal-overrides ",*:RGB"` does. The `glyphs` option decides the
+same way whether a client gets Unicode or ASCII of the same width, redrawn at
+encode time in `AnsiBackend::draw`.
 
 ### UI roles
 

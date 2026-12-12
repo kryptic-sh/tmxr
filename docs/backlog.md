@@ -1176,23 +1176,38 @@ plan 18 sections here.
   activity alert in the window in sight rings on every burst of output, as
   tmux's did there.
 - **`rgb-colour auto`** (the default) decides from the client's environment
-  only, not from terminfo as tmux does (`ColourDepth::resolve`, its rules in its
-  doc comment), so `TERM=xterm` gets the 16 as in tmux, even on a terminal that
-  takes more, and a truecolour terminal that says so by none of the variables
-  read (Apple's Terminal, `KITTY_WINDOW_ID` or `VTE_VERSION` alone, a
-  `COLORTERM` lost over SSH or `sudo`) gets the 256. Considered and left out to
-  match the shared detection rules coordinated with hjkl: `KITTY_WINDOW_ID` and
-  `VTE_VERSION`. The 16 are sent as `90`–`97` for the bright ones; there is no
-  8-colour mode (bold for bright, as tmux uses on a terminal with 8). `none`
-  follows tmux 3.8a on `TERM=vt100` (recorded 2026-12-12, `colourless` in
-  `backend.rs`) for what programs and styles usually send, but cannot match it
-  everywhere: tmux compares colours as sent, so only SGR 40 leaves a background
-  plain, only SGR 37 keeps a reversed cell reversed and only SGR 90–97 are
-  bolded, while tmxr's cells hold SGR 40 and `48;5;0` (and `bg=black` and
-  `bg=colour0`) alike as colour 0. So tmxr leaves a `48;5;0` background plain
-  where tmux reverses it, keeps a reversed `38;5;7` cell reversed where tmux
-  draws it plain, and bolds a `38;5;8`–`38;5;15` foreground where tmux does not.
-  An RGB black (`#000000`) is reversed in both.
+  only, not from terminfo as tmux does (`ColourDepth::resolve`, whose `auto` is
+  capr's `ColorMode::Auto`, shared with the other kryptic-sh tools, so its rules
+  change there, not here), so `TERM=xterm` gets the 16 as in tmux, even on a
+  terminal that takes more, and a truecolour terminal that says so by none of
+  the variables read (Apple's Terminal, `KITTY_WINDOW_ID` or `VTE_VERSION`
+  alone, a `COLORTERM` lost over SSH or `sudo`) gets the 256. Considered and
+  left out to match the shared detection rules coordinated with hjkl:
+  `KITTY_WINDOW_ID` and `VTE_VERSION`. The 16 are sent as `90`–`97` for the
+  bright ones; there is no 8-colour mode (bold for bright, as tmux uses on a
+  terminal with 8). `none` follows tmux 3.8a on `TERM=vt100` (recorded
+  2026-12-12, `colourless` in `backend.rs`) for what programs and styles usually
+  send, but cannot match it everywhere: tmux compares colours as sent, so only
+  SGR 40 leaves a background plain, only SGR 37 keeps a reversed cell reversed
+  and only SGR 90–97 are bolded, while tmxr's cells hold SGR 40 and `48;5;0`
+  (and `bg=black` and `bg=colour0`) alike as colour 0. So tmxr leaves a `48;5;0`
+  background plain where tmux reverses it, keeps a reversed `38;5;7` cell
+  reversed where tmux draws it plain, and bolds a `38;5;8`–`38;5;15` foreground
+  where tmux does not. An RGB black (`#000000`) is reversed in both.
+- **Glyph fallback** (`glyphs`, `AnsiBackend::draw`, capr's `sanitize_symbol`)
+  redraws every cell symbol as ASCII of the same width for a client that cannot
+  draw Unicode, pane content included, since a pane's program sees tmxr's own
+  `TERM` and locale, not the client's. Considered and left: DEC line drawing
+  (ACS), which a VT100 draws as real lines but which needs the charset switched
+  around each run of cells, where `+`, `-` and `|` need nothing. Not done:
+  tmux's `-u` flag per client (force UTF-8 whatever the locale), which would be
+  the per-client form of `glyphs unicode`; and only what goes out as cells and
+  the window title is converted, so a pane's passthrough (`allow-passthrough`),
+  the OSC 8 hyperlink parameters and URI `draw` writes raw (they can be
+  non-ASCII) and the client's own messages (a session name in the detach line,
+  say) reach an ASCII client as they are. Checked locally on Linux only; the
+  Windows and macOS runs of `glyphs_auto_follows_the_client_environment` are
+  CI's first.
 - **Idle cost** (measured 2026-10-21 on the Arch laptop, an attached session
   doing nothing, context switches a second): tmxr's client 0.2 and server 0.6
   (0.4 since 2026-10-23, below), tmux 3.8's 0.0 and 0.1, from tmxr's 20.2 and

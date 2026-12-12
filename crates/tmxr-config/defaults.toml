@@ -83,6 +83,12 @@ set-clipboard = "on"
 # the 256, "16" the 16 ANSI colours, and "none" no colour, a cell on a coloured
 # background drawn reversed.
 rgb-colour = "auto"
+# Each client gets the glyphs its environment says its terminal can draw:
+# ASCII for a TERM of dumb, linux or a DEC VT (vt100) and for a C, POSIX or
+# non-UTF-8 locale, Unicode otherwise. Borders, status line, menus and pane
+# content alike are redrawn as ASCII of the same width. "unicode" and "ascii"
+# decide for every client.
+glyphs = "auto"
 # tmux.conf: set -g allow-passthrough on
 allow-passthrough = true
 # tmux's default: programs may not rename their window.

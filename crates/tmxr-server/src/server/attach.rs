@@ -20,6 +20,7 @@ impl Server {
         let area = Rect::new(0, 0, cols, rows);
         let mut backend = AnsiBackend::new(cols, rows);
         backend.set_depth(self.client_depth(id));
+        backend.set_glyphs(self.client_glyphs(id));
         backend.set_underline_styles(self.client_underline_styles(id));
         let terminal = Terminal::with_options(
             backend,
@@ -212,17 +213,35 @@ impl Server {
         self.check_unattached();
     }
 
-    /// The colours client `id` gets (`rgb-colour`), `auto` decided from
-    /// the environment its hello carried ([`ColourDepth::resolve`]).
-    pub fn client_depth(&self, id: ClientId) -> ColourDepth {
-        let env = self
-            .clients
+    /// The environment client `id`'s hello carried.
+    fn client_env(&self, id: ClientId) -> &[(String, String)] {
+        self.clients
             .get(&id)
             .and_then(|c| c.hello.as_ref())
             .map(|h| h.env.as_slice())
-            .unwrap_or_default();
+            .unwrap_or_default()
+    }
+
+    /// The colours client `id` gets (`rgb-colour`), `auto` decided from
+    /// the environment its hello carried ([`ColourDepth::resolve`]).
+    pub fn client_depth(&self, id: ClientId) -> ColourDepth {
+        let env = self.client_env(id);
         ColourDepth::resolve(&self.cfg.rgb_colour, |k| {
             env.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str())
+        })
+    }
+
+    /// The glyphs client `id` gets (`glyphs`), `auto` decided from the
+    /// environment its hello carried.
+    pub fn client_glyphs(&self, id: ClientId) -> capr::Glyphs {
+        // Checked when set and when the config is read, so `auto` is only
+        // a fallback.
+        let mode = crate::backend::glyph_mode(&self.cfg.glyphs).unwrap_or_default();
+        let env = self.client_env(id);
+        capr::GlyphMode::resolve_with(mode, |k| {
+            env.iter()
+                .find(|(n, _)| n == k)
+                .map(|(_, v)| std::ffi::OsString::from(v))
         })
     }
 
@@ -253,17 +272,20 @@ impl Server {
             .any(|t| term == *t || term.starts_with(&format!("{t}-")))
     }
 
-    /// Re-read `rgb-colour` for every attached client.
-    pub fn apply_rgb_colour(&mut self) {
+    /// Re-read `rgb-colour` and `glyphs` for every attached client.
+    pub fn apply_client_terminals(&mut self) {
         let ids: Vec<ClientId> = self.clients.keys().copied().collect();
         for id in ids {
-            let depth = self.client_depth(id);
+            let (depth, glyphs) = (self.client_depth(id), self.client_glyphs(id));
             if let Some(a) = self.clients.get_mut(&id).and_then(|c| c.att.as_mut()) {
                 if let Some(t) = a.term.as_mut() {
                     t.backend_mut().set_depth(depth);
+                    t.backend_mut().set_glyphs(glyphs);
                 }
                 a.full_redraw = true;
                 a.dirty = true;
+                // The title is converted too, and only sent when it changes.
+                a.resend_cursor_and_title = true;
             }
         }
     }

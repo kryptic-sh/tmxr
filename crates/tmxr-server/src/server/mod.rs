@@ -15,6 +15,7 @@ mod windows;
 
 pub use shell::{ChildEnv, pipe_to_shell, shell_succeeds, shell_text};
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -1487,6 +1488,10 @@ impl Server {
                 if title.is_some() && (resend || a.title != title) {
                     a.title = title;
                     let t = a.title.as_deref().unwrap_or_default();
+                    let t = a
+                        .term
+                        .as_ref()
+                        .map_or(Cow::Borrowed(t), |term| term.backend().plain(t));
                     bytes.extend_from_slice(format!("\x1b]0;{t}\x07").as_bytes());
                 }
             }
@@ -1529,8 +1534,15 @@ impl Server {
             .into_iter()
             .map(|e| format!("{}: {e}", path.display()))
             .collect();
+        let glyphs = self.cfg.glyphs.clone();
         for name in &sets.options {
             self.cfg.copy_option(&file, name);
+        }
+        if let Err(e) = crate::backend::glyph_mode(&self.cfg.glyphs) {
+            errors.push(format!("{}: {e}", path.display()));
+            self.cfg.glyphs = glyphs;
+        } else {
+            self.cfg.glyphs = self.cfg.glyphs.trim().to_ascii_lowercase();
         }
         for name in &sets.user_options {
             match file.options.get(name) {
@@ -1586,7 +1598,7 @@ impl Server {
         if sets.resurrect {
             self.cfg.resurrect = file.resurrect;
         }
-        self.apply_rgb_colour();
+        self.apply_client_terminals();
         self.apply_kitty_keys();
         // `kitty-keys` and `terminal-features` decide keyboard tiers.
         self.decide_keyboards();

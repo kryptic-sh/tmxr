@@ -324,6 +324,20 @@ fn detach_client_p_is_refused_on_windows() {
     );
 }
 
+/// A `glyphs` the config file gets wrong is named to the first client like
+/// any other setting left out, and the server starts with `auto`.
+#[test]
+fn a_bad_glyphs_in_the_config_is_left_out_and_named() {
+    let t = Tmxr::new("badglyphs");
+    std::fs::write(&t.config, "glyphs = \"bogus\"\nstatus-interval = 7\n").unwrap();
+    let s = t.attach(&["new", "-s", "bg"]);
+    s.wait_for("the error", |text| {
+        text.contains("config error, settings left out: glyphs: unknown value: bogus")
+    });
+    assert_eq!(t.run(&["show-options", "-gv", "glyphs"]).trim(), "auto");
+    assert_eq!(t.run(&["show", "-gv", "status-interval"]).trim(), "7");
+}
+
 #[test]
 fn a_config_that_cannot_be_used_is_shown_to_the_first_client() {
     let t = Tmxr::new("badcfg");

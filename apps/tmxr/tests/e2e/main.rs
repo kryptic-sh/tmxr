@@ -367,6 +367,13 @@ impl Tmxr {
         // COLORTERM for the 256. A test of either sets it in `vars`.
         cmd.env_remove("NO_COLOR");
         cmd.env_remove("TERM_PROGRAM");
+        // The glyphs `glyphs auto` gives this terminal come from its TERM
+        // (`Tmxr::env`'s) and its locale, so one the tests inherited must
+        // not decide: with none, a terminal takes Unicode. A test of a
+        // locale sets it in `vars`.
+        for locale in ["LC_ALL", "LC_CTYPE", "LANG"] {
+            cmd.env_remove(locale);
+        }
         for (k, v) in vars {
             match v {
                 Some(v) => cmd.env(k, v),
@@ -567,6 +574,19 @@ impl Screen {
     fn pause(&self, paused: bool) {
         self.paused
             .store(paused, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Wait until the terminal's title is `want`.
+    fn wait_title(&self, want: &str) {
+        let deadline = Instant::now() + TIMEOUT;
+        while self.title() != want {
+            assert!(
+                Instant::now() < deadline,
+                "title {:?}, not {want:?}",
+                self.title()
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 
     /// The title the terminal was last given (OSC 0 / 2).

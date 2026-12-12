@@ -226,6 +226,13 @@ fn set_option(srv: &mut Server, ctx: &Ctx, p: &Parsed) -> Res {
             c.windows_proper_hostname = super::on_off(value, c.windows_proper_hostname)?;
         }
         "set-clipboard" => need()?.clone_into(&mut c.set_clipboard),
+        // Read as capr reads it, so the config file and `set-option` agree;
+        // kept lower case, as tmux's choices are.
+        "glyphs" => {
+            let v = need()?;
+            crate::backend::glyph_mode(v)?;
+            c.glyphs = v.trim().to_ascii_lowercase();
+        }
         "rgb-colour" => match need()? {
             v @ ("on" | "off" | "16" | "none" | "auto") => v.clone_into(&mut c.rgb_colour),
             v => {
@@ -245,7 +252,7 @@ fn set_option(srv: &mut Server, ctx: &Ctx, p: &Parsed) -> Res {
         _ => return Err(format!("invalid option: {name}")),
     }
     match name {
-        "rgb-colour" => srv.apply_rgb_colour(),
+        "rgb-colour" | "glyphs" => srv.apply_client_terminals(),
         "kitty-keys" => {
             srv.apply_kitty_keys();
             srv.decide_keyboards();
@@ -299,7 +306,7 @@ fn set_terminal_features(
 }
 
 /// The server options `set-option` takes, as tmux's server table holds
-/// them (and tmxr's `kitty-keys`, `rgb-colour` and `socket-access`).
+/// them (and tmxr's `glyphs`, `kitty-keys`, `rgb-colour` and `socket-access`).
 pub const SERVER_OPTIONS: &[&str] = &[
     "buffer-limit",
     "client-away-time",
@@ -312,6 +319,7 @@ pub const SERVER_OPTIONS: &[&str] = &[
     "extended-keys",
     "extended-keys-format",
     "focus-events",
+    "glyphs",
     "history-file",
     "kitty-keys",
     "message-limit",
@@ -427,6 +435,7 @@ fn config_option(c: &tmxr_config::Config, name: &str) -> Option<String> {
         "message-limit" => c.message_limit.to_string(),
         "prefix-timeout" => c.prefix_timeout.to_string(),
         "prompt-history-limit" => c.prompt_history_limit.to_string(),
+        "glyphs" => c.glyphs.clone(),
         "rgb-colour" => c.rgb_colour.clone(),
         "set-clipboard" => c.set_clipboard.clone(),
         "socket-access" => c.socket_access.clone(),

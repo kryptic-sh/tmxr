@@ -79,6 +79,10 @@ pub struct Config {
     /// colour, colours mapped to the 256 (`off`) or the 16 ANSI ones, no
     /// colour, or what each client's environment says it takes.
     pub rgb_colour: String,
+    /// `auto`, `unicode` or `ascii`: whether clients get Unicode glyphs, or
+    /// ASCII ones of the same width, or what each client's `TERM` and locale
+    /// say it can draw.
+    pub glyphs: String,
     /// Shell command `copy-pipe` sends the copied text to when it names none.
     pub copy_command: String,
     /// `editor`: what edits a paste buffer (`choose-buffer`'s `e`).
@@ -154,6 +158,7 @@ struct File {
     terminal_features: Vec<String>,
     set_clipboard: String,
     rgb_colour: String,
+    glyphs: String,
     allow_passthrough: bool,
     allow_rename: bool,
     allow_set_title: bool,
@@ -353,6 +358,7 @@ impl From<File> for Config {
             terminal_features: f.terminal_features.into_iter().collect(),
             set_clipboard: f.set_clipboard,
             rgb_colour: f.rgb_colour,
+            glyphs: f.glyphs,
             copy_command: f.copy_command,
             editor: if f.editor.is_empty() {
                 default_editor()
@@ -905,6 +911,7 @@ impl Config {
             "terminal-features" => self.terminal_features.clone_from(&from.terminal_features),
             "set-clipboard" => self.set_clipboard.clone_from(&from.set_clipboard),
             "rgb-colour" => self.rgb_colour.clone_from(&from.rgb_colour),
+            "glyphs" => self.glyphs.clone_from(&from.glyphs),
             "copy-command" => self.copy_command.clone_from(&from.copy_command),
             "editor" => self.editor.clone_from(&from.editor),
             "history-file" => self.history_file.clone_from(&from.history_file),

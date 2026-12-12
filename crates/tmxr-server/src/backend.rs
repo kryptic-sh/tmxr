@@ -8,11 +8,14 @@
 //! console API calls when it cannot confirm ANSI support for the process's
 //! own console — and the server, detached, has none.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
+use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::io;
 use std::rc::Rc;
 
+use capr::{Glyphs, nearest_16, nearest_256, sanitize_symbol};
 use ratatui::backend::{Backend, ClearType, WindowSize};
 use ratatui::buffer::Cell;
 use ratatui::layout::{Position, Size};
@@ -27,6 +30,9 @@ pub struct AnsiBackend {
     /// The colours the terminal takes; colours beyond them are sent as their
     /// nearest it has.
     depth: ColourDepth,
+    /// The glyphs the terminal can draw; a symbol beyond them is sent as
+    /// ASCII of the same width.
+    glyphs: Glyphs,
     /// The hyperlinks the renderer put in cells, shared with it.
     links: Rc<RefCell<Links>>,
     /// The terminal draws underline styles and colours (tmux's `usstyle`);
@@ -112,78 +118,38 @@ pub enum ColourDepth {
 impl ColourDepth {
     /// The depth `rgb-colour` set to `setting` gives a client whose
     /// environment `env` reads. An explicit value is taken as it is, even
-    /// over `NO_COLOR`: who asked for colour gets it. `auto` decides from
-    /// the environment alone, not terminfo as tmux does; the first of these
-    /// that holds wins:
-    ///
-    /// 1. `NO_COLOR` set and not empty (no-color.org): none.
-    /// 2. A `TERM` of a terminal without colour (`dumb`, `vt100` and the
-    ///    rest of [`is_colourless_term`]): none.
-    /// 3. A sign of 24-bit colour ([`advertises_true_colour`]): 24-bit.
-    /// 4. `TERM=linux`, the Linux console, which takes the 16: the 16.
-    /// 5. A `TERM` naming the 256 (`256col`), or none at all (Windows'
-    ///    console sets none): the 256.
-    /// 6. Anything else: the 16, as tmux reads a terminal with fewer from
-    ///    its terminfo.
+    /// over `NO_COLOR`: who asked for colour gets it. `auto` is capr's
+    /// rule (`capr::ColorMode::Auto`), shared with the other kryptic-sh
+    /// tools so they all detect colour alike; it decides from the
+    /// environment alone, not terminfo as tmux does.
     pub fn resolve<'a>(setting: &str, env: impl Fn(&str) -> Option<&'a str>) -> Self {
-        match setting {
-            "off" => return Self::Colours256,
-            "16" => return Self::Colours16,
-            "none" => return Self::None,
-            "auto" => {}
-            _ => return Self::TrueColour,
-        }
-        let var = |k: &str| env(k).filter(|v| !v.is_empty());
-        let term = var("TERM").map(str::to_ascii_lowercase);
-        let term = term.as_deref();
-        if var("NO_COLOR").is_some() || term.is_some_and(is_colourless_term) {
-            Self::None
-        } else if advertises_true_colour(&var) {
-            Self::TrueColour
-        } else if term == Some("linux") {
-            Self::Colours16
-        } else if term.is_none_or(|t| t.contains("256col")) {
-            Self::Colours256
-        } else {
-            Self::Colours16
+        use capr::{ColorDepth, ColorMode};
+        let mode = match setting {
+            "off" => ColorMode::Ansi256,
+            "16" => ColorMode::Ansi16,
+            "none" => ColorMode::Never,
+            "auto" => ColorMode::Auto,
+            _ => ColorMode::Always,
+        };
+        match mode.resolve_with(|k| env(k).map(OsString::from)) {
+            ColorDepth::TrueColor => Self::TrueColour,
+            ColorDepth::Ansi256 => Self::Colours256,
+            ColorDepth::Ansi16 => Self::Colours16,
+            ColorDepth::None => Self::None,
         }
     }
 }
 
-/// Whether `term` (lower case) names a terminal without colour: `dumb`, or
-/// a DEC VT (`vt` and its model number, `vt52` to `vt525`, with or without
-/// a `-variant` such as `vt100-am`) whose name does not mention colour.
-fn is_colourless_term(term: &str) -> bool {
-    let vt = term.strip_prefix("vt").is_some_and(|rest| {
-        let model = rest.split('-').next().unwrap_or_default();
-        !model.is_empty() && model.bytes().all(|b| b.is_ascii_digit())
-    });
-    term == "dumb" || (vt && !term.contains("color"))
-}
+/// The variation selector that makes the symbol before it an emoji, which
+/// terminals disagree on drawing one cell wide or two.
+const VS16: char = '\u{fe0f}';
 
-/// Whether the environment `var` reads (empty values already unset) says
-/// the terminal takes 24-bit colour: `COLORTERM` of `truecolor` or `24bit`;
-/// Windows Terminal's `WT_SESSION`; a `TERM` naming `-direct` (terminfo's
-/// direct-colour entries), `truecolor` or `24bit`, or one of
-/// [`TRUE_COLOUR_TERMS`]; or a `TERM_PROGRAM` of one of
-/// [`TRUE_COLOUR_PROGRAMS`].
-fn advertises_true_colour<'a>(var: &impl Fn(&str) -> Option<&'a str>) -> bool {
-    /// Terminals that draw 24-bit colour, as their `TERM` names them
-    /// (`xterm-kitty`, `alacritty`, `wezterm`, `xterm-ghostty`, `foot`).
-    const TRUE_COLOUR_TERMS: &[&str] = &["kitty", "alacritty", "wezterm", "ghostty", "foot"];
-    /// Terminals that draw 24-bit colour, as their `TERM_PROGRAM` names
-    /// them: iTerm2, WezTerm, Ghostty and VS Code's terminal (xterm.js).
-    /// Not macOS's Terminal (`Apple_Terminal`), which sends the 256.
-    const TRUE_COLOUR_PROGRAMS: &[&str] = &["iTerm.app", "WezTerm", "ghostty", "vscode"];
-    let term = var("TERM").map(str::to_ascii_lowercase).unwrap_or_default();
-    var("COLORTERM")
-        .is_some_and(|v| v.eq_ignore_ascii_case("truecolor") || v.eq_ignore_ascii_case("24bit"))
-        || var("WT_SESSION").is_some()
-        || ["-direct", "truecolor", "24bit"]
-            .iter()
-            .chain(TRUE_COLOUR_TERMS)
-            .any(|t| term.contains(t))
-        || var("TERM_PROGRAM").is_some_and(|p| TRUE_COLOUR_PROGRAMS.contains(&p))
+/// The `glyphs` setting `value` names: capr's own spellings, case ignored,
+/// so the config file and `set-option` agree.
+pub fn glyph_mode(value: &str) -> Result<capr::GlyphMode, String> {
+    value.parse().map_err(|e: capr::ParseModeError| {
+        format!("glyphs: unknown value: {value} ({})", e.expected())
+    })
 }
 
 impl AnsiBackend {
@@ -193,6 +159,7 @@ impl AnsiBackend {
             size: Size::new(cols, rows),
             cursor: Position::new(0, 0),
             depth: ColourDepth::TrueColour,
+            glyphs: Glyphs::Unicode,
             underline_styles: false,
             links: Rc::default(),
         }
@@ -213,6 +180,26 @@ impl AnsiBackend {
         self.depth = depth;
     }
 
+    /// The glyphs to send (`glyphs`).
+    pub fn set_glyphs(&mut self, glyphs: Glyphs) {
+        self.glyphs = glyphs;
+    }
+
+    /// `text` as this terminal can draw it, for what goes out beside the
+    /// cells (the window title): each character on its own, since text
+    /// here is not split into cells.
+    pub fn plain<'a>(&self, text: &'a str) -> Cow<'a, str> {
+        if !self.glyphs.is_ascii() || text.is_ascii() {
+            return Cow::Borrowed(text);
+        }
+        let mut buf = [0; 4];
+        Cow::Owned(
+            text.chars()
+                .map(|c| sanitize_symbol(c.encode_utf8(&mut buf), self.glyphs, &[]).into_owned())
+                .collect(),
+        )
+    }
+
     pub fn set_size(&mut self, cols: u16, rows: u16) {
         self.size = Size::new(cols, rows);
     }
@@ -226,55 +213,6 @@ impl AnsiBackend {
     pub fn push_raw(&mut self, s: &str) {
         self.out.push_str(s);
     }
-}
-
-/// The xterm-256 colour nearest `(r, g, b)`: tmux's `colour_find_rgb`
-/// (colour.c), which picks the closer of the nearest 6x6x6 cube colour and
-/// the nearest of the 24 greys.
-pub fn nearest_256(r: u8, g: u8, b: u8) -> u8 {
-    const Q2C: [i32; 6] = [0x00, 0x5f, 0x87, 0xaf, 0xd7, 0xff];
-    let to_6cube = |v: i32| match v {
-        ..48 => 0,
-        48..114 => 1,
-        _ => (v - 35) / 40,
-    };
-    let dist = |(r1, g1, b1): (i32, i32, i32), (r2, g2, b2): (i32, i32, i32)| {
-        (r1 - r2).pow(2) + (g1 - g2).pow(2) + (b1 - b2).pow(2)
-    };
-    let (r, g, b) = (i32::from(r), i32::from(g), i32::from(b));
-    let (qr, qg, qb) = (to_6cube(r), to_6cube(g), to_6cube(b));
-    let cube = (Q2C[qr as usize], Q2C[qg as usize], Q2C[qb as usize]);
-    let cube_idx = 16 + 36 * qr + 6 * qg + qb;
-    if cube == (r, g, b) {
-        return cube_idx as u8;
-    }
-    let avg = (r + g + b) / 3;
-    let grey_idx = if avg > 238 { 23 } else { (avg - 3) / 10 };
-    let grey = 8 + 10 * grey_idx;
-    let idx = if dist((grey, grey, grey), (r, g, b)) < dist(cube, (r, g, b)) {
-        232 + grey_idx
-    } else {
-        cube_idx
-    };
-    idx as u8
-}
-
-/// The ANSI colour (0 to 15) nearest xterm-256 colour `c`: tmux's
-/// `colour_256to16` (colour.c), whose table this is.
-pub fn nearest_16(c: u8) -> u8 {
-    const TABLE: [u8; 256] = [
-        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 0, 4, 4, 4, 12, 12, 2, 6, 4, 4, 12,
-        12, 2, 2, 6, 4, 12, 12, 2, 2, 2, 6, 12, 12, 10, 10, 10, 10, 14, 12, 10, 10, 10, 10, 10, 14,
-        1, 5, 4, 4, 12, 12, 3, 8, 4, 4, 12, 12, 2, 2, 6, 4, 12, 12, 2, 2, 2, 6, 12, 12, 10, 10, 10,
-        10, 14, 12, 10, 10, 10, 10, 10, 14, 1, 1, 5, 4, 12, 12, 1, 1, 5, 4, 12, 12, 3, 3, 8, 4, 12,
-        12, 2, 2, 2, 6, 12, 12, 10, 10, 10, 10, 14, 12, 10, 10, 10, 10, 10, 14, 1, 1, 1, 5, 12, 12,
-        1, 1, 1, 5, 12, 12, 1, 1, 1, 5, 12, 12, 3, 3, 3, 7, 12, 12, 10, 10, 10, 10, 14, 12, 10, 10,
-        10, 10, 10, 14, 9, 9, 9, 9, 13, 12, 9, 9, 9, 9, 13, 12, 9, 9, 9, 9, 13, 12, 9, 9, 9, 9, 13,
-        12, 11, 11, 11, 11, 7, 12, 10, 10, 10, 10, 10, 14, 9, 9, 9, 9, 9, 13, 9, 9, 9, 9, 9, 13, 9,
-        9, 9, 9, 9, 13, 9, 9, 9, 9, 9, 13, 9, 9, 9, 9, 9, 13, 11, 11, 11, 11, 11, 15, 0, 0, 0, 0,
-        0, 0, 8, 8, 8, 8, 8, 8, 7, 7, 7, 7, 7, 7, 15, 15, 15, 15, 15, 15,
-    ];
-    TABLE[usize::from(c)]
 }
 
 /// ANSI colour `n` (0 to 15) as ratatui names it.
@@ -478,14 +416,24 @@ impl Backend for AnsiBackend {
     {
         let links = Rc::clone(&self.links);
         let links = links.borrow();
-        let mut last: Option<Position> = None;
+        // Where the client's cursor is after the last cell, known only when
+        // what was written is ASCII, each byte a column. After anything else
+        // the terminal's own width table decides how far it moved, which may
+        // not be unicode-width's, so the next cell is always placed.
+        let mut cursor: Option<Position> = None;
+        // The row and column where the last symbol ends, over which cells
+        // ratatui still emits (the one after a VS16 emoji, which a terminal
+        // that draws it two wide would erase it by writing into) are skipped.
+        let mut covered: (u16, u16) = (0, 0);
         let mut style: Option<String> = None;
         let mut link: Option<&(String, String)> = None;
         for (x, y, cell) in content {
-            if !matches!(last, Some(p) if p.y == y && p.x + 1 == x) {
+            if y == covered.0 && x < covered.1 {
+                continue;
+            }
+            if cursor != Some(Position::new(x, y)) {
                 let _ = write!(self.out, "\x1b[{};{}H", y + 1, x + 1);
             }
-            last = Some(Position::new(x, y));
             let decoration = links.of(cell.underline_color);
             let underline = decoration
                 .map(|d| d.underline)
@@ -502,7 +450,35 @@ impl Backend for AnsiBackend {
                 let _ = write!(self.out, "\x1b]8;{params};{uri}\x1b\\");
                 link = cell_link;
             }
-            self.out.push_str(cell.symbol());
+            // A zero-width symbol is "" in ASCII, which leaves the terminal's
+            // cursor behind the cell it is drawn in: a space holds the column.
+            let symbol = match sanitize_symbol(cell.symbol(), self.glyphs, &[]) {
+                symbol if symbol.is_empty() && !cell.symbol().is_empty() => Cow::Borrowed(" "),
+                symbol => symbol,
+            };
+            let (end, exact) = if symbol.is_ascii() {
+                (
+                    x.saturating_add(u16::try_from(symbol.len()).unwrap_or(u16::MAX)),
+                    true,
+                )
+            } else {
+                let width = ratatui::text::Span::raw(symbol.as_ref()).width();
+                (
+                    x.saturating_add(u16::try_from(width).unwrap_or(u16::MAX)),
+                    false,
+                )
+            };
+            if symbol.contains(VS16) {
+                // A terminal that draws it one cell wide leaves what was in
+                // the second one: clear the width first, then draw over it.
+                for _ in x..end {
+                    self.out.push(' ');
+                }
+                let _ = write!(self.out, "\x1b[{};{}H", y + 1, x + 1);
+            }
+            self.out.push_str(&symbol);
+            covered = (y, end);
+            cursor = exact.then_some(Position::new(end, y));
         }
         if link.is_some() {
             self.out.push_str("\x1b]8;;\x1b\\");
@@ -768,6 +744,177 @@ mod tests {
         let out = String::from_utf8(term.backend_mut().take()).unwrap();
         assert!(out.contains(";91;104"), "{out:?}");
         assert!(!out.contains(";38;") && !out.contains(";48;"), "{out:?}");
+    }
+
+    /// A frame of box drawing, a wide CJK character, an arrow and a mark
+    /// with `end` after each, drawn for a terminal with `glyphs`.
+    fn drawn_glyphs(glyphs: Glyphs) -> Vec<u8> {
+        let area = Rect::new(0, 0, 30, 2);
+        let mut term = Terminal::with_options(
+            AnsiBackend::new(30, 2),
+            TerminalOptions {
+                viewport: Viewport::Fixed(area),
+            },
+        )
+        .unwrap();
+        term.backend_mut().set_glyphs(glyphs);
+        term.draw(|f| {
+            let buf = f.buffer_mut();
+            buf.set_string(0, 0, "┌──┐", Style::default());
+            buf.set_string(0, 1, "└──┘", Style::default());
+            buf.set_string(5, 0, "日end", Style::default());
+            buf.set_string(10, 0, "→end", Style::default());
+            buf.set_string(15, 0, "🔑end", Style::default());
+            buf.set_string(20, 0, "e\u{301}end", Style::default());
+        })
+        .unwrap();
+        term.backend_mut().take()
+    }
+
+    /// The screen the bytes draw, read back by vt1k.
+    fn screen_of(bytes: &[u8]) -> vt1k::Parser {
+        let size = |n| std::num::NonZeroU16::new(n).unwrap();
+        let mut vt = vt1k::Parser::new(size(2), size(30), 0);
+        vt.process(bytes);
+        vt
+    }
+
+    /// An ASCII client gets no byte beyond ASCII, each glyph as one of its
+    /// own width so the cells after a wide one stay in their columns; a
+    /// Unicode client gets the glyphs.
+    #[test]
+    fn an_ascii_client_gets_ascii_of_the_same_width() {
+        let ascii = drawn_glyphs(Glyphs::Ascii);
+        assert!(ascii.is_ascii(), "{:?}", String::from_utf8_lossy(&ascii));
+        let vt = screen_of(&ascii);
+        let row = |vt: &vt1k::Parser, row| vt.screen().contents_between(row, 0, row, 30);
+        assert_eq!(
+            row(&vt, 0).trim_end(),
+            "+--+ ??end>end * endeend",
+            "{:?}",
+            row(&vt, 0)
+        );
+        assert_eq!(row(&vt, 1).trim_end(), "+--+");
+
+        let unicode = drawn_glyphs(Glyphs::Unicode);
+        let unicode_vt = screen_of(&unicode);
+        assert_eq!(
+            row(&unicode_vt, 0).trim_end(),
+            "┌──┐ 日end→end 🔑ende\u{301}end"
+        );
+        // Each `end` starts in the same column as it does in ASCII.
+        for col in [7, 11, 17, 21] {
+            for vt in [&vt, &unicode_vt] {
+                assert_eq!(vt.screen().cell(0, col).unwrap().contents(), "e", "{col}");
+            }
+        }
+    }
+
+    /// A zero-width symbol in a cell of its own is ASCII-sanitised to
+    /// nothing, which would leave the terminal's cursor a column behind
+    /// the next cell: it is sent as a space.
+    #[test]
+    fn a_zero_width_symbol_holds_its_column_for_an_ascii_client() {
+        let area = Rect::new(0, 0, 10, 1);
+        let mut term = Terminal::with_options(
+            AnsiBackend::new(10, 1),
+            TerminalOptions {
+                viewport: Viewport::Fixed(area),
+            },
+        )
+        .unwrap();
+        term.backend_mut().set_glyphs(Glyphs::Ascii);
+        term.draw(|f| {
+            let buf = f.buffer_mut();
+            buf.set_string(0, 0, "ab", Style::default());
+            buf.cell_mut((0, 0)).unwrap().set_symbol("\u{301}");
+        })
+        .unwrap();
+        let bytes = term.backend_mut().take();
+        assert!(bytes.is_ascii(), "{:?}", String::from_utf8_lossy(&bytes));
+        let size = |n| std::num::NonZeroU16::new(n).unwrap();
+        let mut vt = vt1k::Parser::new(size(1), size(10), 0);
+        vt.process(&bytes);
+        assert_eq!(vt.screen().contents_between(0, 0, 0, 10).trim_end(), " b");
+    }
+
+    /// The bytes and the screen of drawing each of `frames` in turn on a
+    /// one-row terminal `glyphs` can draw.
+    fn drawn_frames(glyphs: Glyphs, frames: &[&str]) -> (Vec<u8>, vt1k::Parser) {
+        let area = Rect::new(0, 0, 10, 1);
+        let mut term = Terminal::with_options(
+            AnsiBackend::new(10, 1),
+            TerminalOptions {
+                viewport: Viewport::Fixed(area),
+            },
+        )
+        .unwrap();
+        term.backend_mut().set_glyphs(glyphs);
+        let mut vt = vt1k::Parser::new(
+            std::num::NonZeroU16::MIN,
+            std::num::NonZeroU16::new(10).unwrap(),
+            0,
+        );
+        let mut last = Vec::new();
+        for text in frames {
+            term.draw(|f| f.buffer_mut().set_string(0, 0, text, Style::default()))
+                .unwrap();
+            last = term.backend_mut().take();
+            vt.process(&last);
+        }
+        (last, vt)
+    }
+
+    /// A wide symbol with U+FE0F is followed by a cell of its own that
+    /// ratatui sends too, when its symbol changed, though the symbol
+    /// already covers it. Writing there would erase the emoji on a terminal
+    /// that draws it two cells wide, and the cell after it must stay put.
+    #[test]
+    fn a_cell_after_a_vs16_symbol_stays_in_its_column() {
+        let emoji = "\u{26a0}\u{fe0f}";
+        let frames = ["abc", &format!("{emoji}d")];
+
+        let (bytes, vt) = drawn_frames(Glyphs::Unicode, &frames);
+        let row = vt.screen().contents_between(0, 0, 0, 10);
+        assert_eq!(row.trim_end(), format!("{emoji}d"));
+        assert_eq!(vt.screen().cell(0, 2).unwrap().contents(), "d");
+        // Cleared across its width first, for a terminal that draws it one
+        // cell wide, then drawn over it, and nothing written after it into
+        // the cell it covers.
+        let bytes = String::from_utf8(bytes).unwrap();
+        assert!(bytes.contains(&format!("  \x1b[1;1H{emoji}")), "{bytes:?}");
+        assert!(!bytes.contains("\x1b[1;2H"), "{bytes:?}");
+
+        let (_, vt) = drawn_frames(Glyphs::Ascii, &frames);
+        assert_eq!(vt.screen().contents_between(0, 0, 0, 10).trim_end(), "! d");
+    }
+
+    /// After a symbol the terminal may count wider or narrower than
+    /// unicode-width does, the next cell is placed, so a disagreement costs
+    /// one cell, not the rest of the row; after ASCII it is not, which is
+    /// exact.
+    #[test]
+    fn a_cursor_move_follows_a_wide_symbol_only() {
+        let (bytes, _) = drawn_frames(Glyphs::Unicode, &["\u{65e5}x"]);
+        let bytes = String::from_utf8(bytes).unwrap();
+        assert!(bytes.contains("\u{65e5}\x1b[1;3H"), "{bytes:?}");
+        // One move to the row's start, none between the cells of ASCII or
+        // of what ASCII mode writes in place of a wide symbol.
+        for (glyphs, text) in [(Glyphs::Unicode, "abc"), (Glyphs::Ascii, "\u{65e5}x")] {
+            let (bytes, _) = drawn_frames(glyphs, &[text]);
+            let bytes = String::from_utf8(bytes).unwrap();
+            assert_eq!(bytes.matches("\x1b[1;").count(), 1, "{bytes:?}");
+        }
+    }
+
+    /// What goes out beside the cells (the window title) is sanitised too.
+    #[test]
+    fn plain_text_follows_the_glyphs() {
+        let mut backend = AnsiBackend::new(1, 1);
+        assert_eq!(backend.plain("日→x"), "日→x");
+        backend.set_glyphs(Glyphs::Ascii);
+        assert_eq!(backend.plain("日→x"), "??>x");
+        assert_eq!(backend.plain("plain"), "plain");
     }
 
     /// The bytes a one-row frame of `cells` (text and style each) is sent
