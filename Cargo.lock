@@ -2463,7 +2463,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "ttyr",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -2476,7 +2476,7 @@ dependencies = [
  "tmxr-proto",
  "tmxr-term",
  "ttyr",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -2489,7 +2489,7 @@ dependencies = [
  "thiserror 2.0.21",
  "ttyr",
  "unicode-width",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -2556,7 +2556,7 @@ dependencies = [
  "tracing",
  "ttyr",
  "vt1k",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -2568,7 +2568,7 @@ dependencies = [
  "tmxr-command",
  "ttyr",
  "vt1k",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
