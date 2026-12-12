@@ -1152,16 +1152,24 @@ plan 18 sections here.
   against tmux by `corpus/formats.toml`). Not looked at more closely: an
   activity alert in the window in sight rings on every burst of output, as
   tmux's did there.
-- **`rgb-colour auto`** decides from the client's environment only, not from
-  terminfo as tmux does: `COLORTERM=truecolor` / `24bit`, a `TERM` ending in
-  `-direct`, or `WT_SESSION` give 24-bit colour; a `TERM` without `256col` in it
-  gives the 16 (`Server::client_depth`), so `TERM=xterm` gets the 16 as in tmux,
-  even on a terminal that takes more. Terminals that take 24-bit colour without
-  saying so (some `TERM_PROGRAM`s) get the 256 under `auto`; the default `on`
-  sends 24-bit to every terminal, as the tmux config's
-  `terminal-overrides ",*:RGB"` does. The 16 are sent as `90`–`97` for the
-  bright ones; there is no 8-colour mode (bold for bright, as tmux uses on a
-  terminal with 8).
+- **`rgb-colour auto`** (the default) decides from the client's environment
+  only, not from terminfo as tmux does (`ColourDepth::resolve`, its rules in its
+  doc comment), so `TERM=xterm` gets the 16 as in tmux, even on a terminal that
+  takes more, and a truecolour terminal that says so by none of the variables
+  read (Apple's Terminal, `KITTY_WINDOW_ID` or `VTE_VERSION` alone, a
+  `COLORTERM` lost over SSH or `sudo`) gets the 256. Considered and left out to
+  match the shared detection rules coordinated with hjkl: `KITTY_WINDOW_ID` and
+  `VTE_VERSION`. The 16 are sent as `90`–`97` for the bright ones; there is no
+  8-colour mode (bold for bright, as tmux uses on a terminal with 8). `none`
+  follows tmux 3.8a on `TERM=vt100` (recorded 2026-12-12, `colourless` in
+  `backend.rs`) for what programs and styles usually send, but cannot match it
+  everywhere: tmux compares colours as sent, so only SGR 40 leaves a background
+  plain, only SGR 37 keeps a reversed cell reversed and only SGR 90–97 are
+  bolded, while tmxr's cells hold SGR 40 and `48;5;0` (and `bg=black` and
+  `bg=colour0`) alike as colour 0. So tmxr leaves a `48;5;0` background plain
+  where tmux reverses it, keeps a reversed `38;5;7` cell reversed where tmux
+  draws it plain, and bolds a `38;5;8`–`38;5;15` foreground where tmux does not.
+  An RGB black (`#000000`) is reversed in both.
 - **Idle cost** (measured 2026-10-21 on the Arch laptop, an attached session
   doing nothing, context switches a second): tmxr's client 0.2 and server 0.6
   (0.4 since 2026-10-23, below), tmux 3.8's 0.0 and 0.1, from tmxr's 20.2 and

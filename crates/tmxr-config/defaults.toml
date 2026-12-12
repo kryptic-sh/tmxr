@@ -75,11 +75,14 @@ terminal-features = [
   "rxvt*:ignorefkeys",
 ]
 set-clipboard = "on"
-# 24-bit colour on every terminal, as the tmux config's `terminal-overrides
-# ",*:RGB"`; "off" sends the 256, "16" the 16 ANSI colours, and "auto" asks
-# the client's environment (COLORTERM and WT_SESSION for 24-bit, a TERM
-# without 256 colours for the 16).
-rgb-colour = "on"
+# Each client gets the colours its environment says its terminal takes: none
+# for NO_COLOR or a TERM without colour (dumb, vt100), 24-bit where COLORTERM,
+# WT_SESSION, TERM or TERM_PROGRAM says so, the 16 for the Linux console, the
+# 256 for a TERM naming them (or none), else the 16. "on" sends 24-bit colour
+# to every terminal, as the tmux config's `terminal-overrides ",*:RGB"`; "off"
+# the 256, "16" the 16 ANSI colours, and "none" no colour, a cell on a coloured
+# background drawn reversed.
+rgb-colour = "auto"
 # tmux.conf: set -g allow-passthrough on
 allow-passthrough = true
 # tmux's default: programs may not rename their window.

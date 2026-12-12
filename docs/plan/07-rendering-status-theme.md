@@ -58,9 +58,11 @@ The palette lives as `@thm_*` user options in the embedded defaults
 (`crates/tmxr-config/defaults.toml`), named after catppuccin's roles, and the
 status, border and mode styles reference them with `#{@thm_*}` — the same way
 the catppuccin tmux plugin works. Another palette is a config file overriding
-those options; there is no separate theme file or `theme` key. Colours are
-always emitted as 24-bit RGB (the tmux config forces
-`terminal-overrides ",*:RGB"`); there is no 256-colour fallback.
+those options; there is no separate theme file or `theme` key. The colours sent
+follow the `rgb-colour` option, per client: by default `auto`, the depth its
+environment says its terminal takes (24-bit, the 256, the 16 or none; see
+[21-ascii-and-colour.md](21-ascii-and-colour.md)), and `on` sends 24-bit RGB to
+every terminal as the tmux config's `terminal-overrides ",*:RGB"` does.
 
 ### UI roles
 

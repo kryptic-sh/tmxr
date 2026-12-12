@@ -102,9 +102,10 @@ Notes:
   menu, popup or `display-panes` open when they arrive takes them, and one that
   an event among them opens does not see the rest (`Server::inputs`).
 - `Output` is opaque to the client. Terminal features are not negotiated: the
-  colours sent follow the `rgb-colour` option (24-bit by default), and OSC 52,
-  OSC 8 hyperlinks and the cursor's shape (DECSCUSR) and colour (OSC 12 / 112)
-  go to every terminal, where tmux asks terminfo and `terminal-features`.
+  colours sent follow the `rgb-colour` option (by default `auto`, read from the
+  client's environment, not asked of the terminal), and OSC 52, OSC 8 hyperlinks
+  and the cursor's shape (DECSCUSR) and colour (OSC 12 / 112) go to every
+  terminal, where tmux asks terminfo and `terminal-features`.
 - `suspend-client` sends `Suspend`: the client restores its terminal, stops
   itself with `SIGTSTP`, and once the shell continues it re-enters raw mode and
   sends `Resumed`, on which the server repaints. Only a client whose hello says

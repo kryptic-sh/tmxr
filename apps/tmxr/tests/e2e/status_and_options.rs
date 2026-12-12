@@ -1451,7 +1451,7 @@ fn rgb_colour_off_sends_the_256_colours() {
     };
     assert!(
         rgb_cells(&s) > 0,
-        "the theme's status line is 24-bit by default"
+        "the theme's status line is 24-bit by default on a terminal that says it takes it"
     );
     t.run(&["set-option", "-g", "rgb-colour", "off"]);
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -1473,6 +1473,9 @@ fn rgb_colour_off_sends_the_256_colours() {
     // 16: the ANSI colours only.
     t.run(&["set-option", "-g", "rgb-colour", "16"]);
     s.wait_for_cells("the 16 colours", status_in_16_colours);
+    // none: no colour, the status line reversed to stand out.
+    t.run(&["set-option", "-g", "rgb-colour", "none"]);
+    s.wait_for_cells("no colour", status_without_colour);
     assert!(
         !t.output(&["set-option", "-g", "rgb-colour", "maybe"])
             .status
@@ -1484,7 +1487,8 @@ fn rgb_colour_off_sends_the_256_colours() {
 fn rgb_colour_auto_follows_the_client_environment() {
     let t = Tmxr::new("rgbauto");
     t.run(&["new-session", "-d", "-s", "ra"]);
-    t.run(&["set-option", "-g", "rgb-colour", "auto"]);
+    // auto is the default.
+    assert_eq!(t.run(&["show-options", "-gv", "rgb-colour"]).trim(), "auto");
     let rgb_cells = |s: &Screen| {
         s.status_cells()
             .iter()
@@ -1514,6 +1518,29 @@ fn rgb_colour_auto_follows_the_client_environment() {
     let s = t.attach_env(&["attach", "-t", "ra"], &sixteen);
     s.wait_for("status line", |text| text.contains("ra"));
     s.wait_for_cells("the 16 colours", status_in_16_colours);
+    drop(s);
+    // NO_COLOR, over a terminal that says it takes 24-bit colour, and a
+    // TERM without colour get none.
+    let no_color = [
+        ("NO_COLOR", Some("1")),
+        ("COLORTERM", Some("truecolor")),
+        ("WT_SESSION", None),
+    ];
+    let dumb = [
+        ("COLORTERM", None),
+        ("WT_SESSION", None),
+        ("TERM", Some("dumb")),
+    ];
+    for vars in [&no_color, &dumb] {
+        let s = t.attach_env(&["attach", "-t", "ra"], vars);
+        s.wait_for("status line", |text| text.contains("ra"));
+        s.wait_for_cells("no colour", status_without_colour);
+    }
+    // Set to a depth, a client gets it whatever its environment says.
+    t.run(&["set-option", "-g", "rgb-colour", "on"]);
+    let s = t.attach_env(&["attach", "-t", "ra"], &no_color);
+    s.wait_for("status line", |text| text.contains("ra"));
+    s.wait_for_cells("24-bit colour", |s| rgb_cells(s) > 0);
 }
 
 #[test]

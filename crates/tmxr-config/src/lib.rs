@@ -75,8 +75,9 @@ pub struct Config {
     /// pattern, as tmux's. Items by index, as tmux's arrays keep them.
     pub terminal_features: Array,
     pub set_clipboard: String,
-    /// `on`, `off`, `16` or `auto`: whether clients get 24-bit colour, or
-    /// colours mapped to the 256 (`off`) or the 16 ANSI ones.
+    /// `on`, `off`, `16`, `none` or `auto`: whether clients get 24-bit
+    /// colour, colours mapped to the 256 (`off`) or the 16 ANSI ones, no
+    /// colour, or what each client's environment says it takes.
     pub rgb_colour: String,
     /// Shell command `copy-pipe` sends the copied text to when it names none.
     pub copy_command: String,

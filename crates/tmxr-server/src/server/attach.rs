@@ -212,36 +212,18 @@ impl Server {
         self.check_unattached();
     }
 
-    /// The colours client `id` gets (`rgb-colour`): `auto` trusts what its
-    /// environment advertises, 24-bit colour, else the 256 for a `TERM`
-    /// naming them (or none), else the 16, as tmux reads a terminal with
-    /// fewer from its terminfo.
+    /// The colours client `id` gets (`rgb-colour`), `auto` decided from
+    /// the environment its hello carried ([`ColourDepth::resolve`]).
     pub fn client_depth(&self, id: ClientId) -> ColourDepth {
-        match self.cfg.rgb_colour.as_str() {
-            "off" => ColourDepth::Colours256,
-            "16" => ColourDepth::Colours16,
-            "auto" => {
-                let env = self
-                    .clients
-                    .get(&id)
-                    .and_then(|c| c.hello.as_ref())
-                    .map(|h| h.env.as_slice())
-                    .unwrap_or_default();
-                let var = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
-                let term = var("TERM").filter(|t| !t.is_empty());
-                if var("COLORTERM").is_some_and(|v| v == "truecolor" || v == "24bit")
-                    || term.is_some_and(|t| t.ends_with("-direct"))
-                    || var("WT_SESSION").is_some()
-                {
-                    ColourDepth::TrueColour
-                } else if term.is_none_or(|t| t.contains("256col")) {
-                    ColourDepth::Colours256
-                } else {
-                    ColourDepth::Colours16
-                }
-            }
-            _ => ColourDepth::TrueColour,
-        }
+        let env = self
+            .clients
+            .get(&id)
+            .and_then(|c| c.hello.as_ref())
+            .map(|h| h.env.as_slice())
+            .unwrap_or_default();
+        ColourDepth::resolve(&self.cfg.rgb_colour, |k| {
+            env.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str())
+        })
     }
 
     /// Whether client `id`'s terminal draws underline styles and colours

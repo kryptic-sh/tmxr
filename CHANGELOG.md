@@ -6,6 +6,31 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **`rgb-colour none` sends no colour at all**, for a terminal without colour (a
+  serial console, a VT100): every modifier is kept, and as tmux does on such a
+  terminal, a cell on a coloured background is drawn reversed, so the status
+  line, a selection or a menu still stands out. A reversed cell with a coloured
+  foreground is drawn plain, also as tmux, and a bright foreground (SGR 90–97,
+  `fg=brightred`) bold.
+- **`NO_COLOR` and colourless terminals are honoured**: under `rgb-colour auto`
+  a client whose environment sets `NO_COLOR` (not empty), or whose `TERM` is
+  `dumb` or a DEC VT (`vt100`, `vt220`, `vt100-am` and the like), gets no
+  colour.
+
+### Changed
+
+- **`rgb-colour` defaults to `auto`**: each client gets the colours its
+  environment says its terminal takes, where every client got 24-bit colour
+  before. Set `rgb-colour on` for the old behaviour. `auto` now reads, first
+  match winning: `NO_COLOR` and a colourless `TERM` (no colour); `COLORTERM` of
+  `truecolor` or `24bit`, a non-empty `WT_SESSION`, a `TERM` naming `-direct`,
+  `truecolor`, `24bit`, kitty, alacritty, wezterm, ghostty or foot, or a
+  `TERM_PROGRAM` of `iTerm.app`, `WezTerm`, `ghostty` or `vscode` (24-bit);
+  `TERM=linux`, the Linux console (the 16); a `TERM` naming the 256, or none
+  (the 256); and the 16 for any other `TERM`.
+
 ## [0.17.1] - 2026-11-28
 
 ### Changed

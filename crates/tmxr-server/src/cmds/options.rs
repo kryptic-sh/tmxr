@@ -227,10 +227,10 @@ fn set_option(srv: &mut Server, ctx: &Ctx, p: &Parsed) -> Res {
         }
         "set-clipboard" => need()?.clone_into(&mut c.set_clipboard),
         "rgb-colour" => match need()? {
-            v @ ("on" | "off" | "16" | "auto") => v.clone_into(&mut c.rgb_colour),
+            v @ ("on" | "off" | "16" | "none" | "auto") => v.clone_into(&mut c.rgb_colour),
             v => {
                 return Err(format!(
-                    "rgb-colour: unknown value: {v} (on, off, 16 or auto)"
+                    "rgb-colour: unknown value: {v} (on, off, 16, none or auto)"
                 ));
             }
         },

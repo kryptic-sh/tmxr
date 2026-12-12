@@ -30,9 +30,19 @@ const WAIT: Duration = Duration::from_secs(10);
 /// apart by a directory.
 static NEXT_LABEL: AtomicU32 = AtomicU32::new(0);
 
-/// Variables a server or client must not inherit: they would point it at
-/// the multiplexer the tests run in.
-const UNSET: &[&str] = &["TMUX", "TMXR"];
+/// Variables a server or client must not inherit: `TMUX` and `TMXR` would
+/// point it at the multiplexer the tests run in, and the rest change the
+/// colours tmxr's client is sent under `rgb-colour auto`
+/// (`ColourDepth::resolve`), whatever terminal ran the oracle: `NO_COLOR`
+/// would leave every colour out, so no case could find one.
+const UNSET: &[&str] = &[
+    "TMUX",
+    "TMXR",
+    "NO_COLOR",
+    "TERM_PROGRAM",
+    "COLORTERM",
+    "WT_SESSION",
+];
 
 /// How to run this server's program: its socket and config arguments, and
 /// its environment.

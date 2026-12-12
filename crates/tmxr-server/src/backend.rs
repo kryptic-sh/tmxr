@@ -104,6 +104,86 @@ pub enum ColourDepth {
     Colours256,
     /// The 16 ANSI colours.
     Colours16,
+    /// No colour at all, as for a terminal without `setab`: each cell keeps
+    /// its modifiers, which stand in for its colours as [`colourless`] says.
+    None,
+}
+
+impl ColourDepth {
+    /// The depth `rgb-colour` set to `setting` gives a client whose
+    /// environment `env` reads. An explicit value is taken as it is, even
+    /// over `NO_COLOR`: who asked for colour gets it. `auto` decides from
+    /// the environment alone, not terminfo as tmux does; the first of these
+    /// that holds wins:
+    ///
+    /// 1. `NO_COLOR` set and not empty (no-color.org): none.
+    /// 2. A `TERM` of a terminal without colour (`dumb`, `vt100` and the
+    ///    rest of [`is_colourless_term`]): none.
+    /// 3. A sign of 24-bit colour ([`advertises_true_colour`]): 24-bit.
+    /// 4. `TERM=linux`, the Linux console, which takes the 16: the 16.
+    /// 5. A `TERM` naming the 256 (`256col`), or none at all (Windows'
+    ///    console sets none): the 256.
+    /// 6. Anything else: the 16, as tmux reads a terminal with fewer from
+    ///    its terminfo.
+    pub fn resolve<'a>(setting: &str, env: impl Fn(&str) -> Option<&'a str>) -> Self {
+        match setting {
+            "off" => return Self::Colours256,
+            "16" => return Self::Colours16,
+            "none" => return Self::None,
+            "auto" => {}
+            _ => return Self::TrueColour,
+        }
+        let var = |k: &str| env(k).filter(|v| !v.is_empty());
+        let term = var("TERM").map(str::to_ascii_lowercase);
+        let term = term.as_deref();
+        if var("NO_COLOR").is_some() || term.is_some_and(is_colourless_term) {
+            Self::None
+        } else if advertises_true_colour(&var) {
+            Self::TrueColour
+        } else if term == Some("linux") {
+            Self::Colours16
+        } else if term.is_none_or(|t| t.contains("256col")) {
+            Self::Colours256
+        } else {
+            Self::Colours16
+        }
+    }
+}
+
+/// Whether `term` (lower case) names a terminal without colour: `dumb`, or
+/// a DEC VT (`vt` and its model number, `vt52` to `vt525`, with or without
+/// a `-variant` such as `vt100-am`) whose name does not mention colour.
+fn is_colourless_term(term: &str) -> bool {
+    let vt = term.strip_prefix("vt").is_some_and(|rest| {
+        let model = rest.split('-').next().unwrap_or_default();
+        !model.is_empty() && model.bytes().all(|b| b.is_ascii_digit())
+    });
+    term == "dumb" || (vt && !term.contains("color"))
+}
+
+/// Whether the environment `var` reads (empty values already unset) says
+/// the terminal takes 24-bit colour: `COLORTERM` of `truecolor` or `24bit`;
+/// Windows Terminal's `WT_SESSION`; a `TERM` naming `-direct` (terminfo's
+/// direct-colour entries), `truecolor` or `24bit`, or one of
+/// [`TRUE_COLOUR_TERMS`]; or a `TERM_PROGRAM` of one of
+/// [`TRUE_COLOUR_PROGRAMS`].
+fn advertises_true_colour<'a>(var: &impl Fn(&str) -> Option<&'a str>) -> bool {
+    /// Terminals that draw 24-bit colour, as their `TERM` names them
+    /// (`xterm-kitty`, `alacritty`, `wezterm`, `xterm-ghostty`, `foot`).
+    const TRUE_COLOUR_TERMS: &[&str] = &["kitty", "alacritty", "wezterm", "ghostty", "foot"];
+    /// Terminals that draw 24-bit colour, as their `TERM_PROGRAM` names
+    /// them: iTerm2, WezTerm, Ghostty and VS Code's terminal (xterm.js).
+    /// Not macOS's Terminal (`Apple_Terminal`), which sends the 256.
+    const TRUE_COLOUR_PROGRAMS: &[&str] = &["iTerm.app", "WezTerm", "ghostty", "vscode"];
+    let term = var("TERM").map(str::to_ascii_lowercase).unwrap_or_default();
+    var("COLORTERM")
+        .is_some_and(|v| v.eq_ignore_ascii_case("truecolor") || v.eq_ignore_ascii_case("24bit"))
+        || var("WT_SESSION").is_some()
+        || ["-direct", "truecolor", "24bit"]
+            .iter()
+            .chain(TRUE_COLOUR_TERMS)
+            .any(|t| term.contains(t))
+        || var("TERM_PROGRAM").is_some_and(|p| TRUE_COLOUR_PROGRAMS.contains(&p))
 }
 
 impl AnsiBackend {
@@ -220,7 +300,53 @@ fn ansi_colour(n: u8) -> Color {
     NAMED[usize::from(n & 15)]
 }
 
+/// The modifiers `m` of a cell coloured `fg` on `bg` become to stand in for
+/// its colours on a terminal without any, as tmux's `tty_attributes` does
+/// for one without `setab`: a cell on a background other than the default
+/// or black is reversed, so a status line, selection or menu still stands
+/// out; a reversed cell whose foreground, its background once reversed, is
+/// other than the default or white is not, as tmux takes it for one an
+/// application reversed to colour it; and a bright foreground is bold.
+///
+/// Black, white and the bright ones are read by their ANSI number
+/// ([`ansi_number`]). tmux compares the colours as sent, and only SGR 40,
+/// 37 and 90 to 97 count there; a cell here holds SGR 40 and `48;5;0` (or a
+/// style's `bg=black` and `bg=colour0`) alike, so the 256's first 16 count
+/// as the SGR colours do, where tmux reverses a `48;5;0` background, keeps
+/// a reversed `38;5;7` foreground plain and leaves `38;5;8` to `38;5;15`
+/// unbolded.
+fn colourless(mut m: Modifier, fg: Color, bg: Color) -> Modifier {
+    const BLACK: u8 = 0;
+    const WHITE: u8 = 7;
+    const BRIGHT: std::ops::RangeInclusive<u8> = 8..=15;
+    if m.contains(Modifier::REVERSED) {
+        if fg != Color::Reset && ansi_number(fg) != Some(WHITE) {
+            m.remove(Modifier::REVERSED);
+        }
+    } else if bg != Color::Reset && ansi_number(bg) != Some(BLACK) {
+        m.insert(Modifier::REVERSED);
+    }
+    if ansi_number(fg).is_some_and(|n| BRIGHT.contains(&n)) {
+        m.insert(Modifier::BOLD);
+    }
+    m
+}
+
+/// The ANSI colour (0 to 15) `c` is, whether numbered among the 256 (as
+/// every cell from a pane or a style holds it) or named; none for the
+/// default, the rest of the 256 and RGB.
+fn ansi_number(c: Color) -> Option<u8> {
+    match c {
+        Color::Indexed(n) if n < 16 => Some(n),
+        Color::Indexed(_) | Color::Rgb(..) | Color::Reset => None,
+        named => (0..16).find(|&n| ansi_colour(n) == named),
+    }
+}
+
 fn sgr_colour(out: &mut String, c: Color, fg: bool, depth: ColourDepth) {
+    if depth == ColourDepth::None {
+        return;
+    }
     let base = if fg { 30 } else { 40 };
     let c = match c {
         Color::Rgb(r, g, b) if depth != ColourDepth::TrueColour => {
@@ -286,7 +412,11 @@ pub(crate) fn styled_bytes(text: &str, cols: u16) -> Vec<u8> {
 /// terminal that takes them).
 fn sgr(cell: &Cell, depth: ColourDepth, underline: Underline) -> String {
     let mut s = String::from("\x1b[0");
-    let m = cell.modifier;
+    let m = if depth == ColourDepth::None {
+        colourless(cell.modifier, cell.fg, cell.bg)
+    } else {
+        cell.modifier
+    };
     for (flag, code) in [
         (Modifier::BOLD, 1),
         (Modifier::DIM, 2),
@@ -322,6 +452,7 @@ fn sgr(cell: &Cell, depth: ColourDepth, underline: Underline) -> String {
 /// `58:2:r:g:b`, or `58:5:n` for a terminal without 24-bit colour.
 fn underline_colour(out: &mut String, c: vt1k::Color, depth: ColourDepth) {
     let index = match c {
+        _ if depth == ColourDepth::None => return,
         vt1k::Color::Default => return,
         vt1k::Color::Rgb(r, g, b) if depth == ColourDepth::TrueColour => {
             let _ = write!(out, ";58:2:{r}:{g}:{b}");
@@ -637,5 +768,243 @@ mod tests {
         let out = String::from_utf8(term.backend_mut().take()).unwrap();
         assert!(out.contains(";91;104"), "{out:?}");
         assert!(!out.contains(";38;") && !out.contains(";48;"), "{out:?}");
+    }
+
+    /// The bytes a one-row frame of `cells` (text and style each) is sent
+    /// as at `depth`.
+    fn drawn_at(depth: ColourDepth, cells: &[(&str, Style)]) -> String {
+        let area = Rect::new(0, 0, 40, 1);
+        let mut term = Terminal::with_options(
+            AnsiBackend::new(40, 1),
+            TerminalOptions {
+                viewport: Viewport::Fixed(area),
+            },
+        )
+        .unwrap();
+        term.backend_mut().set_depth(depth);
+        term.draw(|f| {
+            let mut x = 0;
+            for (text, style) in cells {
+                f.buffer_mut().set_string(x, 0, text, *style);
+                x += text.len() as u16;
+            }
+        })
+        .unwrap();
+        String::from_utf8(term.backend_mut().take()).unwrap()
+    }
+
+    /// With no colour, no colour of any kind is sent, the modifiers are,
+    /// and the cells stand out as tmux 3.8a draws them on a `TERM=vt100`
+    /// (recorded 2026-12-12): reversed on a coloured background but black,
+    /// not reversed when an application reversed a coloured foreground, and
+    /// bold for a bright one. The cells are built as real ones are: from a
+    /// program's output through vt1k and the copy-mode cell style, and from
+    /// a tmux style through the style parser.
+    #[test]
+    fn no_colour_sends_modifiers_only_and_reverses_coloured_backgrounds() {
+        let cell = |style: Style| {
+            let mut c = Cell::default();
+            c.set_style(style);
+            c
+        };
+        let colourless = |style: Style| sgr(&cell(style), ColourDepth::None, Underline::NONE);
+        let from_output = |sgr_in: &str| {
+            let mut vt = vt1k::Parser::new(
+                std::num::NonZeroU16::MIN,
+                std::num::NonZeroU16::new(4).unwrap(),
+                0,
+            );
+            vt.process(format!("{sgr_in}x").as_bytes());
+            colourless(crate::copy::cell_style(vt.screen().cell(0, 0).unwrap()))
+        };
+        let (plain, reversed, bold) = ("\x1b[0m", "\x1b[0;7m", "\x1b[0;1m");
+        for (output, want) in [
+            ("", plain),
+            ("\x1b[31m", plain),
+            ("\x1b[40m", plain),
+            ("\x1b[41m", reversed),
+            ("\x1b[100m", reversed),
+            ("\x1b[48;5;200m", reversed),
+            ("\x1b[48;2;0;0;0m", reversed),
+            ("\x1b[48;2;26;27;38m", reversed),
+            ("\x1b[7m", reversed),
+            ("\x1b[7;37m", reversed),
+            ("\x1b[7;41m", reversed),
+            ("\x1b[7;31m", plain),
+            ("\x1b[7;31;42m", plain),
+            ("\x1b[91m", bold),
+            ("\x1b[7;97m", bold),
+            ("\x1b[38;2;255;0;0m", plain),
+            ("\x1b[3;34m", "\x1b[0;3m"),
+            // Where tmux differs, comparing the colours as sent: it
+            // reverses this background, and drops this reverse.
+            ("\x1b[48;5;0m", plain),
+            ("\x1b[7;38;5;7m", reversed),
+        ] {
+            assert_eq!(from_output(output), want, "{output:?}");
+        }
+        let from_style = |spec: &str| {
+            let mut s = tmxr_command::format::Style::default();
+            s.apply(spec);
+            colourless(crate::render::apply(Style::default(), &s))
+        };
+        for (spec, want) in [
+            ("bg=black", plain),
+            ("bg=black,fg=yellow", plain),
+            ("bg=green", reversed),
+            ("bg=#1a1b26,fg=#c0caf5", reversed),
+            ("fg=white,reverse", reversed),
+            ("fg=red,reverse", plain),
+            ("fg=brightred", bold),
+        ] {
+            assert_eq!(from_style(spec), want, "{spec}");
+        }
+        // ratatui's named colours, which nothing draws now, count alike.
+        assert_eq!(colourless(Style::default().bg(Color::Black)), plain);
+        assert_eq!(colourless(Style::default().fg(Color::LightRed)), bold);
+
+        let curly_red = Underline {
+            style: vt1k::UnderlineStyle::Curly,
+            colour: vt1k::Color::Rgb(255, 0, 0),
+            ..Underline::NONE
+        };
+        let underlined = cell(Style::default().add_modifier(Modifier::UNDERLINED));
+        assert_eq!(
+            sgr(&underlined, ColourDepth::None, curly_red),
+            "\x1b[0;4:3m",
+            "an underline keeps its style, not its colour"
+        );
+
+        let styled = Style::default()
+            .fg(Color::Rgb(1, 2, 3))
+            .bg(Color::Indexed(200));
+        let out = drawn_at(
+            ColourDepth::None,
+            &[
+                ("a", styled),
+                (
+                    "b",
+                    Style::default()
+                        .fg(Color::Indexed(21))
+                        .add_modifier(Modifier::BOLD),
+                ),
+            ],
+        );
+        assert!(out.contains("\x1b[0;7ma"), "{out:?}");
+        assert!(out.contains("\x1b[0;1mb"), "{out:?}");
+        for colour in [";3", ";4", ";9", ";10", ";58"] {
+            assert!(!out.contains(colour), "{colour} in {out:?}");
+        }
+        // The same frame in colour does send them, so the check above can
+        // tell.
+        let coloured = drawn_at(ColourDepth::Colours16, &[("a", styled)]);
+        assert!(coloured.contains(";30;101"), "{coloured:?}");
+    }
+
+    /// Each `rgb-colour` value, and each rule `auto` reads, in order.
+    #[test]
+    fn rgb_colour_resolves_from_the_setting_then_the_environment() {
+        let resolve = |setting: &str, vars: &[(&str, &str)]| {
+            ColourDepth::resolve(setting, |k| {
+                vars.iter().find(|(n, _)| *n == k).map(|(_, v)| *v)
+            })
+        };
+        let auto = |vars: &[(&str, &str)]| resolve("auto", vars);
+        use ColourDepth::{Colours16, Colours256, TrueColour};
+
+        // An explicit value is taken as it is, NO_COLOR or not.
+        let hostile = [("NO_COLOR", "1"), ("TERM", "dumb")];
+        for (setting, want) in [
+            ("on", TrueColour),
+            ("off", Colours256),
+            ("16", Colours16),
+            ("none", ColourDepth::None),
+        ] {
+            assert_eq!(resolve(setting, &hostile), want, "{setting}");
+            assert_eq!(
+                resolve(setting, &[("COLORTERM", "truecolor")]),
+                want,
+                "{setting}"
+            );
+        }
+
+        // 1. NO_COLOR, set and not empty, over any sign of colour.
+        let truecolour = [("COLORTERM", "truecolor"), ("TERM", "xterm-256color")];
+        assert_eq!(auto(&truecolour), TrueColour);
+        assert_eq!(
+            auto(&[("NO_COLOR", "1"), truecolour[0], truecolour[1]]),
+            ColourDepth::None
+        );
+        assert_eq!(auto(&[("NO_COLOR", ""), truecolour[0]]), TrueColour);
+
+        // 2. A TERM without colour, over COLORTERM.
+        for term in [
+            "dumb",
+            "DUMB",
+            "vt52",
+            "vt100",
+            "vt102",
+            "vt220",
+            "vt320",
+            "vt100-am",
+            "vt220-8bit",
+        ] {
+            assert_eq!(
+                auto(&[("TERM", term), truecolour[0]]),
+                ColourDepth::None,
+                "{term}"
+            );
+        }
+        for term in ["vte-256color", "vt", "vtx", "vt100-color", "xterm-vt220"] {
+            assert_ne!(auto(&[("TERM", term)]), ColourDepth::None, "{term}");
+        }
+
+        // 3. 24-bit colour, by each sign of it.
+        for vars in [
+            &[("COLORTERM", "truecolor")][..],
+            &[("COLORTERM", "24bit")],
+            &[("COLORTERM", "TrueColor")],
+            &[("WT_SESSION", "{guid}")],
+            &[("TERM", "xterm-direct")],
+            &[("TERM", "xterm-truecolor")],
+            &[("TERM", "konsole-24bit")],
+            &[("TERM", "xterm-kitty")],
+            &[("TERM", "alacritty")],
+            &[("TERM", "wezterm")],
+            &[("TERM", "xterm-ghostty")],
+            &[("TERM", "foot")],
+            &[("TERM", "xterm-256color"), ("TERM_PROGRAM", "iTerm.app")],
+            &[("TERM", "xterm-256color"), ("TERM_PROGRAM", "WezTerm")],
+            &[("TERM", "xterm-256color"), ("TERM_PROGRAM", "ghostty")],
+            &[("TERM", "xterm-256color"), ("TERM_PROGRAM", "vscode")],
+            &[("TERM", "xterm-direct256")],
+            &[("TERM", "linux"), ("COLORTERM", "truecolor")],
+        ] {
+            assert_eq!(auto(vars), TrueColour, "{vars:?}");
+        }
+        for vars in [
+            &[("TERM", "xterm-256color"), ("COLORTERM", "1")][..],
+            &[("TERM", "xterm-256color"), ("WT_SESSION", "")],
+            &[
+                ("TERM", "xterm-256color"),
+                ("TERM_PROGRAM", "Apple_Terminal"),
+            ],
+            &[("TERM", "xterm-256color"), ("TERM_PROGRAM", "iterm.app")],
+        ] {
+            assert_eq!(auto(vars), Colours256, "{vars:?}");
+        }
+
+        // 4. The Linux console takes the 16.
+        assert_eq!(auto(&[("TERM", "linux")]), Colours16);
+
+        // 5. A TERM naming the 256, or none.
+        assert_eq!(auto(&[("TERM", "xterm-256color")]), Colours256);
+        assert_eq!(auto(&[("TERM", "screen-256col")]), Colours256);
+        assert_eq!(auto(&[]), Colours256);
+        assert_eq!(auto(&[("TERM", "")]), Colours256);
+
+        // 6. Anything else, the 16.
+        assert_eq!(auto(&[("TERM", "xterm")]), Colours16);
+        assert_eq!(auto(&[("TERM", "screen")]), Colours16);
     }
 }

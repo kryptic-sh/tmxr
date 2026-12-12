@@ -30,3 +30,4 @@ Section numbers are document identity. Build order is
 | 18  | 18-kitty-keyboard (done)                                       | Full kitty keyboard protocol with a plain-input fallback (done)                                            |
 | 19  | [19-pane-holders.md](19-pane-holders.md)                       | Pane holders, so an upgrade keeps the panes running (phase 1 done; phase 2 parked, see backlog)            |
 | 20  | [20-fuzzing.md](20-fuzzing.md)                                 | Coverage-guided fuzzing of every parser, in CI, and in vt1k and ttyr (phases 1–3 done; 4 with the holders) |
+| 21  | [21-ascii-and-colour.md](21-ascii-and-colour.md)               | Terminals without colour or Unicode: `rgb-colour none` and `auto`, ASCII glyphs                            |

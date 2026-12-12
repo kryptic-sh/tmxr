@@ -70,6 +70,10 @@ impl Tmxr {
                 d.join("sock").display().to_string(),
             ),
             ("TERM".to_owned(), "xterm-256color".to_owned()),
+            // A terminal that says it takes 24-bit colour, as most do, so
+            // `rgb-colour auto` sends the theme as it is whatever ran the
+            // tests. A test of another terminal unsets it in `vars`.
+            ("COLORTERM".to_owned(), "truecolor".to_owned()),
             ("TMXR".to_owned(), String::new()),
             // Over SSH tmxr leaves the desktop's clipboard alone
             // (`clipboard::Local::copy`): a test that copies must not
@@ -356,6 +360,13 @@ impl Tmxr {
         // speak, so its raw C-Space and Alt keys would not read as keys. A
         // test of Windows Terminal sets it in `vars`.
         cmd.env_remove("WT_SESSION");
+        // The colours `rgb-colour auto` gives this terminal are those of
+        // `Tmxr::env` (24-bit, by its COLORTERM), whatever ran the tests: a
+        // NO_COLOR passed down leaves every colour out, and a TERM_PROGRAM
+        // such as vscode's gives 24-bit colour to a test that unsets
+        // COLORTERM for the 256. A test of either sets it in `vars`.
+        cmd.env_remove("NO_COLOR");
+        cmd.env_remove("TERM_PROGRAM");
         for (k, v) in vars {
             match v {
                 Some(v) => cmd.env(k, v),
@@ -677,6 +688,16 @@ impl Screen {
     /// text (`Rgb(r, g, b)`).
     fn status_cells(&self) -> Vec<(String, String, String)> {
         self.row_cells(ROWS - 1)
+    }
+
+    /// How many of the status line's cells are drawn reversed.
+    fn status_reversed(&self) -> usize {
+        let emu = self.emu.lock().unwrap();
+        let screen = emu.screen();
+        (0..COLS)
+            .filter_map(|col| screen.cell(ROWS - 1, col))
+            .filter(|c| c.inverse())
+            .count()
     }
 
     /// One screen row's cells, as [`Screen::status_cells`].
@@ -1094,4 +1115,13 @@ fn status_in_16_colours(s: &Screen) -> bool {
     };
     cells.iter().all(|(_, fg, bg)| in_16(fg) && in_16(bg))
         && cells.iter().any(|(_, _, bg)| bg != "Default")
+}
+
+/// Whether `s`'s status line has no colour at all, and stands out by being
+/// reversed (`rgb-colour none`, as tmux on a terminal without colours).
+fn status_without_colour(s: &Screen) -> bool {
+    s.status_cells()
+        .iter()
+        .all(|(_, fg, bg)| fg == "Default" && bg == "Default")
+        && s.status_reversed() > 0
 }
