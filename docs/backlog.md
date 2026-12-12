@@ -702,6 +702,11 @@ plan 18 sections here.
   Unverified whether each is a real slowness or wrong-output bug or a harness
   problem; each needs its artifact replayed locally.
 
+- **The `config_toml` seed `fuzz/seeds/config_toml/defaults` is a stale copy of
+  `crates/tmxr-config/defaults.toml`** (found 2026-12-12): it still has
+  `rgb-colour = "on"` and no `glyphs`. Nothing keeps the two in step, so the
+  seed drifts with every new option; either refresh it from `defaults.toml` or
+  have a test compare them.
 - **vte's split UTF-8 bug**: reported upstream already (alacritty/vte#173, fix
   in #174, unreleased on 2026-11-28); vt1k works around it, and its backlog says
   when to drop the workaround.
