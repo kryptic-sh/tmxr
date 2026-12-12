@@ -686,6 +686,22 @@ plan 18 sections here.
 - **vt1k: wide characters left without a second half after rewrapping through
   one column**, and a combining character without autowrap: in vt1k's backlog,
   awaiting a decision; its `parser` target checks around them.
+- **The nightly fuzz run has been red since at least 2026-11-30** (found
+  2026-12-12; `gh run list --workflow Fuzz --branch main`), on findings nobody
+  has looked at yet:
+  - `command_line` hits libFuzzer's timeout (the workflow's `-timeout`) on every
+    nightly run and on pushes. Each run uploads the slow input as
+    `fuzz/artifacts/command_line/timeout-*`; `cargo fuzz tmin` on it should give
+    the smallest input that makes the parser slow.
+  - `format_expand` hits the same timeout on some nights (the 2026-12-11 run).
+  - `layout` failed its round-trip assertion in the fuzz crate's `src/lib.rs`
+    once (the 2026-11-30 run): a two-pane horizontal layout came back with the
+    second pane one column narrower and one further right than it went in. Not
+    reproduced since; the run's artifact has the input.
+
+  Unverified whether each is a real slowness or wrong-output bug or a harness
+  problem; each needs its artifact replayed locally.
+
 - **vte's split UTF-8 bug**: reported upstream already (alacritty/vte#173, fix
   in #174, unreleased on 2026-11-28); vt1k works around it, and its backlog says
   when to drop the workaround.
