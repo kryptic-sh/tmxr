@@ -727,6 +727,13 @@ plan 18 sections here.
   usually the Administrators group. Read from documentation, not tested. Plan 19
   phase 3's SID-named pipes and peer checks are the fix for holders; the
   server's own pipe would need the same.
+- **The handoff job's "Provide unzip on Windows" step is a workaround**
+  (2026-12-12). The `windows-latest` image dropped `unzip`
+  (actions/runner-images#15504, open), and `rhysd/action-setup-vim` runs it to
+  unpack Neovim, so the step puts an `unzip.cmd` shim in front of `PATH` that
+  calls Windows' `tar.exe`. Remove it once the image ships `unzip` again or the
+  action stops needing it. `pkg/windows/fetch-conpty.sh` and the hjkl install
+  step extract through pwsh instead and need nothing back.
 
 ## Pane holders, plan 19 phase 2: parked (2026-11-29)
 
