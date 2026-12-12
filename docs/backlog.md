@@ -743,6 +743,15 @@ plan 18 sections here.
   `-f`** (found reviewing the abuild 3.18 fix, 2026-12-13): a 404 or other HTTP
   error saves the error page under the tarball's name and hashes that, so the
   failure shows up later, as a bad package. pikr's equivalent uses `curl -fsSL`.
+- **A `workflow_dispatch` of `ci.yml` on a branch misbehaves** (found
+  2026-12-13, running the abuild fix on a work branch): the release build jobs
+  name their archives after the ref, so a branch with a `/`
+  (`ci/alpine-abuild-3.18`) fails every build at `tar` (no such directory); and
+  `Publish GitHub Release` runs on a dispatch from a branch and fails with
+  "GitHub Releases requires a tag", publishing nothing, while the jobs after it
+  skip. Work branches named without `/` and that one red job are the workaround;
+  the fix is to sanitize the ref in archive names and gate the publish jobs on a
+  tag ref.
 
 ## Pane holders, plan 19 phase 2: parked (2026-11-29)
 
