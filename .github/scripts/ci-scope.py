@@ -72,7 +72,6 @@ NOTHING = [
     ".gitignore",
     # Release packaging: read only by the build and publish jobs, which never
     # run on a pull request.
-    "pkg/alpine/*",
     "pkg/aur/*",
     "pkg/homebrew/*",
     "pkg/scoop/*",

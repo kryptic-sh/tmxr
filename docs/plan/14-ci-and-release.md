@@ -34,7 +34,8 @@ Conventions carried over from hrdr: `RUSTFLAGS=-D warnings`,
 group cancelling superseded non-tag runs, `fail-fast: false` matrices,
 `actions/checkout@v7`, `actions-rust-lang/setup-rust-toolchain` with
 `toolchain: stable` + `rustup update`, `Swatinem/rust-cache@v2`,
-`taiki-e/install-action` for nextest / machete / deny / audit.
+`taiki-e/install-action` for nextest (machete, deny and audit are now the shared
+actions of Phase 2b).
 
 Also: `.github/workflows/cron.yml` (Monday 06:00 UTC `cargo deny` — the sibling
 repos' schedule), `.github/dependabot.yml` (the standard cargo + actions form),
@@ -46,28 +47,66 @@ repos' schedule), `.github/dependabot.yml` (the standard cargo + actions form),
 State: v0.1.0 shipped `build`, `publish-github-release` and `tag-release-status`
 with the `--completions` / `--man` flags; the crates.io, AUR, Homebrew, Scoop
 and Alpine jobs followed after v0.2.3. The app crate is `tmxr-cli` on crates.io
-(`tmxr` is taken there), published up to 0.9.0: the crates.io job is off since
-v0.10.0, as tmxr needs its crossterm fork and vt1k from git (see the backlog);
-the binary, `.deb` and `.rpm` are still `tmxr`.
-
-Add hrdr's release jobs verbatim in shape, renamed for tmxr:
+(`tmxr` is taken there); the binary, `.deb` and `.rpm` are still `tmxr`.
 
 - `build` — 7 targets: `x86_64`/`aarch64` `unknown-linux-gnu` (zigbuild, glibc
   2.28), `x86_64`/`aarch64` `unknown-linux-musl`, `x86_64-pc-windows-msvc`,
-  `aarch64-apple-darwin` (11.0), `x86_64-apple-darwin` (10.15); tag ↔
-  `Cargo.toml` version check; `.tar.gz`/`.zip` + `.sha256`; `.deb` / `.rpm` for
-  gnu targets.
-- `publish-github-release`, `publish-crates` (topological `ORDER` with the drift
-  check), `aur-bin`, `brew-tap`, `scoop-bucket`, `alpine`, and the
-  `tag-release-status` aggregate that fails the tag run if any job did not
-  succeed.
+  `aarch64-apple-darwin` (11.0), `x86_64-apple-darwin` (10.15); `.tar.gz` /
+  `.zip` archives with their `.sha256`; `.deb` / `.rpm` for the gnu targets.
 - `pkg/` templates: `aur/PKGBUILD-bin.in`, `homebrew/tmxr.rb.in`,
-  `scoop/tmxr.json.in`, `alpine/APKBUILD.in`.
+  `scoop/tmxr.json.in`.
 - The binary gains `--completions <shell>` and `--man` (`clap_complete`,
-  `clap_complete_nushell`, `clap_mangen`), which every package template uses.
+  `clap_complete_nushell`, `clap_mangen`), which every package uses.
 
-Before the first tag:
+## Phase 2b — the shared actions
 
+The checks and the release now call the shared composite actions of
+[kryptic-sh/actions](https://github.com/kryptic-sh/actions), pinned to an exact
+tag (Dependabot's `github-actions` ecosystem bumps it), following that repo's
+migration plan:
+
+- Checks: `cargo-deny`, `cargo-audit` and `machete` replace the hand-run tools;
+  `rust-setup` replaces the toolchain steps on the Linux-only jobs (`fmt`,
+  `fuzz-replay`, `oracle`, and the release jobs). The matrix jobs that include
+  macOS or Windows keep `setup-rust-toolchain` until `rust-setup` supports them.
+- Verdicts: `ci-verdict` is `CI result` (every chosen job succeeds, an unchosen
+  one may be skipped, `changes` must succeed) and `tag-release status` (every
+  job succeeds on a tag, only `alpine` may be skipped, for a prerelease).
+- Release, on a `v*` ref only (a `workflow_dispatch` from a tag runs it only if
+  the tag has no release yet, and from a branch publishes nothing; to recover a
+  release, use "Re-run failed jobs"). `preflight` checks the tag against the
+  workspace version and dry-runs `github-release`. `build` needs `preflight` and
+  every check job, and each leg only uploads a workflow artifact (archive,
+  `.deb` / `.rpm`, `.sha256` files, plus a `completions-man` tarball from the
+  x86_64 gnu leg). `github-release` then downloads them all and creates the
+  release with the changelog's notes and every file in one step, so a failing
+  build leg never leaves a public release missing assets. The order after it:
+  `publish-crates` (`crates-publish`, in `environment: release`) and `alpine`
+  (`alpine-apk`, which needs the release to exist and generates the APKBUILD
+  from the metadata in `ci.yml`'s `env`, so there is no
+  `pkg/alpine/APKBUILD.in`) in parallel, then `aur-bin`, `brew-tap` and
+  `scoop-bucket` (hand-written until the shared actions exist) in
+  `environment: release`, only once the crates are published and the `.apk` is
+  up or skipped (a prerelease has none). The crates come after the release, as
+  they did before the migration.
+- `ci-result` first checks that its `needs` and `ci-scope.py`'s `JOBS` name the
+  same jobs, so a check job missing from the script cannot be skipped everywhere
+  unseen; then every job the script chose must succeed and an unchosen one may
+  be skipped.
+- `rehearse-release` runs on every push to `main`: `github-release`,
+  `crates-publish` and `alpine-apk` in dry-run mode (the last from a stand-in
+  tarball), so a packaging or changelog problem shows before a tag.
+
+The publishable crates are the workspace's own, in dependency order from
+`cargo metadata`: a new library crate needs no list edited.
+
+Before the first tag of a new repo:
+
+- The `release` environment must exist, restricted to `v*` tags (a deployment
+  tag policy); `publish-crates`, `aur-bin`, `brew-tap` and `scoop-bucket` run in
+  it. It holds no secrets yet, so those jobs fall back to the repo and org
+  secrets; the owner moves `CARGO_REGISTRY_TOKEN`, `AUR_SSH_KEY`, `BREW_SSH_KEY`
+  and `SCOOP_SSH_KEY` into it.
 - tmxr must be added to the allowlists of the org secrets `AUR_SSH_KEY`,
   `BREW_SSH_KEY`, `SCOOP_SSH_KEY` (they are scoped to selected repos) and have
   `CARGO_REGISTRY_TOKEN`.

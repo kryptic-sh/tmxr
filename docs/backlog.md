@@ -739,19 +739,56 @@ plan 18 sections here.
   calls Windows' `tar.exe`. Remove it once the image ships `unzip` again or the
   action stops needing it. `pkg/windows/fetch-conpty.sh` and the hjkl install
   step extract through pwsh instead and need nothing back.
-- **The Alpine job's "Render APKBUILD" step downloads with `curl -sLO`, no
-  `-f`** (found reviewing the abuild 3.18 fix, 2026-12-13): a 404 or other HTTP
-  error saves the error page under the tarball's name and hashes that, so the
-  failure shows up later, as a bad package. pikr's equivalent uses `curl -fsSL`.
-- **A `workflow_dispatch` of `ci.yml` on a branch misbehaves** (found
-  2026-12-13, running the abuild fix on a work branch): the release build jobs
-  name their archives after the ref, so a branch with a `/`
-  (`ci/alpine-abuild-3.18`) fails every build at `tar` (no such directory); and
-  `Publish GitHub Release` runs on a dispatch from a branch and fails with
-  "GitHub Releases requires a tag", publishing nothing, while the jobs after it
-  skip. Work branches named without `/` and that one red job are the workaround;
-  the fix is to sanitize the ref in archive names and gate the publish jobs on a
-  tag ref.
+- **A `workflow_dispatch` of `ci.yml` on a branch still fails its build jobs**
+  (found 2026-12-13, running the abuild fix on a work branch): the release build
+  jobs name their archives after the ref, so a branch with a `/`
+  (`ci/alpine-abuild-3.18`) fails every build at `tar` (no such directory). The
+  publish jobs are now gated on a `v*` tag ref, so a dispatch from a branch
+  publishes nothing and has no red `Publish GitHub Release`. Work branches named
+  without `/` are the workaround; the fix is to sanitize the ref in archive
+  names.
+
+## CI on the shared actions (2026-12-14)
+
+- **The AUR, Homebrew and Scoop jobs are still hand-written in `ci.yml`**
+  (`aur-bin`, `brew-tap`, `scoop-bucket`). kryptic-sh/actions has no action for
+  them yet (its phase 03: `aur-bin`, `brew-tap`, `scoop-bucket`). They keep
+  their own steps, now gated on `publish-crates` and `alpine` and run in
+  `environment: release`; swap them for the shared actions once those are
+  tagged, keeping the `pkg/aur`, `pkg/homebrew` and `pkg/scoop` templates the
+  actions would read. Their `curl -sL` of the `.sha256` files has no `-f`, so a
+  404 page's first word becomes the checksum, which the non-empty test accepts;
+  the shared actions replace that step.
+- **`rust-setup` is used on the Linux-only jobs only** (`fmt`, `fuzz-replay`,
+  `oracle`, `publish-crates`, `rehearse-release`). The matrix jobs that include
+  macOS or Windows (`clippy`, `test`, `leak-guard`, `smoke`, `socket-acl`,
+  `handoff`, `build`) and the Windows-only ones (`test-conpty`, `pipe-acl`) keep
+  `actions-rust-lang/setup-rust-toolchain`, `rustup update` and `rust-cache`:
+  the action's README says Linux runners only, and its `resolve-toolchain.sh`
+  hands a POSIX-style directory (`/d/a/...`) to `setup-rust-toolchain` on
+  Windows, unverified there. Move them once kryptic-sh/actions supports macOS
+  and Windows.
+- **`install-packages` gates nothing and is not in `tag-release-status`** (found
+  2026-12-14, pre-existing): no release job needs it, so a `.deb` or `.rpm` that
+  fails to install can ship from an otherwise green tag. Fix: add it to
+  `github-release`'s `needs` and to `tag-release-status`'s.
+- **`tag-release-status` runs only on a `push` of a tag** (pre-existing), so a
+  release re-run by a `workflow_dispatch` from a tag gets no verdict job. Fix:
+  drop the `github.event_name == 'push'` test from its `if`, once the
+  `workflow_dispatch` re-run of a release is settled.
+- **A full re-run of a release fails at `github-release` on purpose.** The job
+  does not set `overwrite`, so once it has succeeded, a re-run of the whole
+  workflow or a `workflow_dispatch` from the tag fails there, before the crates,
+  the Alpine package or the package channels run, rather than replacing
+  published binaries and `.sha256` files with rebuilt ones under the same
+  version (which would break the AUR, Homebrew and Scoop checksums). A failed
+  first run leaves no release (the action creates it as a draft and deletes it
+  on failure), so recover a release with "Re-run failed jobs", which does not
+  run a green `github-release` again. Unverified against a real re-run.
+- **tmxr's `release` environment holds no secrets yet**: the jobs that use it
+  fall back to the repo and org secrets. The owner sets `CARGO_REGISTRY_TOKEN`,
+  `AUR_SSH_KEY`, `BREW_SSH_KEY` and `SCOOP_SSH_KEY` in it with
+  `gh secret set <NAME> --env release -R kryptic-sh/tmxr`.
 
 ## Pane holders, plan 19 phase 2: parked (2026-11-29)
 
@@ -819,13 +856,6 @@ its own change, with the code it needs:
 
 ## Decisions waiting on the owner
 
-- **A tag can release with `audit` or `fuzz-replay` red** (found 2026-11-28, in
-  the review of PR job scoping; not changed by it). `tag-release-status`'s
-  `needs` in `ci.yml` leave out `audit` and `fuzz-replay`, and
-  `publish-github-release`'s leave out `fuzz-replay`, so a release goes out with
-  either one failing. Options: add both to those `needs` (a new advisory or a
-  fuzz regression then blocks a release until fixed), or keep them advisory on
-  tags.
 - **Require `CI result` on `main`** (raised 2026-11-28, with PR job scoping).
   `ci.yml`'s `ci-result` job ("CI result") fails unless every job the scope
   chose succeeded, so it is the one check a branch protection rule or ruleset
@@ -1638,9 +1668,12 @@ its own change, with the code it needs:
     client sends standard input ahead of the command); an empty pane is restored
     by resurrect empty, without what was shown in it; `display-message -v`;
     `display-message -a` lists tmxr's variables (`vars::NAMES`), fewer than
-    tmux's; the
-    `choose-*`pickers' tagging and sort keys (tmux's`t`, `T`, `O`), which tmxr's picker has no counterpart for; `choose-tree
-    -F`replaces the text after a row's mark, where tmux's is the whole tree line;`command-prompt`Tab completes and offers menus as tmux's (names, sessions, a session's windows, the`target`and`window-target`types;`prompt_tab\*`in`corpus/keys.toml`),
+    tmux's; the `choose-*`pickers' tagging and sort keys (tmux's`t`, `T`, `O`),
+    which tmxr's picker has no counterpart for; `choose-tree -F`replaces the
+    text after a row's mark, where tmux's is the whole tree
+    line;`command-prompt`Tab completes and offers menus as tmux's (names,
+    sessions, a session's windows,
+    the`target`and`window-target`types;`prompt_tab\*`in`corpus/keys.toml`),
     though which ten names a long menu keeps was matched by result (the last
     ten), not read from tmux's code.
   - Hooks and modes: the client's theme follows its terminal as tmux's: the

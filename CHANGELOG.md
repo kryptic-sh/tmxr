@@ -6,6 +6,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **A release's notes are the changelog's section for the tag**, not GitHub's
+  generated list of commits. The release is created with its archives, `.deb`,
+  `.rpm` and checksums all at once, so a failed build leg no longer leaves a
+  public release missing files; the `.apk` follows. The files are the same as
+  before, with their `.sha256` files and the completions and man page tarball.
+
 ## [0.18.1] - 2026-12-13
 
 ### Fixed
