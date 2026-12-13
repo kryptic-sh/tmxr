@@ -754,10 +754,9 @@ plan 18 sections here.
   `scoop-bucket` dry runs** (2026-12-14): they read the `.sha256` files of the
   release of the current version, which does not exist until the tag, so the
   step that finds no release skips them with a notice. The first run of those
-  channels against a new version is the real one. Unverified: that `aur-bin`'s
-  own Arch container and `brew-tap`'s lookup of `brew` work from
-  `rehearse-release`'s `ubuntu-latest` runner (read from the actions' README,
-  not run).
+  channels against a new version is the real one. Between cuts they do run: main
+  run 49179356546 dry-ran all three against v0.18.1, with `aur-bin`'s Arch
+  container and `brew style` (through `brew-tap`'s Linuxbrew fallback) green.
 - **`rust-setup` is used on the Linux-only jobs only** (`fmt`, `fuzz-replay`,
   `oracle`, `publish-crates`, `rehearse-release`). The matrix jobs that include
   macOS or Windows (`clippy`, `test`, `leak-guard`, `smoke`, `socket-acl`,
