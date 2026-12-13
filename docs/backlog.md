@@ -750,15 +750,14 @@ plan 18 sections here.
 
 ## CI on the shared actions (2026-12-14)
 
-- **The AUR, Homebrew and Scoop jobs are still hand-written in `ci.yml`**
-  (`aur-bin`, `brew-tap`, `scoop-bucket`). kryptic-sh/actions has no action for
-  them yet (its phase 03: `aur-bin`, `brew-tap`, `scoop-bucket`). They keep
-  their own steps, now gated on `publish-crates` and `alpine` and run in
-  `environment: release`; swap them for the shared actions once those are
-  tagged, keeping the `pkg/aur`, `pkg/homebrew` and `pkg/scoop` templates the
-  actions would read. Their `curl -sL` of the `.sha256` files has no `-f`, so a
-  404 page's first word becomes the checksum, which the non-empty test accepts;
-  the shared actions replace that step.
+- **The bump commit's `rehearse-release` run skips the `aur-bin`, `brew-tap` and
+  `scoop-bucket` dry runs** (2026-12-14): they read the `.sha256` files of the
+  release of the current version, which does not exist until the tag, so the
+  step that finds no release skips them with a notice. The first run of those
+  channels against a new version is the real one. Unverified: that `aur-bin`'s
+  own Arch container and `brew-tap`'s lookup of `brew` work from
+  `rehearse-release`'s `ubuntu-latest` runner (read from the actions' README,
+  not run).
 - **`rust-setup` is used on the Linux-only jobs only** (`fmt`, `fuzz-replay`,
   `oracle`, `publish-crates`, `rehearse-release`). The matrix jobs that include
   macOS or Windows (`clippy`, `test`, `leak-guard`, `smoke`, `socket-acl`,

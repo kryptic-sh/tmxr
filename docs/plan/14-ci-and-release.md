@@ -54,7 +54,8 @@ and Alpine jobs followed after v0.2.3. The app crate is `tmxr-cli` on crates.io
   `aarch64-apple-darwin` (11.0), `x86_64-apple-darwin` (10.15); `.tar.gz` /
   `.zip` archives with their `.sha256`; `.deb` / `.rpm` for the gnu targets.
 - `pkg/` templates: `aur/PKGBUILD-bin.in`, `homebrew/tmxr.rb.in`,
-  `scoop/tmxr.json.in`.
+  `scoop/tmxr.json.in` (since replaced by the generated output of the shared
+  actions, below).
 - The binary gains `--completions <shell>` and `--man` (`clap_complete`,
   `clap_complete_nushell`, `clap_mangen`), which every package uses.
 
@@ -71,7 +72,8 @@ migration plan:
   macOS or Windows keep `setup-rust-toolchain` until `rust-setup` supports them.
 - Verdicts: `ci-verdict` is `CI result` (every chosen job succeeds, an unchosen
   one may be skipped, `changes` must succeed) and `tag-release status` (every
-  job succeeds on a tag, only `alpine` may be skipped, for a prerelease).
+  job succeeds on a tag, only `alpine`, `aur-bin`, `brew-tap` and `scoop-bucket`
+  may be skipped, for a prerelease).
 - Release, on a `v*` ref only (a `workflow_dispatch` from a tag runs it only if
   the tag has no release yet, and from a branch publishes nothing; to recover a
   release, use "Re-run failed jobs"). `preflight` checks the tag against the
@@ -85,17 +87,19 @@ migration plan:
   and `alpine` (`alpine-apk`, which needs the release to exist and generates the
   APKBUILD from the metadata in `ci.yml`'s `env`, so there is no
   `pkg/alpine/APKBUILD.in`) in parallel, then `aur-bin`, `brew-tap` and
-  `scoop-bucket` (hand-written until the shared actions exist) in
-  `environment: release`, only once the crates are published and the `.apk` is
-  up or skipped (a prerelease has none). The crates come after the release, as
-  they did before the migration.
+  `scoop-bucket` (the shared `aur-bin`, `brew-tap` and `scoop-bucket` actions)
+  in `environment: release`, only once the crates are published and the `.apk`
+  is up or skipped (a prerelease has none). A prerelease tag skips all three.
+  The crates come after the release, as they did before the migration.
 - `ci-result` first checks that its `needs` and `ci-scope.py`'s `JOBS` name the
   same jobs, so a check job missing from the script cannot be skipped everywhere
   unseen; then every job the script chose must succeed and an unchosen one may
   be skipped.
 - `rehearse-release` runs on every push to `main`: `github-release`,
   `crates-publish` and `alpine-apk` in dry-run mode (the last from a stand-in
-  tarball), so a packaging or changelog problem shows before a tag.
+  tarball), so a packaging or changelog problem shows before a tag. Once the
+  current version's release exists, `aur-bin`, `brew-tap` and `scoop-bucket`
+  dry-run against it too; the bump commit's run, before its tag, skips them.
 
 The publishable crates are the workspace's own, in dependency order from
 `cargo metadata`: a new library crate needs no list edited.

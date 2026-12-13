@@ -8,6 +8,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **A prerelease tag no longer publishes to the AUR, the Homebrew tap or the
+  Scoop bucket.** makepkg rejects a hyphenated version, and the stable tap and
+  bucket should not hold a prerelease. The GitHub Release and crates.io are
+  unchanged.
 - **A release's notes are the changelog's section for the tag**, not GitHub's
   generated list of commits. The files are the same as before, with their
   `.sha256` files and the completions and man page tarball.

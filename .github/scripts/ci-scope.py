@@ -73,8 +73,6 @@ NOTHING = [
     # Release packaging: read only by the build and publish jobs, which never
     # run on a pull request.
     "pkg/aur/*",
-    "pkg/homebrew/*",
-    "pkg/scoop/*",
 ]
 
 # Paths outside the crates that one job reads.

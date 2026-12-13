@@ -73,7 +73,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: kryptic-sh/actions/rust-setup@v0.5.0
+      - uses: kryptic-sh/actions/rust-setup@v0.6.0
         with:
           components: rustfmt
           cache: 'false'
@@ -108,7 +108,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: kryptic-sh/actions/machete@v0.5.0
+      - uses: kryptic-sh/actions/machete@v0.6.0
 
   deny:
     name: cargo-deny
@@ -117,7 +117,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: kryptic-sh/actions/cargo-deny@v0.5.0
+      - uses: kryptic-sh/actions/cargo-deny@v0.6.0
 
   audit:
     name: cargo-audit
@@ -129,7 +129,7 @@ jobs:
       # Fails only on vulnerabilities; unmaintained, unsound and yanked
       # advisories are warnings. The deny job also fails on unmaintained and
       # unsound direct dependencies.
-      - uses: kryptic-sh/actions/cargo-audit@v0.5.0
+      - uses: kryptic-sh/actions/cargo-audit@v0.6.0
 
   test:
     name: test ${{ matrix.os }}
@@ -166,7 +166,7 @@ jobs:
       - uses: actions/checkout@v7
       # rust-setup caches the workspace root; this job's cache is the fuzz
       # crate's own workspace, so it sets its own.
-      - uses: kryptic-sh/actions/rust-setup@v0.5.0
+      - uses: kryptic-sh/actions/rust-setup@v0.6.0
         with:
           components: clippy,rustfmt
           cache: 'false'
@@ -525,7 +525,7 @@ jobs:
       TMUX_VERSION: '3.8'
     steps:
       - uses: actions/checkout@v7
-      - uses: kryptic-sh/actions/rust-setup@v0.5.0
+      - uses: kryptic-sh/actions/rust-setup@v0.6.0
       # neovim: the corpus drives it, as a program that takes the mouse.
       - name: Build tmux ${{ env.TMUX_VERSION }}
         run: |
@@ -596,7 +596,7 @@ jobs:
           print(f"ci-result's needs and ci-scope.py's JOBS agree on {len(run)} jobs")
           PY
       - if: always()
-        uses: kryptic-sh/actions/ci-verdict@v0.5.0
+        uses: kryptic-sh/actions/ci-verdict@v0.6.0
         with:
           needs: ${{ toJSON(needs) }}
           allow-skipped: '*'
@@ -633,7 +633,7 @@ jobs:
             exit 1
           fi
       - if: startsWith(github.ref, 'refs/tags/v')
-        uses: kryptic-sh/actions/github-release@v0.5.0
+        uses: kryptic-sh/actions/github-release@v0.6.0
         with:
           dry-run: 'true'
 
@@ -957,7 +957,7 @@ jobs:
           pattern: tmxr-*
           merge-multiple: true
           path: dist
-      - uses: kryptic-sh/actions/github-release@v0.5.0
+      - uses: kryptic-sh/actions/github-release@v0.6.0
         with:
           files: dist/*
 
@@ -999,14 +999,14 @@ jobs:
           persist-credentials: false
       # crates-publish needs cargo 1.90 or later, which the stable that
       # rust-setup installs is. No cache: the verify builds are one-offs.
-      - uses: kryptic-sh/actions/rust-setup@v0.5.0
+      - uses: kryptic-sh/actions/rust-setup@v0.6.0
         with:
           # Empty, so the toolchain action does not add its own warnings
           # setting; the workflow-level `RUSTFLAGS` still applies, so
           # warnings still fail the publish build, as in the check jobs.
           build-warnings: ''
           cache: 'false'
-      - uses: kryptic-sh/actions/crates-publish@v0.5.0
+      - uses: kryptic-sh/actions/crates-publish@v0.6.0
         with:
           token: ${{ secrets.CARGO_REGISTRY_TOKEN }}
       # The action returns once the sparse index lists the version; this
@@ -1044,7 +1044,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: kryptic-sh/actions/alpine-apk@v0.5.0
+      - uses: kryptic-sh/actions/alpine-apk@v0.6.0
         with:
           description: ${{ env.APK_DESCRIPTION }}
           url: ${{ env.APK_URL }}
@@ -1052,184 +1052,86 @@ jobs:
           completions: 'true'
           man: 'true'
 
-  # The AUR, Homebrew and Scoop jobs read the release's .sha256 files and
-  # push over SSH, so they run last, once the crates are on crates.io and the
-  # Alpine package is up (skipped for a prerelease, which has none). Their
-  # steps are not yet a shared action (kryptic-sh/actions, plan 03); see
-  # docs/backlog.md.
+  # The AUR, Homebrew and Scoop jobs, by the shared aur-bin, brew-tap and
+  # scoop-bucket actions. They read the release's .sha256 files and push over
+  # SSH, so they run last, once the crates are on crates.io and the Alpine
+  # package is up (skipped for a prerelease, which has none). A prerelease tag
+  # skips all three: makepkg rejects a hyphenated pkgver, and the stable tap
+  # and bucket should not get one.
   aur-bin:
     name: Publish AUR (tmxr-bin)
     needs: [publish-crates, alpine]
     if: >-
       !cancelled() && startsWith(github.ref, 'refs/tags/v') &&
-      needs.publish-crates.result == 'success' && contains(fromJSON('["success",
-      "skipped"]'), needs.alpine.result)
+      !contains(github.ref_name, '-') && needs.publish-crates.result ==
+      'success' && contains(fromJSON('["success", "skipped"]'),
+      needs.alpine.result)
     environment: release
     runs-on: ubuntu-latest
-    container: archlinux:latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
     steps:
-      - name: Install deps
-        run: pacman -Sy --noconfirm --needed base-devel git openssh curl
+      # For the LICENSE and .gitignore the AUR repository keeps.
       - uses: actions/checkout@v7
-      - name: Resolve version
-        id: tag
-        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
-      - name: Render PKGBUILD
-        run: |
-          VERSION=${{ steps.tag.outputs.version }}
-          BASE="https://github.com/kryptic-sh/tmxr/releases/download/v${VERSION}"
-          SHA_X86=$(curl -sL "$BASE/tmxr-v${VERSION}-x86_64-unknown-linux-gnu.tar.gz.sha256" | awk '{print $1}')
-          SHA_A64=$(curl -sL "$BASE/tmxr-v${VERSION}-aarch64-unknown-linux-gnu.tar.gz.sha256" | awk '{print $1}')
-          test -n "$SHA_X86" && test -n "$SHA_A64"
-          mkdir -p out
-          sed -e "s/{VERSION}/${VERSION}/g" \
-              -e "s/{SHA256_X86_64}/${SHA_X86}/g" \
-              -e "s/{SHA256_AARCH64}/${SHA_A64}/g" \
-              pkg/aur/PKGBUILD-bin.in > out/PKGBUILD
-      - name: Generate .SRCINFO
-        run: |
-          useradd -m builder
-          chown -R builder out
-          su -s /bin/bash builder -c 'cd out && makepkg --printsrcinfo > .SRCINFO'
-      - name: Push to AUR
-        run: |
-          # Assigned HERE, not in an `env:` block: a `~` inside an env value is
-          # never expanded. git runs this via `sh -c`, tilde expansion does not
-          # apply to the result of a parameter expansion, and ssh does not expand
-          # `~` in a `-o` value either -- so the pin below would go unread and
-          # StrictHostKeyChecking=yes would fail with "No ED25519 host key is
-          # known". That is exactly how buffr's v0.14.7 AUR publish broke.
-          export GIT_SSH_COMMAND="ssh -i $HOME/.ssh/aur -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts"
-          install -dm700 ~/.ssh
-          echo "${{ secrets.AUR_SSH_KEY }}" > ~/.ssh/aur
-          chmod 600 ~/.ssh/aur
-          # Pinned host keys. Source: ssh-keyscan aur.archlinux.org.
-          cat > ~/.ssh/known_hosts <<'KNOWN_HOSTS_EOF'
-          aur.archlinux.org ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBLMiLrP8pVi5BFX2i3vepSUnpedeiewE5XptnUnau+ZoeUOPkpoCgZZuYfpaIQfhhJJI5qgnjJmr4hyJbe/zxow=
-          aur.archlinux.org ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEuBKrPzbawxA/k2g6NcyV5jmqwJ2s+zpgZGZ7tpLIcN
-          aur.archlinux.org ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQDKF9vAFWdgm9Bi8uc+tYRBmXASBb5cB5iZsB7LOWWFeBrLp3r14w0/9S2vozjgqY5sJLDPONWoTTaVTbhe3vwO8CBKZTEt1AcWxuXNlRnk9FliR1/eNB9uz/7y1R0+c1Md+P98AJJSJWKN12nqIDIhjl2S1vOUvm7FNY43fU2knIhEbHybhwWeg+0wxpKwcAd/JeL5i92Uv03MYftOToUijd1pqyVFdJvQFhqD4v3M157jxS5FTOBrccAEjT+zYmFyD8WvKUa9vUclRddNllmBJdy4NyLB8SvVZULUPrP3QOlmzemeKracTlVOUG1wsDbxknF1BwSCU7CmU6UFP90kpWIyz66bP0bl67QAvlIc52Yix7pKJPbw85+zykvnfl2mdROsaT8p8R9nwCdFsBc9IiD0NhPEHcyHRwB8fokXTajk2QnGhL+zP5KnkmXnyQYOCUYo3EKMXIlVOVbPDgRYYT/XqvBuzq5S9rrU70KoI/S5lDnFfx/+lPLdtcnnEPk=
-          KNOWN_HOSTS_EOF
-          chmod 600 ~/.ssh/known_hosts
-          git config --global user.name  "tmxr-ci"
-          git config --global user.email "ci@kryptic.sh"
-          git clone ssh://aur@aur.archlinux.org/tmxr-bin.git aur-repo
-          cp out/PKGBUILD out/.SRCINFO aur-repo/
-          cp pkg/aur/LICENSE pkg/aur/.gitignore aur-repo/
-          cd aur-repo
-          git add PKGBUILD .SRCINFO LICENSE .gitignore
-          if git diff --cached --quiet; then echo "nothing to push"; exit 0; fi
-          git commit -m "tmxr-bin ${{ steps.tag.outputs.version }}-1"
-          git push origin master
+        with:
+          persist-credentials: false
+      - uses: kryptic-sh/actions/aur-bin@v0.6.0
+        with:
+          ssh-key: ${{ secrets.AUR_SSH_KEY }}
+          description:
+            tmux-style terminal multiplexer for Linux, macOS and Windows (binary
+            release)
+          license: ${{ env.APK_LICENSE }}
+          completions: 'true'
+          man: 'true'
+          files: pkg/aur/LICENSE pkg/aur/.gitignore
 
   brew-tap:
     name: Publish Homebrew formula
     needs: [publish-crates, alpine]
     if: >-
       !cancelled() && startsWith(github.ref, 'refs/tags/v') &&
-      needs.publish-crates.result == 'success' && contains(fromJSON('["success",
-      "skipped"]'), needs.alpine.result)
+      !contains(github.ref_name, '-') && needs.publish-crates.result ==
+      'success' && contains(fromJSON('["success", "skipped"]'),
+      needs.alpine.result)
     environment: release
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v7
-      - name: Resolve version
-        id: tag
-        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
-      - name: Render formula
-        run: |
-          VERSION=${{ steps.tag.outputs.version }}
-          BASE="https://github.com/kryptic-sh/tmxr/releases/download/v${VERSION}"
-          SHA_ARM=$(curl -sL "$BASE/tmxr-v${VERSION}-aarch64-apple-darwin.tar.gz.sha256" | awk '{print $1}')
-          SHA_X86=$(curl -sL "$BASE/tmxr-v${VERSION}-x86_64-apple-darwin.tar.gz.sha256" | awk '{print $1}')
-          test -n "$SHA_ARM" && test -n "$SHA_X86"
-          mkdir -p out
-          sed -e "s/{VERSION}/${VERSION}/g" \
-              -e "s/{SHA256_AARCH64_DARWIN}/${SHA_ARM}/g" \
-              -e "s/{SHA256_X86_64_DARWIN}/${SHA_X86}/g" \
-              pkg/homebrew/tmxr.rb.in > out/tmxr.rb
-      - name: Push to tap
-        run: |
-          # Assigned HERE, not in an `env:` block: a `~` inside an env value is
-          # never expanded. git runs this via `sh -c`, tilde expansion does not
-          # apply to the result of a parameter expansion, and ssh does not expand
-          # `~` in a `-o` value either -- so the pin below would go unread and
-          # StrictHostKeyChecking=yes would fail with "No ED25519 host key is
-          # known". That is exactly how buffr's v0.14.7 AUR publish broke.
-          export GIT_SSH_COMMAND="ssh -i $HOME/.ssh/brew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts"
-          install -dm700 ~/.ssh
-          echo "${{ secrets.BREW_SSH_KEY }}" > ~/.ssh/brew
-          chmod 600 ~/.ssh/brew
-          # Pinned host keys. Source: https://api.github.com/meta (.ssh_keys).
-          cat > ~/.ssh/known_hosts <<'KNOWN_HOSTS_EOF'
-          github.com ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBEmKSENjQEezOmxkZMy7opKgwFB9nkt5YRrYMjNuG5N87uRgg6CLrbo5wAdT/y6v0mKV0U2w0WZ2YB/++Tpockg=
-          github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl
-          github.com ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQCj7ndNxQowgcQnjshcLrqPEiiphnt+VTTvDP6mHBL9j1aNUkY4Ue1gvwnGLVlOhGeYrnZaMgRK6+PKCUXaDbC7qtbW8gIkhL7aGCsOr/C56SJMy/BCZfxd1nWzAOxSDPgVsmerOBYfNqltV9/hWCqBywINIR+5dIg6JTJ72pcEpEjcYgXkE2YEFXV1JHnsKgbLWNlhScqb2UmyRkQyytRLtL+38TGxkxCflmO+5Z8CSSNY7GidjMIZ7Q4zMjA2n1nGrlTDkzwDCsw+wqFPGQA179cnfGWOWRVruj16z6XyvxvjJwbz0wQZ75XK5tKSb7FNyeIEs4TT4jk+S4dhPeAUC5y+bDYirYgM4GC7uEnztnZyaVWQ7B381AK4Qdrwt51ZqExKbQpTUNn+EjqoTwvqNj4kqx5QUCI0ThS/YkOxJCXmPUWZbhjpCg56i+2aB6CmK2JGhn57K5mj0MNdBXA4/WnwH6XoPWJzK5Nyu2zB3nAZp+S5hpQs+p1vN1/wsjk=
-          KNOWN_HOSTS_EOF
-          chmod 600 ~/.ssh/known_hosts
-          git config --global user.name  "tmxr-ci"
-          git config --global user.email "ci@kryptic.sh"
-          git clone git@github.com:kryptic-sh/homebrew-tap.git tap
-          mkdir -p tap/Formula
-          cp out/tmxr.rb tap/Formula/tmxr.rb
-          cd tap
-          git add Formula/tmxr.rb
-          if git diff --cached --quiet; then echo "nothing to push"; exit 0; fi
-          git commit -m "tmxr ${{ steps.tag.outputs.version }}"
-          git push origin HEAD:main
+      - uses: kryptic-sh/actions/brew-tap@v0.6.0
+        with:
+          ssh-key: ${{ secrets.BREW_SSH_KEY }}
+          description:
+            Tmux-style terminal multiplexer for Linux, macOS and Windows
+          license: ${{ env.APK_LICENSE }}
+          completions: 'true'
+          man: 'true'
 
   scoop-bucket:
     name: Publish Scoop manifest
     needs: [publish-crates, alpine]
     if: >-
       !cancelled() && startsWith(github.ref, 'refs/tags/v') &&
-      needs.publish-crates.result == 'success' && contains(fromJSON('["success",
-      "skipped"]'), needs.alpine.result)
+      !contains(github.ref_name, '-') && needs.publish-crates.result ==
+      'success' && contains(fromJSON('["success", "skipped"]'),
+      needs.alpine.result)
     environment: release
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v7
-      - name: Resolve version
-        id: tag
-        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
-      - name: Render manifest
-        run: |
-          VERSION=${{ steps.tag.outputs.version }}
-          BASE="https://github.com/kryptic-sh/tmxr/releases/download/v${VERSION}"
-          SHA_WIN=$(curl -sL "$BASE/tmxr-v${VERSION}-x86_64-pc-windows-msvc.zip.sha256" | awk '{print $1}')
-          test -n "$SHA_WIN"
-          mkdir -p out
-          sed -e "s/{VERSION}/${VERSION}/g" \
-              -e "s/{SHA256_X86_64_WINDOWS}/${SHA_WIN}/g" \
-              pkg/scoop/tmxr.json.in > out/tmxr.json
-      - name: Push to bucket
-        run: |
-          # Assigned HERE, not in an `env:` block: a `~` inside an env value is
-          # never expanded. git runs this via `sh -c`, tilde expansion does not
-          # apply to the result of a parameter expansion, and ssh does not expand
-          # `~` in a `-o` value either -- so the pin below would go unread and
-          # StrictHostKeyChecking=yes would fail with "No ED25519 host key is
-          # known". That is exactly how buffr's v0.14.7 AUR publish broke.
-          export GIT_SSH_COMMAND="ssh -i $HOME/.ssh/scoop -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts"
-          install -dm700 ~/.ssh
-          echo "${{ secrets.SCOOP_SSH_KEY }}" > ~/.ssh/scoop
-          chmod 600 ~/.ssh/scoop
-          # Pinned host keys. Source: https://api.github.com/meta (.ssh_keys).
-          cat > ~/.ssh/known_hosts <<'KNOWN_HOSTS_EOF'
-          github.com ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBEmKSENjQEezOmxkZMy7opKgwFB9nkt5YRrYMjNuG5N87uRgg6CLrbo5wAdT/y6v0mKV0U2w0WZ2YB/++Tpockg=
-          github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl
-          github.com ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQCj7ndNxQowgcQnjshcLrqPEiiphnt+VTTvDP6mHBL9j1aNUkY4Ue1gvwnGLVlOhGeYrnZaMgRK6+PKCUXaDbC7qtbW8gIkhL7aGCsOr/C56SJMy/BCZfxd1nWzAOxSDPgVsmerOBYfNqltV9/hWCqBywINIR+5dIg6JTJ72pcEpEjcYgXkE2YEFXV1JHnsKgbLWNlhScqb2UmyRkQyytRLtL+38TGxkxCflmO+5Z8CSSNY7GidjMIZ7Q4zMjA2n1nGrlTDkzwDCsw+wqFPGQA179cnfGWOWRVruj16z6XyvxvjJwbz0wQZ75XK5tKSb7FNyeIEs4TT4jk+S4dhPeAUC5y+bDYirYgM4GC7uEnztnZyaVWQ7B381AK4Qdrwt51ZqExKbQpTUNn+EjqoTwvqNj4kqx5QUCI0ThS/YkOxJCXmPUWZbhjpCg56i+2aB6CmK2JGhn57K5mj0MNdBXA4/WnwH6XoPWJzK5Nyu2zB3nAZp+S5hpQs+p1vN1/wsjk=
-          KNOWN_HOSTS_EOF
-          chmod 600 ~/.ssh/known_hosts
-          git config --global user.name  "tmxr-ci"
-          git config --global user.email "ci@kryptic.sh"
-          git clone git@github.com:kryptic-sh/scoop-bucket.git bucket
-          mkdir -p bucket/bucket
-          cp out/tmxr.json bucket/bucket/tmxr.json
-          cd bucket
-          git add bucket/tmxr.json
-          if git diff --cached --quiet; then echo "nothing to push"; exit 0; fi
-          git commit -m "tmxr ${{ steps.tag.outputs.version }}"
-          git push origin HEAD:main
+      - uses: kryptic-sh/actions/scoop-bucket@v0.6.0
+        with:
+          ssh-key: ${{ secrets.SCOOP_SSH_KEY }}
+          description: ${{ env.APK_DESCRIPTION }}
+          license: ${{ env.APK_LICENSE }}
+          notes: >-
+            Enable PowerShell completions: add 'tmxr --completions powershell |
+            Out-String | Invoke-Expression' to your $PROFILE.
 
   # Rehearses the release on every push to main. The changelog must hold
   # the section for the current version. crates-publish packages every
@@ -1237,7 +1139,9 @@ jobs:
   # compares each published version with its upload by content: a crate
   # changed without a version bump only warns while every crate is
   # published, and fails once some crate is not (a release candidate). The
-  # alpine-apk dry run builds the .apk from a stand-in tarball. No token and
+  # alpine-apk dry run builds the .apk from a stand-in tarball. The aur-bin,
+  # brew-tap and scoop-bucket dry runs render and check each channel's file
+  # against the current version's release, once it exists. No token and
   # no `release` environment; a dry run only reads crates.io.
   rehearse-release:
     name: Rehearse the release
@@ -1253,7 +1157,7 @@ jobs:
           persist-credentials: false
       # Same setting as publish-crates, so the rehearsal builds with the same
       # flags.
-      - uses: kryptic-sh/actions/rust-setup@v0.5.0
+      - uses: kryptic-sh/actions/rust-setup@v0.6.0
         with:
           build-warnings: ''
           cache: 'false'
@@ -1263,11 +1167,11 @@ jobs:
           crate=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name=="tmxr-cli") | .version')
           echo "tag=v$crate" >> "$GITHUB_OUTPUT"
           echo "version=$crate" >> "$GITHUB_OUTPUT"
-      - uses: kryptic-sh/actions/github-release@v0.5.0
+      - uses: kryptic-sh/actions/github-release@v0.6.0
         with:
           tag: ${{ steps.version.outputs.tag }}
           dry-run: 'true'
-      - uses: kryptic-sh/actions/crates-publish@v0.5.0
+      - uses: kryptic-sh/actions/crates-publish@v0.6.0
         with:
           dry-run: 'true'
       # A stand-in for the release's musl tarball: alpine-apk only installs
@@ -1287,7 +1191,7 @@ jobs:
           cp README.md LICENSE stub/
           tar -czf "tmxr-$TAG-x86_64-unknown-linux-musl.tar.gz" -C stub .
       - if: ${{ !contains(steps.version.outputs.version, '-') }}
-        uses: kryptic-sh/actions/alpine-apk@v0.5.0
+        uses: kryptic-sh/actions/alpine-apk@v0.6.0
         with:
           dry-run: 'true'
           tarball:
@@ -1300,10 +1204,70 @@ jobs:
           license: ${{ env.APK_LICENSE }}
           completions: 'true'
           man: 'true'
+      # The package channels' dry runs read the .sha256 files of the release
+      # of the current version, so they run once that release exists: the
+      # bump commit's own run, before its tag, skips them. A prerelease has no
+      # channel jobs, so it skips them too.
+      - id: released
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+          REPOSITORY: ${{ github.repository }}
+        shell: bash
+        run: |
+          if [[ "$TAG" == *-* ]]; then
+            echo "::notice::Skipping the package channels' dry runs: $TAG is a prerelease"
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          url="https://github.com/$REPOSITORY/releases/download/$TAG/tmxr-$TAG-x86_64-unknown-linux-gnu.tar.gz.sha256"
+          code=$(curl -sSL -o /dev/null -w '%{http_code}' --retry 3 "$url")
+          case "$code" in
+            200) echo "exists=true" >> "$GITHUB_OUTPUT" ;;
+            404)
+              echo "::notice::Skipping the package channels' dry runs: $TAG has no release yet"
+              echo "exists=false" >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo "::error::$url answered $code, not 200 or 404"
+              exit 1
+              ;;
+          esac
+      - if: steps.released.outputs.exists == 'true'
+        uses: kryptic-sh/actions/aur-bin@v0.6.0
+        with:
+          dry-run: 'true'
+          tag: ${{ steps.version.outputs.tag }}
+          description:
+            tmux-style terminal multiplexer for Linux, macOS and Windows (binary
+            release)
+          license: ${{ env.APK_LICENSE }}
+          completions: 'true'
+          man: 'true'
+          files: pkg/aur/LICENSE pkg/aur/.gitignore
+      - if: steps.released.outputs.exists == 'true'
+        uses: kryptic-sh/actions/brew-tap@v0.6.0
+        with:
+          dry-run: 'true'
+          tag: ${{ steps.version.outputs.tag }}
+          description:
+            Tmux-style terminal multiplexer for Linux, macOS and Windows
+          license: ${{ env.APK_LICENSE }}
+          completions: 'true'
+          man: 'true'
+      - if: steps.released.outputs.exists == 'true'
+        uses: kryptic-sh/actions/scoop-bucket@v0.6.0
+        with:
+          dry-run: 'true'
+          tag: ${{ steps.version.outputs.tag }}
+          description: ${{ env.APK_DESCRIPTION }}
+          license: ${{ env.APK_LICENSE }}
+          notes: >-
+            Enable PowerShell completions: add 'tmxr --completions powershell |
+            Out-String | Invoke-Expression' to your $PROFILE.
 
   # The release's own verdict: every check and release job must succeed on a
-  # tag. The only job allowed to skip is alpine, which a prerelease tag
-  # skips.
+  # tag. The jobs allowed to skip are alpine and the package-channel jobs,
+  # which a prerelease tag skips.
   tag-release-status:
     name: tag-release status
     needs:
@@ -1337,7 +1301,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: kryptic-sh/actions/ci-verdict@v0.5.0
+      - uses: kryptic-sh/actions/ci-verdict@v0.6.0
         with:
           needs: ${{ toJSON(needs) }}
-          allow-skipped: alpine
+          allow-skipped: alpine aur-bin brew-tap scoop-bucket
