@@ -79,11 +79,11 @@ migration plan:
   every check job, and each leg only uploads a workflow artifact (archive,
   `.deb` / `.rpm`, `.sha256` files, plus a `completions-man` tarball from the
   x86_64 gnu leg). `github-release` then downloads them all and creates the
-  release with the changelog's notes and every file in one step, so a failing
-  build leg never leaves a public release missing assets. The order after it:
-  `publish-crates` (`crates-publish`, in `environment: release`) and `alpine`
-  (`alpine-apk`, which needs the release to exist and generates the APKBUILD
-  from the metadata in `ci.yml`'s `env`, so there is no
+  release with the changelog's notes and every file in one step, so every build
+  leg's files go public together (the `.apk` follows from the `alpine` job). The
+  order after it: `publish-crates` (`crates-publish`, in `environment: release`)
+  and `alpine` (`alpine-apk`, which needs the release to exist and generates the
+  APKBUILD from the metadata in `ci.yml`'s `env`, so there is no
   `pkg/alpine/APKBUILD.in`) in parallel, then `aur-bin`, `brew-tap` and
   `scoop-bucket` (hand-written until the shared actions exist) in
   `environment: release`, only once the crates are published and the `.apk` is

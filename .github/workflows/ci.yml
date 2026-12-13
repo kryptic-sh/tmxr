@@ -126,8 +126,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      # Fails only on real vulnerabilities; unmaintained / yanked advisories
-      # are warnings, matching deny.toml's policy.
+      # Fails only on vulnerabilities; unmaintained, unsound and yanked
+      # advisories are warnings. The deny job also fails on unmaintained and
+      # unsound direct dependencies.
       - uses: kryptic-sh/actions/cargo-audit@v0.5.0
 
   test:
@@ -639,10 +640,10 @@ jobs:
   # Builds the release binaries and packages on every push to main, so a
   # packaging bug surfaces before a tag is cut; a pull request skips it. Each
   # leg only uploads workflow artifacts: github-release attaches them all to
-  # the release in one step once every leg has passed, so a failing leg never
-  # leaves a public release with assets missing. Every check job and the
-  # preflight gate it, because a red check must stop the release going
-  # public.
+  # the release in one step once every leg has passed, so every build leg's
+  # files go public together (the .apk follows from the alpine job). Every
+  # check job and the preflight gate it, because a red check must stop the
+  # release going public.
   build:
     name: Build ${{ matrix.target }}
     needs:
