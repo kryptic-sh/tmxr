@@ -1133,16 +1133,18 @@ jobs:
             Enable PowerShell completions: add 'tmxr --completions powershell |
             Out-String | Invoke-Expression' to your $PROFILE.
 
-  # Rehearses the release on every push to main. The changelog must hold
-  # the section for the current version. crates-publish packages every
-  # crate, runs `cargo publish --dry-run` on those not yet on crates.io, and
-  # compares each published version with its upload by content: a crate
-  # changed without a version bump only warns while every crate is
-  # published, and fails once some crate is not (a release candidate). The
+  # Rehearses the release on every push to main. The changelog must hold the
+  # section for the current version. crates-publish packages every crate,
+  # runs `cargo publish --dry-run` on those not yet on crates.io, and
+  # compares each published version with its upload by content. A published
+  # crate changed without a version bump warns, and fails instead when a
+  # crate already on crates.io has no entry at this tree's version (a release
+  # candidate); a crate never published does not count. While a published
+  # crate has changed, the unpublished ones are not rehearsed. The
   # alpine-apk dry run builds the .apk from a stand-in tarball. The aur-bin,
   # brew-tap and scoop-bucket dry runs render and check each channel's file
-  # against the current version's release, once it exists. No token and
-  # no `release` environment; a dry run only reads crates.io.
+  # against the current version's release, once it exists. No token and no
+  # `release` environment; a dry run reads no secret.
   rehearse-release:
     name: Rehearse the release
     if: github.ref == 'refs/heads/main'
