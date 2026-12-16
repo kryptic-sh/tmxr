@@ -1,52 +1,46 @@
-//! `tmxr __holder <ENDPOINT>`: the proof of concept of a pane holder
-//! (`docs/plan/19-pane-holders.md`, phase 1).
+//! `tmxr __holder <ENDPOINT>`: a per-pane holder process
+//! (`docs/plan/19-pane-holders.md`).
 //!
 //! A holder runs one program on a pseudo-terminal and outlives the
-//! connections to it: a server connects, has the program started, and may
-//! go away and come back while the program keeps running and its output
-//! keeps going into the holder's ring.
+//! connections to it: a server connects, authenticates, has the program
+//! started, and may go away and come back (across an upgrade or a crash)
+//! while the program keeps running and its output keeps going into the
+//! holder's ring.
 //!
-//! - It listens on ENDPOINT, owner-only: a socket file `0600` on Unix, a
-//!   pipe with the owner-only DACL on Windows. Who connects is not checked
-//!   beyond that yet.
+//! - It listens on `ENDPOINT`, owner-only: a socket file `0600` on Unix, a
+//!   pipe with the owner-only DACL on Windows. Every accepted connection is
+//!   checked with [`verify_peer_is_owner`].
+//! - It speaks the versioned [`tmxr_proto::holder`] wire protocol.
 //! - What to run comes in a [`ToHolder::Spawn`] over the connection, never
-//!   on the command line, which other users can read.
-//! - It serves one connection at a time. A new connection takes the place of
-//!   the current one, which is no longer read or written and ends when its
-//!   peer closes it.
-//! - It exits on [`ToHolder::Close`] once the program has ended: sent a
-//!   hangup on Unix, then killed if it is still running after
+//!   on the command line, which other users can read. A subsequent `Spawn`
+//!   replaces the program (`respawn-pane`) in the same holder.
+//! - It serves one connection at a time, writing to it through a bounded
+//!   writer channel so a slow server never stalls the holder's event loop.
+//! - It exits on [`ToHolder::Close`] (or when an orphan timeout expires
+//!   while disconnected outside upgrade mode) once the program has ended:
+//!   sent a hangup on Unix, then killed if it is still running after
 //!   `KILL_GRACE`; terminated on Windows. If the program has not been
 //!   reaped by [`CLOSE_WAIT`] the holder exits anyway, with a failure.
-//! - It also exits once the program has exited by itself and a connection
-//!   has been sent that, after all its output. On Windows it first waits,
-//!   for at most `FLUSH_LIMIT`, for the connection to read it.
-//! - A failure to start the program is reported to the connection
-//!   ([`FromHolder::Error`]); a connection the holder cannot serve is
-//!   dropped. Neither ends the holder.
-//!
-//! The protocol ([`proto`]) is throwaway: no version, no capabilities.
-//! Output is written to the connection from the holder's loop, so a server
-//! that stops reading holds the holder up; flow control is the real
-//! protocol's.
 
-mod proto;
-
-use std::collections::VecDeque;
-use std::io;
+use std::collections::{HashMap, VecDeque};
+use std::io::{self, Read as _, Write as _};
 use std::path::Path;
-use std::process::ExitCode;
-use std::sync::Arc;
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::process::{Child, ExitCode, Stdio};
+use std::sync::mpsc::{
+    Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError, channel, sync_channel,
+};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use interprocess::local_socket::Stream;
 use interprocess::local_socket::traits::ListenerExt as _;
-use tmxr_proto::codec::{read_msg, write_msg};
-use tmxr_proto::socket::{Access, Endpoint};
+use tmxr_proto::holder::{
+    FromHolder, HOLDER_PROTOCOL_VERSION, HolderCaps, HolderSignal, ModesRecord, PipeRequest,
+    SpawnRequest, ToHolder, read_holder_msg, write_holder_msg,
+};
+use tmxr_proto::socket::{Access, Endpoint, verify_peer_is_owner};
 use tmxr_term::{Pty, PtyEvent, SpawnSpec};
-
-use proto::{FromHolder, ToHolder};
 
 /// Hidden subcommand a holder runs as: `tmxr __holder <ENDPOINT>`.
 pub const HOLDER_ARG: &str = "__holder";
@@ -54,9 +48,24 @@ pub const HOLDER_ARG: &str = "__holder";
 /// Output kept for a server that connects later: the newest this many bytes.
 const RING_BYTES: usize = 1 << 20;
 
+/// Maximum unacknowledged output bytes before the PTY reader pauses while a
+/// server is connected.
+const FLOW_WINDOW: u64 = RING_BYTES as u64;
+
 /// Largest piece of the ring sent in one [`FromHolder::Output`] on a
 /// [`ToHolder::TakeFrom`].
 const REPLAY_PIECE: usize = 64 * 1024;
+
+/// Maximum outbound frames queued for the active connection before a stalled
+/// server is dropped.
+const CONN_QUEUE: usize = 256;
+
+/// Output chunks queued for a `pipe-pane` child before more are dropped.
+const PIPE_QUEUE_CHUNKS: usize = 1024;
+
+/// How often a pipe child's waiter thread checks for natural exit when not
+/// woken by `Unpipe` or `Close`.
+const PIPE_POLL: Duration = Duration::from_millis(50);
 
 /// How long after the program's exit the holder waits for its output
 /// stream to end. The exit is reported once the stream has ended, so no
@@ -85,10 +94,8 @@ const KILL_GRACE: Duration = Duration::from_secs(1);
 #[cfg(unix)]
 const _: () = assert!(KILL_GRACE.as_millis() < CLOSE_WAIT.as_millis());
 
-/// How long the holder waits for a connection to read the last it was sent
-/// before exiting (Windows: a named pipe's server end closing discards what
-/// was not read).
-#[cfg(windows)]
+/// How long the holder waits for the writer thread (and on Windows, the
+/// named pipe's client) to drain queued frames before exiting.
 const FLUSH_LIMIT: Duration = Duration::from_secs(5);
 
 /// How long the accept loop waits after a failed accept, so a failure that
@@ -106,7 +113,14 @@ enum Event {
     Msg(u64, ToHolder),
     /// A connection's reader ended.
     Gone(u64),
-    Pty(PtyEvent),
+    /// A connection's writer failed.
+    WriteFailed(u64),
+    /// A PTY event tagged with the spawn generation that produced it.
+    Pty(u64, PtyEvent),
+    /// Input read from a `pipe-pane` child's stdout (`-I`).
+    PipeInput(u64, Vec<u8>),
+    /// A `pipe-pane` child exited on its own.
+    PipeExited(u64),
 }
 
 /// `tmxr __holder <ENDPOINT>`, given the arguments after `__holder`.
@@ -127,8 +141,7 @@ pub fn main(args: &[String]) -> ExitCode {
     }
 }
 
-/// Serve as a holder at `endpoint` until the program is closed or has
-/// exited and been reported.
+/// Serve as a holder at `endpoint` until closed or orphaned past its timeout.
 pub fn run(endpoint: &Endpoint) -> io::Result<()> {
     let listener = endpoint.listen(Access::Owner)?;
     let (tx, rx) = channel();
@@ -139,6 +152,10 @@ pub fn run(endpoint: &Endpoint) -> io::Result<()> {
             for conn in listener.incoming() {
                 match conn {
                     Ok(stream) => {
+                        if let Err(e) = verify_peer_is_owner(&stream) {
+                            eprintln!("tmxr holder: refused connection: {e}");
+                            continue;
+                        }
                         if accepted.send(Event::Connected(stream)).is_err() {
                             return;
                         }
@@ -156,27 +173,306 @@ pub fn run(endpoint: &Endpoint) -> io::Result<()> {
     result.and(released)
 }
 
-/// The current connection.
+/// The current connection, written by its own bounded writer thread.
 struct Conn {
     id: u64,
     stream: Arc<Stream>,
+    tx: Option<SyncSender<FromHolder>>,
+    writer: Option<JoinHandle<()>>,
     /// The number from which output is sent; `None` until `TakeFrom`.
     from: Option<u64>,
+    /// Whether [`FromHolder::Eof`] has already been sent on this connection.
+    eof_sent: bool,
+    /// Whether [`FromHolder::Exited`] has already been sent on this connection.
+    exit_sent: bool,
+}
+
+impl Drop for Conn {
+    fn drop(&mut self) {
+        // Closing the channel lets the writer thread exit once any in-flight
+        // write finishes.
+        drop(self.tx.take());
+    }
+}
+
+/// Shared flow-control gate between the holder loop and the PTY reader thread.
+///
+/// The holder loop only updates state and notifies; only the PTY reader thread
+/// waits, so the holder loop can never block.
+#[derive(Default)]
+struct FlowState {
+    connected: bool,
+    going: Option<u64>,
+    ack_seq: u64,
+    ring_next: u64,
+    closed: bool,
+}
+
+#[derive(Default)]
+struct FlowGate {
+    state: Mutex<FlowState>,
+    changed: Condvar,
+}
+
+impl FlowGate {
+    fn wait_if_paused(&self) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        while !state.closed && Self::should_pause(&state) {
+            state = self
+                .changed
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    const fn should_pause(state: &FlowState) -> bool {
+        if let Some(snapshot_seq) = state.going {
+            return state.ring_next.saturating_sub(snapshot_seq) >= RING_BYTES as u64;
+        }
+        if state.connected {
+            return state.ring_next.saturating_sub(state.ack_seq) >= FLOW_WINDOW;
+        }
+        false
+    }
+
+    fn update(&self, f: impl FnOnce(&mut FlowState)) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        f(&mut state);
+        self.changed.notify_all();
+    }
+
+    fn set_connected(&self, connected: bool) {
+        self.update(|s| s.connected = connected);
+    }
+
+    fn set_ring_next(&self, ring_next: u64) {
+        self.update(|s| s.ring_next = ring_next);
+    }
+
+    fn set_ack(&self, seq: u64) {
+        self.update(|s| s.ack_seq = s.ack_seq.max(seq));
+    }
+
+    fn set_going(&self, going: Option<u64>) {
+        self.update(|s| s.going = going);
+    }
+
+    fn on_take_from(&self, seq: u64) {
+        self.update(|s| {
+            s.going = None;
+            s.ack_seq = s.ack_seq.max(seq);
+        });
+    }
+
+    fn close(&self) {
+        self.update(|s| s.closed = true);
+    }
+}
+
+/// Signal sent from the holder loop to a pipe child's waiter thread to stop
+/// and reap it.
+#[derive(Default)]
+struct PipeStop {
+    stopped: bool,
+    kill: bool,
+}
+
+/// An active `pipe-pane` child process managed by the holder.
+struct HolderPipe {
+    id: u64,
+    tx: Option<SyncSender<Vec<u8>>>,
+    input: bool,
+    stop: Arc<(Mutex<PipeStop>, Condvar)>,
+}
+
+impl HolderPipe {
+    fn open(id: u64, req: &PipeRequest, events: Sender<Event>) -> io::Result<Self> {
+        let Some((program, args)) = req.argv.split_first() else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "pipe command is empty",
+            ));
+        };
+        let piped = |on: bool| if on { Stdio::piped() } else { Stdio::null() };
+        let mut cmd = tmxr_term::child::command(program);
+        cmd.args(args)
+            .stdin(piped(req.out))
+            .stdout(piped(req.input))
+            .stderr(Stdio::null());
+        if let Some(cwd) = &req.cwd {
+            cmd.current_dir(cwd);
+        }
+        for (k, v) in &req.env {
+            cmd.env(k, v);
+        }
+        let mut child = cmd.spawn()?;
+
+        let tx = match child.stdin.take() {
+            Some(mut stdin) => {
+                let (tx, rx) = sync_channel::<Vec<u8>>(PIPE_QUEUE_CHUNKS);
+                std::thread::Builder::new()
+                    .name(format!("tmxr-holder-pipe-out-{id}"))
+                    .spawn(move || {
+                        for chunk in rx {
+                            if stdin
+                                .write_all(&chunk)
+                                .and_then(|()| stdin.flush())
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                    })
+                    .map_err(|e| abandon_pipe(&mut child, e))?;
+                Some(tx)
+            }
+            None => None,
+        };
+
+        if let Some(mut stdout) = child.stdout.take() {
+            let input_events = events.clone();
+            std::thread::Builder::new()
+                .name(format!("tmxr-holder-pipe-in-{id}"))
+                .spawn(move || {
+                    let mut buf = [0u8; 8192];
+                    while let Ok(n) = stdout.read(&mut buf) {
+                        if n == 0 {
+                            break;
+                        }
+                        if input_events
+                            .send(Event::PipeInput(id, buf[..n].to_vec()))
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                })
+                .map_err(|e| abandon_pipe(&mut child, e))?;
+        }
+
+        let stop = Arc::new((Mutex::new(PipeStop::default()), Condvar::new()));
+        let child_slot = Arc::new(Mutex::new(Some(child)));
+        let wait_child = Arc::clone(&child_slot);
+        let wait_stop = Arc::clone(&stop);
+        let waiter = std::thread::Builder::new()
+            .name(format!("tmxr-holder-pipe-wait-{id}"))
+            .spawn(move || {
+                let Some(mut child) = wait_child
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .take()
+                else {
+                    return;
+                };
+                loop {
+                    match child.try_wait() {
+                        Ok(Some(_)) | Err(_) => {
+                            let _ = events.send(Event::PipeExited(id));
+                            return;
+                        }
+                        Ok(None) => {}
+                    }
+                    let (lock, cvar) = &*wait_stop;
+                    let guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
+                    let guard = if guard.stopped {
+                        guard
+                    } else {
+                        cvar.wait_timeout(guard, PIPE_POLL)
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .0
+                    };
+                    if guard.stopped {
+                        let kill = guard.kill;
+                        drop(guard);
+                        if kill {
+                            let _ = child.kill();
+                        }
+                        let _ = child.wait();
+                        return;
+                    }
+                }
+            });
+        if let Err(e) = waiter {
+            if let Some(mut child) = child_slot
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take()
+            {
+                return Err(abandon_pipe(&mut child, e));
+            }
+            return Err(e);
+        }
+
+        Ok(Self {
+            id,
+            tx,
+            input: req.input,
+            stop,
+        })
+    }
+
+    fn send(&self, bytes: &[u8]) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.try_send(bytes.to_vec());
+        }
+    }
+
+    fn stop(mut self, force_kill: bool) {
+        let had_stdin = self.tx.take().is_some();
+        let (lock, cvar) = &*self.stop;
+        let mut guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.stopped = true;
+        guard.kill = force_kill || self.input || !had_stdin;
+        cvar.notify_all();
+    }
+}
+
+fn abandon_pipe(child: &mut Child, e: io::Error) -> io::Error {
+    let _ = child.kill();
+    let _ = child.wait();
+    e
 }
 
 struct Holder {
     events: Sender<Event>,
     ring: Ring,
+    flow: Arc<FlowGate>,
+    conpty: bool,
     query: StartupQuery,
     conn: Option<Conn>,
-    /// The newest connection's id. Only its messages are handled, and they
-    /// still are after writing to it failed and it was dropped as
-    /// [`Holder::conn`], so input it sent just before going counts. Once a
-    /// newer connection has been accepted, whatever an older one sent and
-    /// was not yet handled (an `Input`, a `Close`) is dropped as stale.
+    /// Connections awaiting an authenticating `ToHolder::Hello` before they
+    /// can replace `conn`.
+    pending: HashMap<u64, Conn>,
+    /// Monotonic id assigned to each accepted connection.
+    next_conn_id: u64,
+    /// The newest authenticated connection's id. Only its messages are
+    /// handled, and they still are after writing to it failed and it was
+    /// dropped as [`Holder::conn`], so input it sent just before going counts.
+    /// Once a newer authenticated connection takes over, whatever an older one
+    /// sent and was not yet handled (an `Input`, a `Close`) is dropped as
+    /// stale.
     newest: u64,
+    /// Protocol version negotiated with the active connection.
+    negotiated_version: u16,
+    /// Ownership token presented by the server in `Hello`.
+    token: Option<[u8; 16]>,
+    /// Orphan timeout configured by the server (`pane-holder-timeout`).
+    orphan_timeout_ms: Option<u64>,
+    /// Deadline after which an orphaned holder shuts down.
+    orphan_until: Option<Instant>,
+    /// Upgrade mode: snapshot sequence number from which bytes must be kept
+    /// and while which the orphan timeout is paused.
+    going: Option<u64>,
+    /// Latest input-affecting emulator modes reported by the server.
+    modes: Option<(u64, ModesRecord)>,
+    /// Generation counter for spawned PTYs, so stale events from a replaced
+    /// PTY are ignored.
+    pty_gen: u64,
     pty: Option<Pty>,
     pid: Option<u32>,
+    tty: Option<String>,
+    spawn_id: u64,
+    pane_id: u32,
     /// The program's exit, once the waiter has seen it.
     exit: Option<(Option<u32>, Option<i32>)>,
     /// The output stream has ended, or [`EXIT_DRAIN`] has passed since the
@@ -184,11 +480,23 @@ struct Holder {
     drained: bool,
     /// When [`EXIT_DRAIN`] ends.
     drain_until: Option<Instant>,
-    /// When a `Close` gives up waiting for the program.
+    /// When a `Close` (or orphan shutdown) gives up waiting for the program.
     close_until: Option<Instant>,
     /// When a `Close` kills a program that did not exit on the hangup.
     #[cfg(unix)]
     kill_at: Option<Instant>,
+    /// Generation counter for `pipe-pane` children.
+    pipe_gen: u64,
+    pipe: Option<HolderPipe>,
+}
+
+impl Drop for Holder {
+    fn drop(&mut self) {
+        self.flow.close();
+        if let Some(pipe) = self.pipe.take() {
+            pipe.stop(true);
+        }
+    }
 }
 
 impl Holder {
@@ -196,17 +504,33 @@ impl Holder {
         Self {
             events,
             ring: Ring::default(),
+            flow: Arc::new(FlowGate::default()),
+            conpty,
             query: StartupQuery::new(conpty),
             conn: None,
+            pending: HashMap::new(),
+            next_conn_id: 0,
             newest: 0,
+            negotiated_version: HOLDER_PROTOCOL_VERSION,
+            token: None,
+            orphan_timeout_ms: None,
+            orphan_until: None,
+            going: None,
+            modes: None,
+            pty_gen: 0,
             pty: None,
             pid: None,
+            tty: None,
+            spawn_id: 0,
+            pane_id: 0,
             exit: None,
             drained: false,
             drain_until: None,
             close_until: None,
             #[cfg(unix)]
             kill_at: None,
+            pipe_gen: 0,
+            pipe: None,
         }
     }
 
@@ -217,10 +541,15 @@ impl Holder {
             let kill_at = self.kill_at;
             #[cfg(windows)]
             let kill_at = None;
-            let deadline = [self.drain_until, self.close_until, kill_at]
-                .into_iter()
-                .flatten()
-                .min();
+            let deadline = [
+                self.drain_until,
+                self.close_until,
+                self.orphan_until,
+                kill_at,
+            ]
+            .into_iter()
+            .flatten()
+            .min();
             let event = match deadline {
                 Some(at) => match events.recv_timeout(at.saturating_duration_since(Instant::now()))
                 {
@@ -250,16 +579,26 @@ impl Holder {
                 self.connect(stream);
                 Ok(false)
             }
-            Event::Msg(id, msg) if id == self.newest => self.message(msg),
-            // From a connection a newer one replaced.
-            Event::Msg(..) => Ok(false),
-            Event::Gone(id) => {
+            Event::Msg(id, msg) => {
+                if self.pending.contains_key(&id) {
+                    self.handle_pending_msg(id, msg);
+                    Ok(false)
+                } else if id == self.newest {
+                    self.message(msg)
+                } else {
+                    // From a connection a newer one replaced or rejected.
+                    Ok(false)
+                }
+            }
+            Event::Gone(id) | Event::WriteFailed(id) => {
+                self.pending.remove(&id);
                 if self.conn.as_ref().is_some_and(|c| c.id == id) {
-                    self.conn = None;
+                    self.drop_conn();
                 }
                 Ok(false)
             }
-            Event::Pty(PtyEvent::Output(bytes)) => {
+            Event::Pty(generation, _) if generation != self.pty_gen => Ok(false),
+            Event::Pty(_, PtyEvent::Output(bytes)) => {
                 let (bytes, answer) = self.query.filter(&bytes);
                 if answer {
                     self.write_program(CURSOR_REPLY);
@@ -267,16 +606,19 @@ impl Holder {
                 self.output(&bytes);
                 Ok(false)
             }
-            Event::Pty(PtyEvent::Eof) => {
+            Event::Pty(_, PtyEvent::Eof) => {
                 let held = self.query.finish();
                 self.output(&held);
                 self.drained = true;
                 self.drain_until = None;
-                Ok(self.report_exit())
+                self.maybe_report_eof_and_exit();
+                Ok(false)
             }
-            Event::Pty(PtyEvent::Exited { code, signal }) => {
+            Event::Pty(_, PtyEvent::Exited { code, signal }) => {
                 self.exit = Some((code, signal));
                 if self.close_until.is_some() {
+                    self.pty = None;
+                    self.flush_conn();
                     return Ok(true);
                 }
                 // Closing the terminal ends a ConPTY's output stream, which
@@ -286,13 +628,27 @@ impl Holder {
                 if !self.drained {
                     self.drain_until = Some(Instant::now() + EXIT_DRAIN);
                 }
-                Ok(self.report_exit())
+                self.maybe_report_eof_and_exit();
+                Ok(false)
+            }
+            Event::PipeInput(id, bytes) => {
+                if self.pipe.as_ref().is_some_and(|p| p.id == id) {
+                    self.write_program(&bytes);
+                }
+                Ok(false)
+            }
+            Event::PipeExited(id) => {
+                if self.pipe.as_ref().is_some_and(|p| p.id == id) {
+                    self.pipe = None;
+                    self.send(FromHolder::PipeEnded);
+                }
+                Ok(false)
             }
         }
     }
 
-    /// A deadline passed: the exit's drain, or a `Close`'s grace or wait;
-    /// `true` when the holder is done.
+    /// A deadline passed: the exit's drain, an orphan timeout, or a `Close`'s
+    /// grace or wait; `true` when the holder is done.
     fn deadline_passed(&mut self) -> io::Result<bool> {
         let now = Instant::now();
         if self.close_until.is_some_and(|at| at <= now) {
@@ -307,10 +663,14 @@ impl Holder {
             self.kill_at = None;
             self.kill_hard();
         }
+        if self.orphan_until.is_some_and(|at| at <= now) {
+            self.orphan_until = None;
+            return self.begin_close();
+        }
         if self.drain_until.is_some_and(|at| at <= now) {
             self.drain_until = None;
             self.drained = true;
-            return Ok(self.report_exit());
+            self.maybe_report_eof_and_exit();
         }
         Ok(false)
     }
@@ -336,21 +696,44 @@ impl Holder {
         }
     }
 
-    /// A new connection replaces the current one, and is greeted if the
-    /// program runs. One the holder cannot start a reader for is dropped,
-    /// and the current one goes on being served.
+    /// Accept a new connection into `pending` until it authenticates with
+    /// [`ToHolder::Hello`]. One the holder cannot start reader/writer threads
+    /// for is dropped, and the current connection goes on being served.
     fn connect(&mut self, stream: Stream) {
-        let id = self.newest + 1;
+        self.next_conn_id += 1;
+        let id = self.next_conn_id;
         let stream = Arc::new(stream);
+
+        let (tx, rx) = sync_channel::<FromHolder>(CONN_QUEUE);
+        let write_stream = Arc::clone(&stream);
+        let write_events = self.events.clone();
+        let writer = match std::thread::Builder::new()
+            .name(format!("tmxr-holder-write-{id}"))
+            .spawn(move || {
+                for msg in rx {
+                    if let Err(e) = write_holder_msg(&mut &*write_stream, &msg) {
+                        eprintln!("tmxr holder: connection {id} write failed: {e}");
+                        let _ = write_events.send(Event::WriteFailed(id));
+                        return;
+                    }
+                }
+            }) {
+            Ok(handle) => handle,
+            Err(e) => {
+                eprintln!("tmxr holder: could not start writer for connection {id}: {e}");
+                return;
+            }
+        };
+
         let recv = Arc::clone(&stream);
-        let events = self.events.clone();
-        let spawned = std::thread::Builder::new()
+        let read_events = self.events.clone();
+        let reader = std::thread::Builder::new()
             .name(format!("tmxr-holder-read-{id}"))
             .spawn(move || {
                 loop {
-                    match read_msg::<_, ToHolder>(&mut &*recv) {
+                    match read_holder_msg::<_, ToHolder>(&mut &*recv) {
                         Ok(Some(msg)) => {
-                            if events.send(Event::Msg(id, msg)).is_err() {
+                            if read_events.send(Event::Msg(id, msg)).is_err() {
                                 return;
                             }
                         }
@@ -363,20 +746,82 @@ impl Holder {
                 }
                 // The holder's loop may be gone already; then nobody needs
                 // to know.
-                let _ = events.send(Event::Gone(id));
+                let _ = read_events.send(Event::Gone(id));
             });
-        if let Err(e) = spawned {
+        if let Err(e) = reader {
+            drop(tx);
             eprintln!("tmxr holder: could not serve connection {id}: {e}");
             return;
         }
-        self.newest = id;
-        self.conn = Some(Conn {
+
+        self.pending.insert(
             id,
-            stream,
-            from: None,
-        });
-        if self.pid.is_some() || self.exit.is_some() {
-            self.hello();
+            Conn {
+                id,
+                stream,
+                tx: Some(tx),
+                writer: Some(writer),
+                from: None,
+                eof_sent: false,
+                exit_sent: false,
+            },
+        );
+    }
+
+    /// Authenticate a pending connection on its first message (`ToHolder::Hello`).
+    /// Non-`Hello` messages or mismatched tokens receive `FromHolder::Error`
+    /// and are dropped without disturbing the current authenticated connection.
+    fn handle_pending_msg(&mut self, id: u64, msg: ToHolder) {
+        let Some(conn) = self.pending.remove(&id) else {
+            return;
+        };
+        let ToHolder::Hello {
+            version,
+            caps,
+            token,
+            orphan_timeout_ms,
+        } = msg
+        else {
+            if let Some(tx) = &conn.tx {
+                let _ = tx.try_send(FromHolder::Error(
+                    "unauthenticated connection: expected Hello".into(),
+                ));
+            }
+            return;
+        };
+        if let Some(expected) = self.token
+            && token != expected
+        {
+            if let Some(tx) = &conn.tx {
+                let _ = tx.try_send(FromHolder::Error("invalid holder token".into()));
+            }
+            return;
+        }
+        self.token = Some(token);
+        self.negotiated_version = version.min(HOLDER_PROTOCOL_VERSION);
+        let _ = caps.intersection(HolderCaps::NONE);
+        self.orphan_timeout_ms = orphan_timeout_ms;
+        self.orphan_until = None;
+        self.newest = id;
+        self.conn = Some(conn);
+        self.flow.set_connected(true);
+        self.send_hello();
+    }
+
+    fn drop_conn(&mut self) {
+        self.conn = None;
+        self.flow.set_connected(false);
+        self.start_orphan_timer_if_needed();
+    }
+
+    fn start_orphan_timer_if_needed(&mut self) {
+        if self.conn.is_none()
+            && self.going.is_none()
+            && self.close_until.is_none()
+            && self.orphan_until.is_none()
+            && let Some(ms) = self.orphan_timeout_ms
+        {
+            self.orphan_until = Some(Instant::now() + Duration::from_millis(ms));
         }
     }
 
@@ -384,77 +829,192 @@ impl Holder {
     /// holder is done.
     fn message(&mut self, msg: ToHolder) -> io::Result<bool> {
         match msg {
-            ToHolder::Spawn {
-                argv,
-                cwd,
-                env,
-                rows,
-                cols,
+            ToHolder::Hello {
+                version,
+                caps,
+                token,
+                orphan_timeout_ms,
             } => {
-                if self.pty.is_some() || self.exit.is_some() {
+                if let Some(expected) = self.token
+                    && token != expected
+                {
+                    self.send(FromHolder::Error("invalid holder token".into()));
+                    self.drop_conn();
                     return Ok(false);
                 }
-                let spec = SpawnSpec {
-                    argv,
-                    cwd,
-                    env,
-                    rows,
-                    cols,
-                    ..SpawnSpec::default()
-                };
-                let events = self.events.clone();
-                let sink: Arc<dyn Fn(PtyEvent) + Send + Sync> = Arc::new(move |e| {
-                    // The holder's loop is gone only when it is exiting.
-                    let _ = events.send(Event::Pty(e));
-                });
-                match Pty::spawn(&spec, sink) {
-                    Ok(pty) => {
-                        self.pid = pty.pid();
-                        self.pty = Some(pty);
-                        self.hello();
-                    }
-                    Err(e) => {
-                        let error = format!("could not start {:?}: {e}", spec.argv);
-                        self.send(&FromHolder::Error(error));
-                    }
-                }
+                self.negotiated_version = version.min(HOLDER_PROTOCOL_VERSION);
+                let _ = caps.intersection(HolderCaps::NONE);
+                self.token = Some(token);
+                self.orphan_timeout_ms = orphan_timeout_ms;
+                self.orphan_until = None;
+                self.send_hello();
             }
+            ToHolder::Spawn(req) => self.spawn(req),
             ToHolder::Input(bytes) => self.write_program(&bytes),
-            ToHolder::Resize { rows, cols } => {
+            ToHolder::Resize {
+                cols,
+                rows,
+                pixel_width,
+                pixel_height,
+            } => {
                 if let Some(pty) = &self.pty
-                    && let Err(e) = pty.resize(rows, cols, 0, 0)
+                    && let Err(e) = pty.resize(rows, cols, pixel_width, pixel_height)
                 {
                     eprintln!("tmxr holder: resize failed: {e}");
                 }
             }
-            ToHolder::TakeFrom(number) => {
-                let (mut at, bytes) = self.ring.from(number);
+            ToHolder::Signal(signal) => self.signal(signal),
+            ToHolder::TakeFrom { seq } => {
+                self.going = None;
+                self.flow.on_take_from(seq);
+                let oldest = self.ring.start;
+                let next = self.ring.next();
+                if !self.send(FromHolder::TakeFromReply { oldest, next }) {
+                    return Ok(false);
+                }
+                let (mut at, bytes) = self.ring.from(seq);
                 for piece in bytes.chunks(REPLAY_PIECE) {
-                    self.send(&FromHolder::Output {
-                        number: at,
+                    if !self.send(FromHolder::Output {
+                        seq: at,
                         bytes: piece.to_vec(),
-                    });
+                    }) {
+                        return Ok(false);
+                    }
                     at += piece.len() as u64;
                 }
                 if let Some(conn) = &mut self.conn {
-                    conn.from = Some(number.max(self.ring.next()));
+                    conn.from = Some(seq.max(next));
                 }
-                return Ok(self.report_exit());
+                self.maybe_report_eof_and_exit();
             }
-            ToHolder::Close => {
-                let Some(pty) = &mut self.pty else {
-                    return Ok(true);
-                };
-                if let Err(e) = pty.kill() {
-                    eprintln!("tmxr holder: could not end the program: {e}");
+            ToHolder::Modes { seq, record } => {
+                self.modes = Some((seq, record));
+            }
+            ToHolder::Ack { seq } => {
+                self.flow.set_ack(seq);
+            }
+            ToHolder::Pipe(req) => {
+                if let Some(pipe) = self.pipe.take() {
+                    pipe.stop(false);
                 }
-                let now = Instant::now();
-                self.close_until = Some(now + CLOSE_WAIT);
-                #[cfg(unix)]
+                self.pipe_gen += 1;
+                let id = self.pipe_gen;
+                match HolderPipe::open(id, &req, self.events.clone()) {
+                    Ok(pipe) => self.pipe = Some(pipe),
+                    Err(e) => {
+                        let error = format!("could not start pipe {:?}: {e}", req.argv);
+                        self.send(FromHolder::Error(error));
+                    }
+                }
+            }
+            ToHolder::Unpipe => {
+                if let Some(pipe) = self.pipe.take() {
+                    pipe.stop(false);
+                }
+            }
+            ToHolder::Going { snapshot_seq } => {
+                self.going = Some(snapshot_seq);
+                self.orphan_until = None;
+                self.flow.set_going(Some(snapshot_seq));
+            }
+            ToHolder::Close => return self.begin_close(),
+        }
+        Ok(false)
+    }
+
+    fn spawn(&mut self, req: SpawnRequest) {
+        let spec = SpawnSpec {
+            argv: req.argv,
+            cwd: req.cwd,
+            env: req.env,
+            env_remove: req.unset_env,
+            rows: req.rows,
+            cols: req.cols,
+            pixel_width: req.pixel_width,
+            pixel_height: req.pixel_height,
+            login_shell: req.login_shell,
+        };
+        let next_gen = self.pty_gen + 1;
+        let events = self.events.clone();
+        let flow = Arc::clone(&self.flow);
+        let sink: Arc<dyn Fn(PtyEvent) + Send + Sync> = Arc::new(move |e| {
+            if matches!(e, PtyEvent::Output(_)) {
+                flow.wait_if_paused();
+            }
+            // The holder's loop is gone only when it is exiting.
+            let _ = events.send(Event::Pty(next_gen, e));
+        });
+        match Pty::spawn(&spec, sink) {
+            Ok(pty) => {
+                if let Some(mut old_pty) = self.pty.take() {
+                    let _ = old_pty.kill();
+                }
+                self.pty_gen = next_gen;
+                self.pid = pty.pid();
+                self.tty = pty.tty_name().map(|p| p.to_string_lossy().into_owned());
+                self.spawn_id = req.spawn_id;
+                self.pane_id = req.pane_id;
+                self.pty = Some(pty);
+                self.exit = None;
+                self.drained = false;
+                self.drain_until = None;
+                self.modes = None;
+                self.going = None;
+                self.query = StartupQuery::new(self.conpty);
+                if let Some(conn) = &mut self.conn {
+                    conn.eof_sent = false;
+                    conn.exit_sent = false;
+                }
+                self.flow.on_take_from(self.ring.next());
+                self.send_hello();
+            }
+            Err(e) => {
+                let error = format!("could not start {:?}: {e}", spec.argv);
+                self.send(FromHolder::Error(error));
+            }
+        }
+    }
+
+    fn signal(&mut self, signal: HolderSignal) {
+        match signal {
+            HolderSignal::Hangup => {
+                if let Some(pty) = &mut self.pty
+                    && let Err(e) = pty.kill()
                 {
-                    self.kill_at = Some(now + KILL_GRACE);
+                    eprintln!("tmxr holder: could not signal the program: {e}");
                 }
             }
+            HolderSignal::Kill => {
+                #[cfg(unix)]
+                self.kill_hard();
+                #[cfg(windows)]
+                if let Some(pty) = &mut self.pty
+                    && let Err(e) = pty.kill()
+                {
+                    eprintln!("tmxr holder: could not kill the program: {e}");
+                }
+            }
+        }
+    }
+
+    fn begin_close(&mut self) -> io::Result<bool> {
+        self.flow.close();
+        self.orphan_until = None;
+        if let Some(pipe) = self.pipe.take() {
+            pipe.stop(true);
+        }
+        let Some(pty) = &mut self.pty else {
+            self.flush_conn();
+            return Ok(true);
+        };
+        if let Err(e) = pty.kill() {
+            eprintln!("tmxr holder: could not end the program: {e}");
+        }
+        let now = Instant::now();
+        self.close_until = Some(now + CLOSE_WAIT);
+        #[cfg(unix)]
+        {
+            self.kill_at = Some(now + KILL_GRACE);
         }
         Ok(false)
     }
@@ -469,67 +1029,122 @@ impl Holder {
         }
     }
 
-    /// Keep output in the ring and send it on if the connection takes it.
+    /// Keep output in the ring, feed any active pipe, and send it on if the
+    /// connection takes it.
     fn output(&mut self, bytes: &[u8]) {
         if bytes.is_empty() {
             return;
         }
-        let number = self.ring.push(bytes);
+        if let Some(pipe) = &self.pipe {
+            pipe.send(bytes);
+        }
+        let seq = self.ring.push(bytes, self.going);
+        self.flow.set_ring_next(self.ring.next());
         let Some(from) = self.conn.as_ref().and_then(|c| c.from) else {
             return;
         };
-        let end = number + bytes.len() as u64;
+        let end = seq + bytes.len() as u64;
         if end <= from {
             return;
         }
-        let skip = usize::try_from(from.saturating_sub(number)).unwrap_or(bytes.len());
-        self.send(&FromHolder::Output {
-            number: number.max(from),
+        let skip = usize::try_from(from.saturating_sub(seq)).unwrap_or(bytes.len());
+        self.send(FromHolder::Output {
+            seq: seq.max(from),
             bytes: bytes[skip..].to_vec(),
         });
     }
 
-    fn hello(&mut self) {
+    fn send_hello(&mut self) {
         let hello = FromHolder::Hello {
+            version: self.negotiated_version,
+            caps: HolderCaps::NONE,
+            bundled_conpty: tmxr_term::emulator::passthrough_supported(),
             pid: self.pid,
-            ring_start: self.ring.start,
-            next: self.ring.next(),
+            tty: self.tty.clone(),
+            spawn_id: self.spawn_id,
+            pane_id: self.pane_id,
+            ring_oldest: self.ring.start,
+            ring_next: self.ring.next(),
+            modes: self.modes.clone(),
+            piping: self.pipe.is_some(),
         };
-        self.send(&hello);
+        self.send(hello);
     }
 
-    /// Report the program's exit to a connection taking output, once its
-    /// output has all been sent; `true` once reported (and, on Windows, read
-    /// or `FLUSH_LIMIT` passed).
-    fn report_exit(&mut self) -> bool {
-        let Some((code, signal)) = self.exit else {
-            return false;
+    /// Report `Eof` and `Exited` to a connection taking output once the output
+    /// stream has drained. The holder stays alive so the server can either
+    /// `Spawn` again (`respawn-pane`) or `Close`.
+    fn maybe_report_eof_and_exit(&mut self) {
+        if !self.drained {
+            return;
+        }
+        let (taking, eof_sent, exit_sent) = match &self.conn {
+            Some(conn) => (conn.from.is_some(), conn.eof_sent, conn.exit_sent),
+            None => return,
         };
-        if !self.drained || !self.conn.as_ref().is_some_and(|c| c.from.is_some()) {
-            return false;
+        if !taking {
+            return;
         }
-        if !self.send(&FromHolder::Exited { code, signal }) {
-            return false;
+        if !eof_sent {
+            if !self.send(FromHolder::Eof) {
+                return;
+            }
+            if let Some(conn) = &mut self.conn {
+                conn.eof_sent = true;
+            }
         }
-        if let Some(conn) = &self.conn {
-            flush(&conn.stream);
+        if let Some((code, signal)) = self.exit
+            && !exit_sent
+            && self.send(FromHolder::Exited { code, signal })
+            && let Some(conn) = &mut self.conn
+        {
+            conn.exit_sent = true;
         }
-        true
     }
 
-    /// Send to the current connection; a connection that fails is dropped.
-    fn send(&mut self, msg: &FromHolder) -> bool {
+    /// Queue a message for the current connection's writer thread; a stalled
+    /// or broken connection is dropped without blocking the holder loop.
+    fn send(&mut self, msg: FromHolder) -> bool {
         let Some(conn) = &self.conn else {
             return false;
         };
-        match write_msg(&mut &*conn.stream, msg) {
+        let Some(tx) = &conn.tx else {
+            return false;
+        };
+        match tx.try_send(msg) {
             Ok(()) => true,
-            Err(e) => {
-                eprintln!("tmxr holder: connection {} write failed: {e}", conn.id);
-                self.conn = None;
+            Err(TrySendError::Full(_)) => {
+                eprintln!(
+                    "tmxr holder: connection {} write queue full; dropping",
+                    conn.id
+                );
+                self.drop_conn();
+                false
+            }
+            Err(TrySendError::Disconnected(_)) => {
+                self.drop_conn();
                 false
             }
         }
+    }
+
+    /// Drain the active connection's writer thread (and on Windows, wait for
+    /// the client to read the named pipe) up to [`FLUSH_LIMIT`].
+    fn flush_conn(&mut self) {
+        let Some(mut conn) = self.conn.take() else {
+            return;
+        };
+        drop(conn.tx.take());
+        if let Some(handle) = conn.writer.take() {
+            let deadline = Instant::now() + FLUSH_LIMIT;
+            while !handle.is_finished() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            if handle.is_finished() {
+                let _ = handle.join();
+            }
+        }
+        flush(&conn.stream);
     }
 }
 
@@ -542,8 +1157,7 @@ fn flush(_: &Arc<Stream>) {}
 /// sent: a named pipe's server end closing discards what its client has not
 /// read, and interprocess's own `flush` of a local socket does nothing.
 /// `FlushFileBuffers` waits as long as the client does not read, so it runs
-/// on a thread of its own, left behind if the limit passes. Not run on
-/// Windows yet.
+/// on a thread of its own, left behind if the limit passes.
 #[cfg(windows)]
 fn flush(stream: &Arc<Stream>) {
     let (done, flushed) = channel();
@@ -580,14 +1194,23 @@ impl Ring {
         self.start + self.bytes.len() as u64
     }
 
-    /// Keep `data`, dropping the oldest bytes past [`RING_BYTES`]; the
-    /// number of its first byte.
-    fn push(&mut self, data: &[u8]) -> u64 {
+    /// Keep `data`, dropping the oldest bytes past [`RING_BYTES`] without ever
+    /// evicting bytes at or after `keep_from`; returns the number of `data`'s
+    /// first byte.
+    fn push(&mut self, data: &[u8], keep_from: Option<u64>) -> u64 {
         let number = self.next();
         self.bytes.extend(data);
         let excess = self.bytes.len().saturating_sub(RING_BYTES);
-        self.bytes.drain(..excess);
-        self.start += excess as u64;
+        let drain = match keep_from {
+            Some(min_keep) => {
+                let droppable = usize::try_from(min_keep.saturating_sub(self.start))
+                    .unwrap_or(self.bytes.len());
+                excess.min(droppable)
+            }
+            None => excess,
+        };
+        self.bytes.drain(..drain);
+        self.start += drain as u64;
         number
     }
 
@@ -659,20 +1282,35 @@ mod tests {
     #[test]
     fn the_ring_numbers_bytes_and_keeps_the_newest() {
         let mut ring = Ring::default();
-        assert_eq!(ring.push(b"abc"), 0);
-        assert_eq!(ring.push(b"de"), 3);
+        assert_eq!(ring.push(b"abc", None), 0);
+        assert_eq!(ring.push(b"de", None), 3);
         assert_eq!(ring.from(0), (0, b"abcde".to_vec()));
         assert_eq!(ring.from(3), (3, b"de".to_vec()));
         assert_eq!(ring.from(9), (5, Vec::new()));
 
         let big = vec![b'x'; RING_BYTES];
-        assert_eq!(ring.push(&big), 5);
+        assert_eq!(ring.push(&big, None), 5);
         assert_eq!(ring.start, 5);
         assert_eq!(ring.next(), 5 + RING_BYTES as u64);
         // Older than the oldest kept: from the oldest kept.
         let (first, bytes) = ring.from(0);
         assert_eq!((first, bytes.len()), (5, RING_BYTES));
         assert!(bytes.iter().all(|&b| b == b'x'));
+    }
+
+    #[test]
+    fn the_ring_respects_keep_from_in_going_mode() {
+        let mut ring = Ring::default();
+        assert_eq!(ring.push(b"0123456789", None), 0);
+        let big = vec![b'y'; RING_BYTES];
+        // Keep everything from seq 4 onwards: only 0..4 may be evicted.
+        assert_eq!(ring.push(&big, Some(4)), 10);
+        assert_eq!(ring.start, 4);
+        assert_eq!(ring.next(), 10 + RING_BYTES as u64);
+        let (first, bytes) = ring.from(4);
+        assert_eq!(first, 4);
+        assert_eq!(&bytes[..6], b"456789");
+        assert_eq!(bytes.len(), 6 + RING_BYTES);
     }
 
     #[test]

@@ -1,9 +1,6 @@
-//! The pane holder proof of concept (`docs/plan/19-pane-holders.md`, phase
-//! 1): the real `tmxr` binary run as `tmxr __holder <ENDPOINT>`, with these
-//! tests as the server that loses it and connects again.
-
-#[path = "../src/holder/proto.rs"]
-mod proto;
+//! Integration tests for `tmxr __holder <ENDPOINT>`
+//! (`docs/plan/19-pane-holders.md`, phase 3): the real `tmxr` binary speaking
+//! the versioned `tmxr_proto::holder` protocol.
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
@@ -13,8 +10,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use interprocess::local_socket::Stream;
-use proto::{FromHolder, ToHolder};
-use tmxr_proto::codec::{read_msg, write_msg};
+use tmxr_proto::holder::{
+    FromHolder, HOLDER_PROTOCOL_VERSION, HolderCaps, ModesRecord, PipeRequest, SpawnRequest,
+    ToHolder, read_holder_msg, write_holder_msg,
+};
 use tmxr_proto::socket::Endpoint;
 
 /// How long any one wait in a test may take before it fails.
@@ -27,6 +26,9 @@ const LATE_DELAY_SECS: u64 = 1;
 /// How long the test stays disconnected: five times [`LATE_DELAY_SECS`], so
 /// the late line is written while nothing is connected.
 const DISCONNECTED: Duration = Duration::from_secs(LATE_DELAY_SECS * 5);
+
+/// Test ownership token sent in `ToHolder::Hello`.
+const TEST_TOKEN: [u8; 16] = *b"tmxr-test-token!";
 
 /// The variable the shell's markers are made from: a command line names it,
 /// its output has the value, so a command echoed back never matches.
@@ -72,6 +74,44 @@ fn print_mark_later(suffix: &str) -> Vec<u8> {
     format!("ping -n {pings} 127.0.0.1 >nul & echo %{MARK_VAR}%-{suffix}\r").into_bytes()
 }
 
+/// A `pipe-pane` command that writes lines from stdin into `log_path` and
+/// exits as soon as a line containing `needle` arrives.
+#[cfg(unix)]
+fn pipe_until_marker(log_path: &Path, needle: &str) -> Vec<String> {
+    let script = "while IFS= read -r line; do \
+         printf '%s\\n' \"$line\" >> \"$1\"; \
+         case \"$line\" in *\"$2\"*) exit 0;; esac; \
+         done"
+        .to_owned();
+    vec![
+        "/bin/sh".into(),
+        "-c".into(),
+        script,
+        "_".into(),
+        log_path.to_string_lossy().into_owned(),
+        needle.to_owned(),
+    ]
+}
+
+#[cfg(windows)]
+fn pipe_until_marker(log_path: &Path, needle: &str) -> Vec<String> {
+    let ps = format!(
+        "$p = '{}'; $n = '{}'; \
+         while ($null -ne ($line = [Console]::In.ReadLine())) {{ \
+           Add-Content -LiteralPath $p -Value $line; \
+           if ($line.Contains($n)) {{ exit 0 }} \
+         }}",
+        log_path.display(),
+        needle
+    );
+    vec![
+        "powershell.exe".into(),
+        "-NoProfile".into(),
+        "-Command".into(),
+        ps,
+    ]
+}
+
 /// A unique endpoint: a socket in `dir` on Unix, a pipe named by this
 /// process and a count on Windows.
 fn endpoint(dir: &Path) -> PathBuf {
@@ -101,7 +141,7 @@ fn mark() -> String {
 /// A started holder. Kills it if the test runs past [`TEST_LIMIT`], and
 /// when the test ends, so a failure leaves nothing running.
 struct Watchdog {
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
     endpoint: Endpoint,
     holder: Arc<Mutex<Child>>,
     done: Sender<()>,
@@ -129,7 +169,7 @@ impl Watchdog {
             }
         });
         Self {
-            _dir: dir,
+            dir,
             endpoint,
             holder,
             done,
@@ -156,6 +196,19 @@ impl Drop for Watchdog {
         let _ = holder.kill();
         let _ = holder.wait();
     }
+}
+
+/// Fields returned by [`FromHolder::Hello`].
+#[derive(Debug, Clone)]
+struct HelloInfo {
+    version: u16,
+    pid: Option<u32>,
+    spawn_id: u64,
+    pane_id: u32,
+    ring_oldest: u64,
+    ring_next: u64,
+    modes: Option<(u64, ModesRecord)>,
+    piping: bool,
 }
 
 /// A connection to the holder.
@@ -187,13 +240,26 @@ impl Conn {
     }
 
     fn send(&mut self, msg: &ToHolder) {
-        write_msg(&mut self.stream, msg).unwrap();
+        write_holder_msg(&mut self.stream, msg).unwrap();
+    }
+
+    /// Perform the `Hello` handshake with `orphan_timeout_ms`.
+    fn hello(&mut self, orphan_timeout_ms: Option<u64>) -> HelloInfo {
+        self.send(&ToHolder::Hello {
+            version: HOLDER_PROTOCOL_VERSION,
+            caps: HolderCaps::NONE,
+            token: TEST_TOKEN,
+            orphan_timeout_ms,
+        });
+        let info = self.recv_hello();
+        assert_eq!(info.version, HOLDER_PROTOCOL_VERSION);
+        info
     }
 
     /// Start `argv` with the marker variable set to `mark` and the prompt
-    /// set to [`PROMPT`].
-    fn spawn(&mut self, argv: Vec<String>, mark: &str) {
-        self.send(&ToHolder::Spawn {
+    /// set to [`PROMPT`], returning the post-spawn `Hello` state.
+    fn spawn(&mut self, argv: Vec<String>, mark: &str, spawn_id: u64, pane_id: u32) -> HelloInfo {
+        self.send(&ToHolder::Spawn(SpawnRequest {
             argv,
             cwd: None,
             env: vec![
@@ -201,15 +267,22 @@ impl Conn {
                 ("PS1".into(), format!("{PROMPT} ")),
                 ("PROMPT".into(), PROMPT.replace('>', "$G")),
             ],
-            rows: 24,
+            unset_env: Vec::new(),
             cols: 80,
-        });
+            rows: 24,
+            pixel_width: 0,
+            pixel_height: 0,
+            login_shell: false,
+            spawn_id,
+            pane_id,
+        }));
+        self.recv_hello()
     }
 
     /// The next message. A hung holder is killed by the [`Watchdog`], which
     /// ends this read.
     fn recv(&mut self) -> FromHolder {
-        match read_msg(&mut self.stream)
+        match read_holder_msg(&mut self.stream)
             .unwrap()
             .expect("the holder hung up")
         {
@@ -218,34 +291,64 @@ impl Conn {
         }
     }
 
-    /// The holder's greeting: (pid, oldest output kept, next output number).
-    fn hello(&mut self) -> (u32, u64, u64) {
-        match self.recv() {
-            FromHolder::Hello {
-                pid,
-                ring_start,
-                next,
-            } => (pid.expect("a pid"), ring_start, next),
-            other => panic!("expected Hello, got {other:?}"),
+    /// Receive a [`FromHolder::Hello`], keeping any interleaved output.
+    fn recv_hello(&mut self) -> HelloInfo {
+        loop {
+            let msg = self.recv();
+            match self.keep(msg) {
+                None => {}
+                Some(FromHolder::Hello {
+                    version,
+                    pid,
+                    spawn_id,
+                    pane_id,
+                    ring_oldest,
+                    ring_next,
+                    modes,
+                    piping,
+                    ..
+                }) => {
+                    return HelloInfo {
+                        version,
+                        pid,
+                        spawn_id,
+                        pane_id,
+                        ring_oldest,
+                        ring_next,
+                        modes,
+                        piping,
+                    };
+                }
+                Some(other) => panic!("expected Hello, got {other:?}"),
+            }
         }
     }
 
-    /// Take output from `number`, which must be the first one sent.
-    fn take_from(&mut self, number: u64) {
-        self.send(&ToHolder::TakeFrom(number));
-        self.start = number;
+    /// Take output from `seq`, returning `(oldest, next)` from
+    /// [`FromHolder::TakeFromReply`].
+    fn take_from(&mut self, seq: u64) -> (u64, u64) {
+        self.send(&ToHolder::TakeFrom { seq });
+        match self.recv() {
+            FromHolder::TakeFromReply { oldest, next } => {
+                self.start = seq.clamp(oldest, next);
+                self.output.clear();
+                (oldest, next)
+            }
+            other => panic!("expected TakeFromReply, got {other:?}"),
+        }
+    }
+
+    /// Next expected output sequence number.
+    fn next_seq(&self) -> u64 {
+        self.start + self.output.len() as u64
     }
 
     /// Keep an output message, checking it follows on from the last; any
     /// other message is returned.
     fn keep(&mut self, msg: FromHolder) -> Option<FromHolder> {
         match msg {
-            FromHolder::Output { number, bytes } => {
-                assert_eq!(
-                    number,
-                    self.start + self.output.len() as u64,
-                    "output out of sequence"
-                );
+            FromHolder::Output { seq, bytes } => {
+                assert_eq!(seq, self.next_seq(), "output out of sequence");
                 self.output.extend(bytes);
                 None
             }
@@ -275,9 +378,21 @@ impl Conn {
         loop {
             let msg = self.recv();
             match self.keep(msg) {
-                None => {}
+                None | Some(FromHolder::Eof) => {}
                 Some(FromHolder::Exited { code, signal }) => return (code, signal),
-                Some(other) => panic!("expected output or Exited, got {other:?}"),
+                Some(other) => panic!("expected output, Eof or Exited, got {other:?}"),
+            }
+        }
+    }
+
+    /// Read output until the active pipe child exits.
+    fn read_until_pipe_ended(&mut self) {
+        loop {
+            let msg = self.recv();
+            match self.keep(msg) {
+                None => {}
+                Some(FromHolder::PipeEnded) => return,
+                Some(other) => panic!("expected output or PipeEnded, got {other:?}"),
             }
         }
     }
@@ -342,10 +457,13 @@ fn a_holder_keeps_its_program_across_connections() {
 
     // The first server: starts the program, sees its output, and goes.
     let mut first = Conn::open(&holder);
-    first.spawn(shell(), &mark);
-    let (pid, ring_start, next) = first.hello();
-    assert_eq!((ring_start, next), (0, 0));
-    first.take_from(0);
+    let initial = first.hello(None);
+    assert!(initial.pid.is_none());
+    let spawned = first.spawn(shell(), &mark, 1, 1);
+    let pid = spawned.pid.expect("a pid");
+    assert_eq!((spawned.ring_oldest, spawned.ring_next), (0, 0));
+    assert_eq!((spawned.spawn_id, spawned.pane_id), (1, 1));
+    assert_eq!(first.take_from(0), (0, 0));
     first.read_until_text(PROMPT);
     first.send(&ToHolder::Input(print_mark("one")));
     first.read_until_text(&one);
@@ -358,11 +476,17 @@ fn a_holder_keeps_its_program_across_connections() {
 
     // The second server: the same program, all its output from the start.
     let mut second = Conn::open(&holder);
-    let (again, ring_start, next) = second.hello();
-    assert_eq!(again, pid, "a different program");
-    assert_eq!(ring_start, 0);
-    assert!(next >= seen.len() as u64, "{next} < {}", seen.len());
-    second.take_from(0);
+    let reconnected = second.hello(None);
+    assert_eq!(reconnected.pid, Some(pid), "a different program");
+    assert_eq!(reconnected.ring_oldest, 0);
+    assert!(
+        reconnected.ring_next >= seen.len() as u64,
+        "{} < {}",
+        reconnected.ring_next,
+        seen.len()
+    );
+    let (oldest, next) = second.take_from(0);
+    assert_eq!(oldest, 0);
     let kept = usize::try_from(next).unwrap();
     second.read_until("the ring", |out| out.len() >= kept);
     assert_eq!(
@@ -377,8 +501,10 @@ fn a_holder_keeps_its_program_across_connections() {
         "the ring lacks {one} then {late}: {replay:?}"
     );
     second.send(&ToHolder::Resize {
-        rows: 30,
         cols: 100,
+        rows: 30,
+        pixel_width: 1000,
+        pixel_height: 600,
     });
     second.send(&ToHolder::Input(print_mark("two")));
     second.read_until_text(&two);
@@ -420,16 +546,19 @@ fn print_and_exit(delay: u64) -> Vec<String> {
 
 /// Run [`print_and_exit`] and take its output, either while it runs or
 /// only once it has gone: its exit must be reported after all its output,
-/// and the holder must then exit.
+/// and the holder must then exit cleanly on `Close`.
 fn exit_is_reported_after_the_last_output(while_running: bool) {
     let holder = Watchdog::start();
     let mark = mark();
     let mut conn = Conn::open(&holder);
-    conn.spawn(
+    conn.hello(None);
+    let spawned = conn.spawn(
         print_and_exit(if while_running { LATE_DELAY_SECS } else { 0 }),
         &mark,
+        1,
+        1,
     );
-    let (pid, _, _) = conn.hello();
+    let pid = spawned.pid.expect("a pid");
     if !while_running {
         let deadline = Instant::now() + WAIT;
         while running(pid) {
@@ -445,8 +574,7 @@ fn exit_is_reported_after_the_last_output(while_running: bool) {
         "the output before Exited is not all there: {text:?}"
     );
     assert_eq!((code, signal), (Some(3), None));
-    let status = holder.wait_exit();
-    assert!(status.success(), "the holder exited with {status}");
+    close(&holder, &mut conn, pid);
 }
 
 #[test]
@@ -480,8 +608,9 @@ fn a_child_ignoring_hangups_writes_before_the_exit_is_reported() {
         ),
     ];
     let mut conn = Conn::open(&holder);
-    conn.spawn(argv, &mark);
-    conn.hello();
+    conn.hello(None);
+    let spawned = conn.spawn(argv, &mark, 1, 1);
+    let pid = spawned.pid.expect("a pid");
     conn.take_from(0);
     let (code, signal) = conn.read_exit();
     let text = String::from_utf8_lossy(&conn.output).into_owned();
@@ -490,8 +619,7 @@ fn a_child_ignoring_hangups_writes_before_the_exit_is_reported() {
         "the child's late output is not before Exited: {text:?}"
     );
     assert_eq!((code, signal), (Some(3), None));
-    let status = holder.wait_exit();
-    assert!(status.success(), "the holder exited with {status}");
+    close(&holder, &mut conn, pid);
 }
 
 /// `Close` ends a program that ignores the hangup it is sent first.
@@ -506,9 +634,220 @@ fn close_kills_a_program_that_ignores_hangups() {
         format!("trap '' HUP; echo \"${MARK_VAR}-ready\"; while :; do sleep 1; done"),
     ];
     let mut conn = Conn::open(&holder);
-    conn.spawn(argv, &mark);
-    let (pid, _, _) = conn.hello();
+    conn.hello(None);
+    let spawned = conn.spawn(argv, &mark, 1, 1);
+    let pid = spawned.pid.expect("a pid");
     conn.take_from(0);
     conn.read_until_text(&format!("{mark}-ready"));
     close(&holder, &mut conn, pid);
+}
+
+/// A `Modes` record sent by the server persists across disconnect and
+/// reconnect in `FromHolder::Hello.modes`.
+#[test]
+fn modes_record_persists_across_reconnect() {
+    let holder = Watchdog::start();
+    let mark = mark();
+    let record = ModesRecord {
+        bracketed_paste: true,
+        app_cursor: true,
+        app_keypad: false,
+        focus_events: true,
+        mouse_mode: 2,
+        mouse_encoding: 1,
+        alternate_screen: true,
+        modify_other_keys: 2,
+        kitty_flags_main: vec![1, 5],
+        kitty_flags_alt: vec![3],
+    };
+
+    let mut first = Conn::open(&holder);
+    first.hello(None);
+    let spawned = first.spawn(shell(), &mark, 1, 5);
+    let pid = spawned.pid.expect("a pid");
+    first.take_from(0);
+    first.read_until_text(PROMPT);
+    let seq = first.next_seq();
+    first.send(&ToHolder::Modes {
+        seq,
+        record: record.clone(),
+    });
+    // Round-trip a Hello so the holder has processed Modes before disconnect.
+    let ack = first.hello(None);
+    assert_eq!(ack.modes, Some((seq, record.clone())));
+    drop(first);
+
+    let mut second = Conn::open(&holder);
+    let reconnected = second.hello(None);
+    assert_eq!(reconnected.pid, Some(pid));
+    assert_eq!(reconnected.modes, Some((seq, record)));
+    close(&holder, &mut second, pid);
+}
+
+/// `respawn-pane`: after a program exits, a second `Spawn` starts a new
+/// program in the same holder with updated `pid` and `spawn_id`.
+#[test]
+fn respawn_in_the_same_holder_after_exit() {
+    let holder = Watchdog::start();
+    let mark_one = mark();
+    let mark_two = mark();
+
+    let mut conn = Conn::open(&holder);
+    conn.hello(None);
+    let first = conn.spawn(print_and_exit(0), &mark_one, 1, 7);
+    assert_eq!((first.spawn_id, first.pane_id), (1, 7));
+    conn.take_from(0);
+    let (code, signal) = conn.read_exit();
+    assert_eq!((code, signal), (Some(3), None));
+    assert!(
+        String::from_utf8_lossy(&conn.output).contains(&format!("{mark_one}-tail")),
+        "first program output missing"
+    );
+
+    // Respawn in the same holder.
+    let second = conn.spawn(print_and_exit(0), &mark_two, 2, 7);
+    let pid2 = second.pid.expect("second pid");
+    assert_eq!((second.spawn_id, second.pane_id), (2, 7));
+    let (code2, signal2) = conn.read_exit();
+    assert_eq!((code2, signal2), (Some(3), None));
+    assert!(
+        String::from_utf8_lossy(&conn.output).contains(&format!("{mark_two}-tail")),
+        "second program output missing"
+    );
+
+    close(&holder, &mut conn, pid2);
+}
+
+/// `Going` pauses the orphan timeout while disconnected and retains output
+/// from `snapshot_seq` onwards for the reconnecting server.
+#[test]
+fn going_state_preserved_across_reconnect() {
+    let holder = Watchdog::start();
+    let mark = mark();
+    let before = format!("{mark}-before");
+    let after = format!("{mark}-after");
+
+    let mut first = Conn::open(&holder);
+    // Short orphan timeout: without `Going`, disconnecting for 2s would kill
+    // the holder.
+    first.hello(Some(300));
+    let spawned = first.spawn(shell(), &mark, 1, 9);
+    let pid = spawned.pid.expect("a pid");
+    first.take_from(0);
+    first.read_until_text(PROMPT);
+    first.send(&ToHolder::Input(print_mark("before")));
+    first.read_until_text(&before);
+    let snapshot_seq = first.next_seq();
+    first.send(&ToHolder::Input(print_mark_later("after")));
+    first.send(&ToHolder::Going { snapshot_seq });
+    // Ensure `Going` is processed before closing the connection.
+    let _ = first.hello(Some(300));
+    drop(first);
+
+    // Stay disconnected well past the 300ms orphan timeout and LATE_DELAY_SECS.
+    std::thread::sleep(Duration::from_secs(LATE_DELAY_SECS + 1));
+
+    let mut second = Conn::open(&holder);
+    let reconnected = second.hello(None);
+    assert_eq!(reconnected.pid, Some(pid));
+    assert!(
+        reconnected.ring_oldest <= snapshot_seq,
+        "ring evicted past snapshot_seq: {} > {snapshot_seq}",
+        reconnected.ring_oldest
+    );
+    let (oldest, _next) = second.take_from(snapshot_seq);
+    assert!(oldest <= snapshot_seq);
+    second.read_until_text(&after);
+    close(&holder, &mut second, pid);
+}
+
+/// `Pipe` captures raw pane output into the pipe child and reports
+/// `FromHolder::PipeEnded` when the child exits.
+#[test]
+fn pipe_captures_raw_output_and_reports_pipe_ended() {
+    let holder = Watchdog::start();
+    let mark = mark();
+    let piped = format!("{mark}-piped");
+    let log_path = holder.dir.path().join("pipe.log");
+
+    let mut conn = Conn::open(&holder);
+    conn.hello(None);
+    let spawned = conn.spawn(shell(), &mark, 1, 11);
+    let pid = spawned.pid.expect("a pid");
+    conn.take_from(0);
+    conn.read_until_text(PROMPT);
+
+    conn.send(&ToHolder::Pipe(PipeRequest {
+        argv: pipe_until_marker(&log_path, &piped),
+        cwd: None,
+        env: Vec::new(),
+        out: true,
+        input: false,
+    }));
+    // Confirm the holder reports `piping: true` once Pipe is processed.
+    let mid = conn.hello(None);
+    assert!(mid.piping, "expected piping=true after Pipe");
+
+    conn.send(&ToHolder::Input(print_mark("piped")));
+    conn.read_until_pipe_ended();
+
+    let logged = std::fs::read_to_string(&log_path).expect("pipe log written");
+    assert!(
+        logged.contains(&piped),
+        "pipe log did not capture {piped:?}: {logged:?}"
+    );
+    let after = conn.hello(None);
+    assert!(!after.piping, "expected piping=false after PipeEnded");
+
+    close(&holder, &mut conn, pid);
+}
+
+/// Connections with a mismatched token or sending messages before `Hello` are
+/// refused with `FromHolder::Error` without disrupting the authenticated owner.
+#[test]
+fn mismatched_token_is_refused_without_disrupting_owner() {
+    let holder = Watchdog::start();
+    let mark = mark();
+    let alive = format!("{mark}-alive");
+
+    let mut owner = Conn::open(&holder);
+    owner.hello(None);
+    let spawned = owner.spawn(shell(), &mark, 1, 13);
+    let pid = spawned.pid.expect("a pid");
+    owner.take_from(0);
+    owner.read_until_text(PROMPT);
+
+    // Mismatched token in Hello is refused with FromHolder::Error.
+    let mut bad_token = Conn::open(&holder);
+    bad_token.send(&ToHolder::Hello {
+        version: HOLDER_PROTOCOL_VERSION,
+        caps: HolderCaps::NONE,
+        token: [0xff; 16],
+        orphan_timeout_ms: None,
+    });
+    match read_holder_msg::<_, FromHolder>(&mut bad_token.stream)
+        .unwrap()
+        .expect("expected error reply")
+    {
+        FromHolder::Error(msg) => assert!(msg.contains("token"), "unexpected error: {msg}"),
+        other => panic!("expected FromHolder::Error, got {other:?}"),
+    }
+    drop(bad_token);
+
+    // Non-Hello message before authentication is refused with FromHolder::Error.
+    let mut unauthed = Conn::open(&holder);
+    unauthed.send(&ToHolder::Close);
+    match read_holder_msg::<_, FromHolder>(&mut unauthed.stream)
+        .unwrap()
+        .expect("expected error reply")
+    {
+        FromHolder::Error(msg) => assert!(msg.contains("Hello"), "unexpected error: {msg}"),
+        other => panic!("expected FromHolder::Error, got {other:?}"),
+    }
+    drop(unauthed);
+
+    // The authenticated owner connection is still active and unaffected.
+    owner.send(&ToHolder::Input(print_mark("alive")));
+    owner.read_until_text(&alive);
+    close(&holder, &mut owner, pid);
 }
