@@ -574,6 +574,19 @@ impl Emulator {
         }
     }
 
+    /// Override whether this emulator splits tmux passthrough and DECRQSS
+    /// sequences from output (defaults to [`passthrough_supported`]).
+    ///
+    /// Used for holder-backed panes so the holder's own bundled-ConPTY report
+    /// decides passthrough and DECRQSS rather than the server's executable
+    /// directory.
+    pub fn set_passthrough_supported(&mut self, supported: bool) {
+        self.split = supported;
+        if !supported {
+            self.dcs = DcsSplitter::default();
+        }
+    }
+
     /// Where the shell's input starts on the screen, as its last OSC 133
     /// prompt mark said: `None` without a mark, on the alternate screen, or
     /// once the history is full (lines then scroll away uncounted, and the

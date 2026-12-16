@@ -6,6 +6,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Opt-in pane holders for live server upgrades (`pane-holders` and
+  `pane-holder-timeout`).** Added the server options `pane-holders` (off by
+  default) and `pane-holder-timeout`, the versioned `tmxr __holder` wire
+  protocol (`tmxr-proto::holder` with golden tests and fuzz coverage), per-pane
+  holder endpoints and owner peer verification, versioned server state-file
+  persistence and holder adoption on restart, live upwards-only `TMXC` server
+  upgrade handoff and `kill-server` control framing, Windows per-version holder
+  cache staging (copying `tmxr.exe` and sibling `conpty.dll` / `OpenConsole.exe`
+  so package upgrades are never blocked by locked holder binaries), and per-pane
+  `bundled_conpty` passthrough reporting.
+
 ## [0.19.0] - 2026-12-16
 
 ### Breaking

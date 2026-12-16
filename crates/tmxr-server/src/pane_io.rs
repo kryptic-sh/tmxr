@@ -351,8 +351,7 @@ impl HolderClient {
     ) -> Result<Self, String> {
         let holder_endpoint = Endpoint::holder(server_endpoint, pane_id)
             .map_err(|e| format!("could not build holder endpoint: {e}"))?;
-        let exe = std::env::current_exe()
-            .map_err(|e| format!("could not locate tmxr executable: {e}"))?;
+        let exe = resolve_holder_exe()?;
         let args: Vec<OsString> = vec![HOLDER_ARG.into(), holder_endpoint.path().into()];
         let mut child =
             spawn_detached(&exe, &args).map_err(|e| format!("could not start pane holder: {e}"))?;
@@ -1171,6 +1170,203 @@ fn quote_arg(arg: &[u16], out: &mut Vec<u16>) {
     out.push(quote);
 }
 
+/// Sibling binaries shipped alongside `tmxr.exe` on Windows for bundled ConPTY.
+const CONPTY_SIBLINGS: &[&str] = &["conpty.dll", "OpenConsole.exe"];
+
+/// Stage `src_exe` (and any sibling `conpty.dll` / `OpenConsole.exe` next to
+/// it) into `<cache_root>/<version>/` and best-effort sweep other version
+/// directories under `cache_root`.
+///
+/// On Windows, running pane holders lock the executable and ConPTY DLLs they
+/// were started from; spawning holders from a per-version cache copy keeps
+/// package upgrades (`scoop update`, etc.) unblocked.
+pub fn stage_holder_binary(
+    src_exe: &Path,
+    cache_root: &Path,
+    version: &str,
+) -> io::Result<PathBuf> {
+    use std::path::Component;
+    if version.contains(['/', '\\']) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid holder cache version",
+        ));
+    }
+    let mut comps = Path::new(version).components();
+    match (comps.next(), comps.next()) {
+        (Some(Component::Normal(normal)), None) if normal == std::ffi::OsStr::new(version) => {}
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid holder cache version",
+            ));
+        }
+    }
+    let exe_name = src_exe.file_name().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "holder executable has no file name",
+        )
+    })?;
+    let version_dir = cache_root.join(version);
+    std::fs::create_dir_all(&version_dir)?;
+
+    let staged_exe = version_dir.join(exe_name);
+    stage_file(src_exe, &staged_exe)?;
+
+    if let Some(src_dir) = src_exe.parent() {
+        for sibling in CONPTY_SIBLINGS {
+            let sibling_src = src_dir.join(sibling);
+            if sibling_src.is_file() {
+                stage_file(&sibling_src, &version_dir.join(sibling))?;
+            }
+        }
+    }
+
+    if let Ok(entries) = std::fs::read_dir(cache_root) {
+        for entry in entries.flatten() {
+            if entry.file_name() == std::ffi::OsStr::new(version) {
+                continue;
+            }
+            if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                // Best-effort: silently ignore directories still locked by an
+                // older running holder on Windows.
+                let _ = std::fs::remove_dir_all(entry.path());
+            }
+        }
+    }
+
+    Ok(staged_exe)
+}
+
+fn stage_file(src: &Path, dst: &Path) -> io::Result<()> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    let src_meta = std::fs::metadata(src)?;
+    let src_mtime = src_meta.modified().ok();
+    if let Ok(dst_meta) = std::fs::metadata(dst)
+        && dst_meta.len() == src_meta.len()
+        && dst_meta.modified().ok() == src_mtime
+    {
+        return Ok(());
+    }
+
+    let parent = dst.parent().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "staged file has no parent directory",
+        )
+    })?;
+    let name = dst
+        .file_name()
+        .map(|n| n.to_string_lossy())
+        .unwrap_or_default();
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = parent.join(format!(".{name}.{}.{seq}.tmp", std::process::id()));
+
+    if let Err(e) = std::fs::copy(src, &tmp) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if let Some(mtime) = src_mtime
+        && let Ok(file) = std::fs::OpenOptions::new().write(true).open(&tmp)
+    {
+        let _ = file.set_modified(mtime);
+    }
+
+    match std::fs::rename(&tmp, dst) {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp);
+            // On Windows, replacing a staged binary currently locked by a
+            // running holder of the same version (or racing another spawn)
+            // fails with sharing/access error; reuse the existing staged copy.
+            if dst.is_file() { Ok(()) } else { Err(e) }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn resolve_holder_exe() -> Result<PathBuf, String> {
+    let exe =
+        std::env::current_exe().map_err(|e| format!("could not locate tmxr executable: {e}"))?;
+    if let Ok(cache_root) = hjkl_xdg::cache_dir("tmxr").map(|d| d.join("holders")) {
+        match stage_holder_binary(&exe, &cache_root, env!("CARGO_PKG_VERSION")) {
+            Ok(staged) => return Ok(staged),
+            Err(e) => {
+                tracing::warn!(
+                    "could not stage pane holder binary: {e}; falling back to current_exe"
+                );
+            }
+        }
+    }
+    Ok(exe)
+}
+
+#[cfg(unix)]
+fn resolve_holder_exe() -> Result<PathBuf, String> {
+    let exe =
+        std::env::current_exe().map_err(|e| format!("could not locate tmxr executable: {e}"))?;
+    Ok(resolve_unix_holder_exe(
+        exe,
+        std::env::var_os("PATH").as_deref(),
+    ))
+}
+
+#[cfg(unix)]
+fn resolve_unix_holder_exe(current_exe: PathBuf, path_env: Option<&std::ffi::OsStr>) -> PathBuf {
+    let stripped = strip_deleted_suffix(&current_exe);
+    if stripped.is_none() && is_executable_file(&current_exe) {
+        return current_exe;
+    }
+    if let Some(installed) = stripped
+        && is_executable_file(&installed)
+    {
+        return installed;
+    }
+    if let Some(found) = find_on_path("tmxr", path_env) {
+        return found;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let proc_self = Path::new("/proc/self/exe");
+        if proc_self.exists() {
+            return proc_self.to_path_buf();
+        }
+    }
+    current_exe
+}
+
+#[cfg(unix)]
+fn strip_deleted_suffix(path: &Path) -> Option<PathBuf> {
+    use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
+    let stripped = path.as_os_str().as_bytes().strip_suffix(b" (deleted)")?;
+    Some(PathBuf::from(OsString::from_vec(stripped.to_vec())))
+}
+
+#[cfg(unix)]
+fn is_executable_file(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::metadata(path)
+        .is_ok_and(|meta| meta.is_file() && (meta.permissions().mode() & 0o111 != 0))
+}
+
+#[cfg(unix)]
+fn find_on_path(name: &str, path_env: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
+    let path_env = path_env?;
+    for dir in std::env::split_paths(path_env) {
+        if dir.as_os_str().is_empty() {
+            continue;
+        }
+        let candidate = dir.join(name);
+        if is_executable_file(&candidate) {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1365,5 +1561,128 @@ mod tests {
         assert!(got.kitty_flags_main.is_empty());
         assert!(got.kitty_flags_alt.is_empty());
         assert!(got.bracketed_paste);
+    }
+
+    #[test]
+    fn stage_holder_binary_copies_exe_and_conpty_siblings() {
+        let dir = tempfile::tempdir().unwrap();
+        let src_dir = dir.path().join("install");
+        let cache_root = dir.path().join("cache");
+        std::fs::create_dir_all(&src_dir).unwrap();
+
+        let src_exe = src_dir.join("tmxr.exe");
+        std::fs::write(&src_exe, b"exe-bytes").unwrap();
+        std::fs::write(src_dir.join("conpty.dll"), b"dll-bytes").unwrap();
+        std::fs::write(src_dir.join("OpenConsole.exe"), b"console-bytes").unwrap();
+        std::fs::write(src_dir.join("unrelated.txt"), b"ignored").unwrap();
+
+        let staged = stage_holder_binary(&src_exe, &cache_root, "0.19.0").unwrap();
+        let version_dir = cache_root.join("0.19.0");
+        assert_eq!(staged, version_dir.join("tmxr.exe"));
+        assert_eq!(std::fs::read(&staged).unwrap(), b"exe-bytes");
+        assert_eq!(
+            std::fs::read(version_dir.join("conpty.dll")).unwrap(),
+            b"dll-bytes"
+        );
+        assert_eq!(
+            std::fs::read(version_dir.join("OpenConsole.exe")).unwrap(),
+            b"console-bytes"
+        );
+        assert!(!version_dir.join("unrelated.txt").exists());
+    }
+
+    #[test]
+    fn stage_holder_binary_skips_redundant_copy_and_updates_on_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let src_dir = dir.path().join("install");
+        let cache_root = dir.path().join("cache");
+        std::fs::create_dir_all(&src_dir).unwrap();
+
+        let src_exe = src_dir.join("tmxr.exe");
+        std::fs::write(&src_exe, b"version-one").unwrap();
+
+        let staged = stage_holder_binary(&src_exe, &cache_root, "0.19.0").unwrap();
+        let meta_first = std::fs::metadata(&staged).unwrap();
+
+        // Second call with unchanged source must skip copying (same inode/mtime).
+        let staged_again = stage_holder_binary(&src_exe, &cache_root, "0.19.0").unwrap();
+        assert_eq!(staged_again, staged);
+        let meta_second = std::fs::metadata(&staged_again).unwrap();
+        assert_eq!(
+            meta_first.modified().unwrap(),
+            meta_second.modified().unwrap()
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            assert_eq!(meta_first.ino(), meta_second.ino());
+        }
+
+        // Updating source size causes a fresh atomic copy into the cache.
+        std::fs::write(&src_exe, b"version-one-rebuilt").unwrap();
+        let staged_updated = stage_holder_binary(&src_exe, &cache_root, "0.19.0").unwrap();
+        assert_eq!(
+            std::fs::read(&staged_updated).unwrap(),
+            b"version-one-rebuilt"
+        );
+    }
+
+    #[test]
+    fn stage_holder_binary_prunes_old_version_dirs() {
+        let dir = tempfile::tempdir().unwrap();
+        let src_dir = dir.path().join("install");
+        let cache_root = dir.path().join("cache");
+        std::fs::create_dir_all(&src_dir).unwrap();
+
+        let old_dir = cache_root.join("0.18.0");
+        std::fs::create_dir_all(&old_dir).unwrap();
+        std::fs::write(old_dir.join("tmxr.exe"), b"old").unwrap();
+
+        let src_exe = src_dir.join("tmxr.exe");
+        std::fs::write(&src_exe, b"new").unwrap();
+
+        let staged = stage_holder_binary(&src_exe, &cache_root, "0.19.0").unwrap();
+        assert!(staged.is_file());
+        assert!(!old_dir.exists(), "old version directory should be pruned");
+    }
+
+    #[test]
+    fn stage_holder_binary_rejects_invalid_versions() {
+        let dir = tempfile::tempdir().unwrap();
+        let src_dir = dir.path().join("install");
+        let cache_root = dir.path().join("cache");
+        std::fs::create_dir_all(&src_dir).unwrap();
+        let src_exe = src_dir.join("tmxr.exe");
+        std::fs::write(&src_exe, b"bin").unwrap();
+
+        for bad in ["", "..", ".", "a/b", "a\\b", "0.19.0/", "0.19.0/."] {
+            let err = stage_holder_binary(&src_exe, &cache_root, bad)
+                .expect_err(&format!("expected version {bad:?} to be rejected"));
+            assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_unix_holder_exe_handles_deleted_suffix() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let bin_dir = dir.path().join("bin");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+
+        // 1. Deleted suffix with upgraded binary installed at the stripped path.
+        let installed = bin_dir.join("tmxr");
+        std::fs::write(&installed, b"new-bin").unwrap();
+        std::fs::set_permissions(&installed, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let deleted = PathBuf::from(format!("{} (deleted)", installed.display()));
+        assert_eq!(resolve_unix_holder_exe(deleted, None), installed);
+
+        // 2. Deleted suffix whose stripped path is gone falls back to PATH.
+        let gone_deleted = dir.path().join("old/tmxr (deleted)");
+        assert_eq!(
+            resolve_unix_holder_exe(gone_deleted, Some(bin_dir.as_os_str())),
+            installed
+        );
     }
 }

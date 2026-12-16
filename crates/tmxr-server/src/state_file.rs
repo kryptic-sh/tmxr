@@ -804,7 +804,7 @@ impl Server {
                     )
                 }) {
                     Ok(adopted) => {
-                        let emu = match (snap_emu, adopted.needs_fresh_emulator) {
+                        let mut emu = match (snap_emu, adopted.needs_fresh_emulator) {
                             (Some(mut emu), false) => {
                                 let (r, c) = tmxr_term::screen_size(emu.screen());
                                 if r != p.rows || c != p.cols {
@@ -832,6 +832,7 @@ impl Server {
                                 emu
                             }
                         };
+                        emu.set_passthrough_supported(adopted.client.bundled_conpty());
                         (
                             PaneIo::Holder(adopted.client),
                             output,

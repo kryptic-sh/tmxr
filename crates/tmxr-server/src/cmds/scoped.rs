@@ -185,6 +185,32 @@ fn inherited_items<'a>(
     own_items(srv, scope, name).or_else(|| inherited_items(srv, parent(srv, scope)?, name))
 }
 
+/// Whether passthrough is supported for `scope`, consulting holder-backed panes'
+/// `bundled_conpty` report from `FromHolder::Hello` rather than assuming the
+/// server's own executable directory.
+fn passthrough_supported_for_scope(srv: &Server, scope: Scope) -> bool {
+    match scope {
+        Scope::Pane(pid) => srv
+            .panes
+            .get(&pid)
+            .map_or_else(tmxr_term::emulator::passthrough_supported, |p| {
+                p.pty.bundled_conpty()
+            }),
+        Scope::Window(wid) => {
+            let mut panes = srv.panes.values().filter(|p| p.window == wid).peekable();
+            if panes.peek().is_some() {
+                panes.any(|p| p.pty.bundled_conpty())
+            } else {
+                tmxr_term::emulator::passthrough_supported()
+            }
+        }
+        Scope::GlobalWindow | Scope::GlobalSession | Scope::Session(_) => {
+            tmxr_term::emulator::passthrough_supported()
+                || srv.panes.values().any(|p| p.pty.bundled_conpty())
+        }
+    }
+}
+
 /// `set-option` and `set-window-option` for an option [`handles`] takes.
 pub(super) fn set(
     srv: &mut Server,
@@ -215,7 +241,7 @@ pub(super) fn set(
     }
     if name == "allow-passthrough"
         && !unset
-        && !tmxr_term::emulator::passthrough_supported()
+        && !passthrough_supported_for_scope(srv, scope)
         && super::on_off(value, effective_window(srv, scope).allow_passthrough)?
     {
         return Err(crate::server::PASSTHROUGH_UNSUPPORTED.into());

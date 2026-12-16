@@ -90,6 +90,7 @@ impl Server {
         let history_limit = self.session_options(session).history_limit;
         let mut emu = self.new_emulator(rows.max(1), cols.max(1), history_limit);
         emu.set_cell_pixel_size(cell_pixels.0, cell_pixels.1);
+        emu.set_passthrough_supported(started.pty.bundled_conpty());
         self.panes.insert(
             pid,
             Pane {
@@ -456,6 +457,7 @@ impl Server {
             old.copy = None;
             old.saved_copy = None;
             old.emu.reinit();
+            old.emu.set_passthrough_supported(old.pty.bundled_conpty());
             self.panes.insert(pid, old);
             self.relayout(wid);
             return Ok(());
@@ -475,6 +477,7 @@ impl Server {
             p.last_search = old.last_search;
             p.emu = old.emu;
             p.emu.reinit();
+            p.emu.set_passthrough_supported(p.pty.bundled_conpty());
         }
         self.relayout(wid);
         Ok(())
@@ -1134,8 +1137,11 @@ impl Server {
                 for (_, data) in clips {
                     self.program_clipboard(pid, &data);
                 }
-                // tmux drops passthrough unless it is allowed.
-                if self.pane_options(pid).allow_passthrough {
+                // tmux drops passthrough unless it is allowed (and supported by
+                // the pane's terminal backend, e.g. the holder's bundled ConPTY).
+                if self.pane_options(pid).allow_passthrough
+                    && self.panes.get(&pid).is_some_and(|p| p.pty.bundled_conpty())
+                {
                     for (data, cursor) in passthrough {
                         self.forward_passthrough(pid, &data, cursor);
                     }
