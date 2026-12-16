@@ -1286,7 +1286,7 @@ fn customize_mode_edits_an_option_through_the_prompt() {
     s.send(PREFIX);
     s.send(b"C");
     s.wait_for("customize mode", |text| {
-        text.contains("option escape-time 0")
+        text.contains("customize ") && text.contains("option buffer-limit 50")
     });
 }
 
