@@ -6,6 +6,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-16
+
+### Breaking
+
+- **`tmxr-proto` wire protocol bumped from version 15 to 17.**
+  `ServerMsg::Mouse` now carries `MouseMode` (`Off`, `Normal`, `Button`, `Any`)
+  instead of a `bool`, `TerminalInfo` gained `xpixel` and `ypixel` fields, and
+  `ClientMsg::Resize` was added. A 0.19.0 client and server refuse to talk to an
+  older peer.
+
 ### Added
 
 - **tmux 3.8's 21 new hooks now fire on their events.** Moved all 21 hooks out
@@ -33,12 +43,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   reveal when scrolling in copy/view mode or hovering over the scrollbar region
   with `mouse on`, and hide automatically after `pane-scrollbars-timeout` ms.
 - **Pixel size reporting (`CSI 14 t` / `16 t` / `18 t` and PTY pixel
-  dimensions).** `TerminalInfo` and a new `ClientMsg::Resize` message (protocol
-  version 17) carry the outer terminal's pixel dimensions from `TIOCGWINSZ` on
-  Unix; the server derives per-cell pixel dimensions, propagates pane pixel
-  sizes into `Pty::spawn` and `Pty::resize`, and answers `CSI 14 t`, `16 t`, and
-  `18 t` in `tmxr-term` (`Hooks::unhandled_csi`), matching tmux's
+  dimensions).** `TerminalInfo` and a new `ClientMsg::Resize` message carry the
+  outer terminal's pixel dimensions from `TIOCGWINSZ` on Unix; the server
+  derives per-cell pixel dimensions, propagates pane pixel sizes into
+  `Pty::spawn` and `Pty::resize`, and answers `CSI 14 t`, `16 t`, and `18 t` in
+  `tmxr-term` (`Hooks::unhandled_csi`), matching tmux's
   `input_csi_dispatch_winops`.
+- **Validated terminal emulator snapshots in `tmxr-term`.** Added
+  `Emulator::snapshot`, `Emulator::from_snapshot`, and `Emulator::is_idle` (on
+  `vt1k` 0.2.2) with full validation and fuzz coverage (`snapshot_load` and
+  `snapshot_roundtrip`).
 
 ### Changed
 
@@ -46,6 +60,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Matching tmux 3.8, only `pane-scrollbars on` reserves columns; `modal` (in
   copy/view mode) and `auto-hide` draw over the pane's edge without shrinking
   its content width.
+- **A prerelease tag no longer publishes to the AUR, the Homebrew tap or the
+  Scoop bucket.** makepkg rejects a hyphenated version, and the stable tap and
+  bucket should not hold a prerelease. The GitHub Release and crates.io are
+  unchanged.
+- **A release's notes are the changelog's section for the tag**, not GitHub's
+  generated list of commits. The files are the same as before, with their
+  `.sha256` files and the completions and man page tarball.
 
 ### Fixed
 
@@ -79,10 +100,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `mouse on` and `mouse off`.
 - **With `mouse off`, the client enables only the program's requested mouse
   tracking mode.** `ServerMsg::Mouse` now carries `MouseMode` (`Off`, `Normal`,
-  `Button`, `Any`; protocol version 16) so `Guard::set_mouse` enables only 1000,
-  1002, or 1003 + 1006 instead of always turning on 1003, and dropped or ignored
-  mouse events in `mouse::handle` no longer update `key_at`
-  (`assume-paste-time`).
+  `Button`, `Any`) so `Guard::set_mouse` enables only 1000, 1002, or 1003 + 1006
+  instead of always turning on 1003, and dropped or ignored mouse events in
+  `mouse::handle` no longer update `key_at` (`assume-paste-time`).
 - **Long `command-prompt` input scrolls horizontally instead of running off the
   screen edge.** `draw_ask` and `draw_overlay` now keep the prompt prefix
   visible and scroll the input window so the cursor stays on screen, handling
@@ -133,16 +153,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the screen, and once the pane grew again at an empty row, so copying the
   command line (tmux-yank's `prefix y`) copied nothing instead of asking the
   shell. Found by the new `snapshot_load` fuzz target.
-
-### Changed
-
-- **A prerelease tag no longer publishes to the AUR, the Homebrew tap or the
-  Scoop bucket.** makepkg rejects a hyphenated version, and the stable tap and
-  bucket should not hold a prerelease. The GitHub Release and crates.io are
-  unchanged.
-- **A release's notes are the changelog's section for the tag**, not GitHub's
-  generated list of commits. The files are the same as before, with their
-  `.sha256` files and the completions and man page tarball.
 
 ## [0.18.1] - 2026-12-13
 
@@ -2877,7 +2887,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   published to GitHub Releases with `.sha256` files, and shell completions and a
   man page from the hidden `tmxr --completions <shell>` and `tmxr --man`.
 
-[Unreleased]: https://github.com/kryptic-sh/tmxr/compare/v0.18.1...HEAD
+[Unreleased]: https://github.com/kryptic-sh/tmxr/compare/v0.19.0...HEAD
+[0.19.0]: https://github.com/kryptic-sh/tmxr/compare/v0.18.1...v0.19.0
 [0.18.1]: https://github.com/kryptic-sh/tmxr/compare/v0.18.0...v0.18.1
 [0.18.0]: https://github.com/kryptic-sh/tmxr/compare/v0.17.1...v0.18.0
 [0.17.1]: https://github.com/kryptic-sh/tmxr/compare/v0.17.0...v0.17.1
