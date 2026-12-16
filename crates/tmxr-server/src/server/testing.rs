@@ -49,6 +49,8 @@ pub fn attached(kitty_keys: bool) -> (Server, mpsc::Receiver<ServerMsg>) {
         terminal: Some(TerminalInfo {
             cols: 80,
             rows: 24,
+            xpixel: 0,
+            ypixel: 0,
             term: "xterm-256color".into(),
             job_control: false,
             tty: String::new(),

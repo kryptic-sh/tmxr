@@ -107,6 +107,9 @@ pub struct Attached {
     pub session: SessionId,
     pub cols: u16,
     pub rows: u16,
+    /// Per-cell pixel dimensions of this client's terminal, 0 when unknown.
+    pub cell_xpixel: u16,
+    pub cell_ypixel: u16,
     pub term: Option<Terminal<AnsiBackend>>,
     /// Key table the next key is looked up in.
     pub table: String,
@@ -881,6 +884,15 @@ impl Server {
                 }
             }
             ClientMsg::Input(events) => self.inputs(id, events),
+            ClientMsg::Resize {
+                cols,
+                rows,
+                xpixel,
+                ypixel,
+            } => {
+                self.resize_client(id, cols, rows, Some((xpixel, ypixel)));
+                self.update_latest(id);
+            }
             ClientMsg::TerminalColours { fg, bg } => {
                 if let Some(c) = self.clients.get_mut(&id) {
                     c.terminal_colours = (fg, bg);

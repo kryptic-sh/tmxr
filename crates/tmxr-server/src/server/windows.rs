@@ -127,6 +127,20 @@ impl Server {
         self.next_window += 1;
         let pid = self.next_pane;
         let (cols, rows) = size;
+        let (xpixel, ypixel) = s
+            .current_window()
+            .and_then(|w| self.windows.get(&w))
+            .map(|w| (w.xpixel, w.ypixel))
+            .filter(|&(x, y)| x > 0 || y > 0)
+            .or_else(|| {
+                self.clients
+                    .values()
+                    .filter_map(|c| c.att.as_ref())
+                    .filter(|a| a.session == session)
+                    .map(|a| (a.cell_xpixel, a.cell_ypixel))
+                    .find(|&(x, y)| x > 0 || y > 0)
+            })
+            .unwrap_or((0, 0));
         // A window named when made keeps its name, as tmux's.
         let mut options = tmxr_config::OwnOptions::default();
         options.automatic_rename = name.is_some().then_some(false);
@@ -145,6 +159,8 @@ impl Server {
                 bell: BTreeSet::new(),
                 cols,
                 rows,
+                xpixel,
+                ypixel,
                 preset: 0,
                 old_layout: None,
                 activity: BTreeSet::new(),
@@ -476,6 +492,17 @@ impl Server {
                 .find(|i| !s.windows.contains_key(i))
                 .unwrap_or(base)
         });
+        let (xpixel, ypixel) = self
+            .panes
+            .get(&pane)
+            .map(|p| p.emu.cell_pixel_size())
+            .filter(|&(x, y)| x > 0 || y > 0)
+            .or_else(|| {
+                s.current_window()
+                    .and_then(|w| self.windows.get(&w))
+                    .map(|w| (w.xpixel, w.ypixel))
+            })
+            .unwrap_or((0, 0));
         let wid = self.next_window;
         self.next_window += 1;
         self.windows.insert(
@@ -493,6 +520,8 @@ impl Server {
                 bell: BTreeSet::new(),
                 cols,
                 rows,
+                xpixel,
+                ypixel,
                 preset: 0,
                 old_layout: None,
                 activity: BTreeSet::new(),

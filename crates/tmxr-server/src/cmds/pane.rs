@@ -38,7 +38,7 @@ pub(super) fn run(
             // tmux's SPAWN_EMPTY; -I shows the client's input in it.
             let input = a.has('I') && pos.is_empty();
             let empty = input || matches!(pos, [only] if only.is_empty());
-            let new = srv.split(
+            let (new, close) = srv.split_pane(
                 pid,
                 a.has('h'),
                 a.has('b'),
@@ -49,11 +49,17 @@ pub(super) fn run(
                 &super::env_flags(a)?,
                 !a.has('d'),
             )?;
-            srv.pop_zoom(wid, zoom);
-            if input && let Some(bytes) = super::take_stdin(srv, ctx) {
-                srv.feed_empty_pane(new, &bytes)?;
+            if !close {
+                srv.pop_zoom(wid, zoom);
+                if input && let Some(bytes) = super::take_stdin(srv, ctx) {
+                    srv.feed_empty_pane(new, &bytes)?;
+                }
             }
             super::print_new(srv, ctx, a, out, sid, Some(new), super::NEW_PANE_TEMPLATE);
+            if close {
+                srv.close_failed_split(wid, new);
+                srv.pop_zoom(wid, zoom);
+            }
         }
         "kill-pane" => {
             let (_, wid, pid) = target::pane(srv, ctx, a.value('t'))?;

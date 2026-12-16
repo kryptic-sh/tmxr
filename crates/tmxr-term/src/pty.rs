@@ -25,6 +25,9 @@ pub struct SpawnSpec {
     pub env_remove: Vec<String>,
     pub rows: u16,
     pub cols: u16,
+    /// Pane pixel dimensions (`TIOCSWINSZ`), 0 when unavailable.
+    pub pixel_width: u16,
+    pub pixel_height: u16,
     /// `argv` is a shell to start as a login shell, as tmux's spawn starts a
     /// pane given no command: `-` and its name as `argv[0]`, and `SHELL` set
     /// to it. Unix only: Windows runs the shell as it is.
@@ -75,8 +78,8 @@ impl Pty {
             .openpty(PtySize {
                 rows: spec.rows.max(1),
                 cols: spec.cols.max(1),
-                pixel_width: 0,
-                pixel_height: 0,
+                pixel_width: spec.pixel_width,
+                pixel_height: spec.pixel_height,
             })
             .map_err(io::Error::other)?;
 
@@ -196,7 +199,13 @@ impl Pty {
             .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "the pane's input is closed"))
     }
 
-    pub fn resize(&self, rows: u16, cols: u16) -> io::Result<()> {
+    pub fn resize(
+        &self,
+        rows: u16,
+        cols: u16,
+        pixel_width: u16,
+        pixel_height: u16,
+    ) -> io::Result<()> {
         let Some(live) = &self.live else {
             return Ok(());
         };
@@ -204,8 +213,8 @@ impl Pty {
             .resize(PtySize {
                 rows: rows.max(1),
                 cols: cols.max(1),
-                pixel_width: 0,
-                pixel_height: 0,
+                pixel_width,
+                pixel_height,
             })
             .map_err(io::Error::other)
     }

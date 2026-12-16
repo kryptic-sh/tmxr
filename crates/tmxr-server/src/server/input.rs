@@ -147,20 +147,7 @@ impl Server {
                 }
             }
             TermEvent::Resize(cols, rows) => {
-                if let Some(att) = self.clients.get_mut(&id).and_then(|c| c.att.as_mut()) {
-                    (att.cols, att.rows) = super::terminal_size(cols, rows);
-                    att.full_redraw = true;
-                    att.dirty = true;
-                    if let Some(t) = att.term.as_mut() {
-                        t.backend_mut().set_size(att.cols, att.rows);
-                        let _ = t.resize(Rect::new(0, 0, att.cols, att.rows));
-                    }
-                    if let Some(crate::overlay::Overlay::Popup(p)) = att.overlay.as_mut() {
-                        p.fit(att.cols, att.rows);
-                    }
-                }
-                self.size_session(session);
-                self.ask_terminal_colours(id, false);
+                self.resize_client(id, cols, rows, None);
             }
             TermEvent::Mouse(m) => crate::mouse::handle(self, id, m),
             TermEvent::FocusGained | TermEvent::FocusLost => {
@@ -193,6 +180,43 @@ impl Server {
         if came_back || refocused {
             self.size_all_sessions();
         }
+    }
+
+    /// Resize attached client `id` to `cols` x `rows` and, when `pixels` is
+    /// given (`ClientMsg::Resize`), update its per-cell pixel dimensions.
+    pub(crate) fn resize_client(
+        &mut self,
+        id: ClientId,
+        cols: u16,
+        rows: u16,
+        pixels: Option<(u16, u16)>,
+    ) {
+        let Some(session) = self
+            .clients
+            .get_mut(&id)
+            .and_then(|c| c.att.as_mut())
+            .map(|att| {
+                (att.cols, att.rows) = super::terminal_size(cols, rows);
+                if let Some((xpixel, ypixel)) = pixels {
+                    (att.cell_xpixel, att.cell_ypixel) =
+                        super::attach::cell_pixels(att.cols, att.rows, xpixel, ypixel);
+                }
+                att.full_redraw = true;
+                att.dirty = true;
+                if let Some(t) = att.term.as_mut() {
+                    t.backend_mut().set_size(att.cols, att.rows);
+                    let _ = t.resize(Rect::new(0, 0, att.cols, att.rows));
+                }
+                if let Some(crate::overlay::Overlay::Popup(p)) = att.overlay.as_mut() {
+                    p.fit(att.cols, att.rows, (att.cell_xpixel, att.cell_ypixel));
+                }
+                att.session
+            })
+        else {
+            return;
+        };
+        self.size_session(session);
+        self.ask_terminal_colours(id, false);
     }
 
     /// Make client `id` its current window's latest client, running
@@ -725,17 +749,27 @@ impl Server {
         self.report(id, &out);
     }
 
-    /// Show what a command run for an attached client printed: an error or a
-    /// one-line result in the status line, longer output in a text view.
+    /// Show what a command run for an attached client printed: an error in
+    /// the status line, and command output in the active pane's view mode,
+    /// as tmux's `cmdq_print` does.
     pub fn report(&mut self, id: ClientId, out: &Outcome) {
         if !out.stderr.is_empty() {
             self.show_message(id, out.stderr.trim_end().to_owned());
         } else if !out.stdout.is_empty() {
-            let lines: Vec<String> = out.stdout.lines().map(str::to_owned).collect();
-            if lines.len() == 1 {
-                self.show_message(id, lines[0].clone());
-            } else if let Some(a) = self.clients.get_mut(&id).and_then(|c| c.att.as_mut()) {
-                a.overlay = Some(Overlay::text(lines));
+            let pane = self
+                .clients
+                .get(&id)
+                .and_then(|c| c.att.as_ref())
+                .and_then(|a| self.active_pane_of_session(a.session));
+            if let Some(pane) = pane {
+                crate::copy::add_to_view(self, pane, &out.stdout);
+            } else {
+                let lines: Vec<String> = out.stdout.lines().map(str::to_owned).collect();
+                if lines.len() == 1 {
+                    self.show_message(id, lines[0].clone());
+                } else if let Some(a) = self.clients.get_mut(&id).and_then(|c| c.att.as_mut()) {
+                    a.overlay = Some(Overlay::text(lines));
+                }
             }
         }
         self.mark_client_dirty(id);
@@ -910,6 +944,8 @@ mod tests {
             terminal: Some(TerminalInfo {
                 cols: 80,
                 rows: 24,
+                xpixel: 0,
+                ypixel: 0,
                 term: "xterm-256color".into(),
                 job_control: false,
                 tty: String::new(),
@@ -951,5 +987,116 @@ mod tests {
         reset(&mut srv);
         srv.inputs(1, vec![press(MouseButton::Left)]);
         assert_eq!(seen(&srv), (true, true));
+    }
+
+    /// Client pixel dimensions from `TerminalInfo` and `ClientMsg::Resize`
+    /// propagate to the window and pane emulator so `CSI 14 t` / `16 t` / `18 t`
+    /// report the right dimensions.
+    #[test]
+    fn pixel_size_propagates_from_client_to_pane_emulator() {
+        let hello = Hello {
+            protocol: tmxr_proto::PROTOCOL_VERSION,
+            version: String::new(),
+            cwd: String::new(),
+            pid: 0,
+            env: Vec::new(),
+            terminal: Some(TerminalInfo {
+                cols: 80,
+                rows: 24,
+                xpixel: 800,
+                ypixel: 480,
+                term: "xterm-256color".into(),
+                job_control: false,
+                tty: String::new(),
+                colour_answers: false,
+            }),
+        };
+        let (mut srv, _rx) = crate::server::testing::with_client(Some(hello));
+        let sid = srv
+            .new_session(
+                Some("px".into()),
+                std::env::temp_dir(),
+                crate::model::Environment::default(),
+                None,
+                None,
+                (80, 23),
+            )
+            .unwrap();
+        let pid = srv.active_pane_of_session(sid).unwrap();
+        srv.attach(1, sid);
+        assert_eq!(srv.panes[&pid].emu.cell_pixel_size(), (10, 20));
+        let replies = srv
+            .panes
+            .get_mut(&pid)
+            .unwrap()
+            .emu
+            .process(b"\x1b[14t\x1b[16t\x1b[18t");
+        assert_eq!(replies, b"\x1b[4;460;800t\x1b[6;20;10t\x1b[8;23;80t");
+
+        // Resizing with new pixel dimensions updates cell pixels and pane size.
+        srv.resize_client(1, 100, 30, Some((1200, 720)));
+        assert_eq!(srv.panes[&pid].emu.cell_pixel_size(), (12, 24));
+        let replies = srv
+            .panes
+            .get_mut(&pid)
+            .unwrap()
+            .emu
+            .process(b"\x1b[14t\x1b[16t\x1b[18t");
+        assert_eq!(replies, b"\x1b[4;696;1200t\x1b[6;24;12t\x1b[8;29;100t");
+
+        // A newly created window inherits the session's cell pixel size.
+        let wid2 = srv
+            .new_window(sid, None, None, None, None, &[], (100, 29), true)
+            .unwrap();
+        let pid2 = srv.windows[&wid2].active;
+        assert_eq!(
+            (srv.windows[&wid2].xpixel, srv.windows[&wid2].ypixel),
+            (12, 24)
+        );
+        assert_eq!(srv.panes[&pid2].emu.cell_pixel_size(), (12, 24));
+        let vars = crate::vars::Vars::for_pane(&srv, Some(pid2), Some(1));
+        assert_eq!(
+            tmxr_command::format::expand("#{window_cell_width}x#{window_cell_height}", &vars),
+            "12x24"
+        );
+    }
+
+    /// Output from a bound command (such as `list-keys`) opens view mode in
+    /// the attached client's active pane rather than a text overlay.
+    #[test]
+    fn bound_command_output_opens_view_mode_in_active_pane() {
+        let mut srv = attached();
+        let sid = srv
+            .new_session(
+                Some("vw".into()),
+                std::env::temp_dir(),
+                crate::model::Environment::default(),
+                None,
+                None,
+                (80, 23),
+            )
+            .unwrap();
+        let pid = srv.active_pane_of_session(sid).unwrap();
+        srv.attach(1, sid);
+        srv.run_bind(1, "list-keys", None);
+        assert!(
+            srv.clients[&1].att.as_ref().unwrap().overlay.is_none(),
+            "output should not use a text overlay"
+        );
+        let cm = srv.panes[&pid]
+            .copy
+            .as_ref()
+            .expect("active pane should enter view mode");
+        assert!(cm.view, "copy mode should be view mode");
+        let text = srv.panes[&pid]
+            .view
+            .as_ref()
+            .expect("view emulator should exist")
+            .screen()
+            .contents();
+        assert!(
+            text.contains("bind-key"),
+            "view mode missing output: {text}"
+        );
     }
 }

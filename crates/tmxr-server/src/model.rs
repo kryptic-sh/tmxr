@@ -178,6 +178,10 @@ pub struct Window {
     /// Size of the area the panes share (the client minus the status line).
     pub cols: u16,
     pub rows: u16,
+    /// Per-cell pixel dimensions from the window's sizing client(s), 0 when
+    /// unavailable (matching tmux's `w->xpixel` / `w->ypixel`).
+    pub xpixel: u16,
+    pub ypixel: u16,
     /// Position in `layout::PRESETS` for `next-layout`.
     pub preset: usize,
     /// The layout before the last `select-layout`, for `select-layout -o`.

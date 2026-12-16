@@ -36,13 +36,33 @@ pub struct Keys {
     console: Option<ConsoleBytes>,
 }
 
-/// The terminal's size, columns then rows: on Unix, that of the terminal
-/// [`Keys::open`] reads; on Windows, the console's.
-pub fn size() -> io::Result<(u16, u16)> {
+/// The terminal's cell and pixel dimensions `(cols, rows, xpixel, ypixel)`:
+/// on Unix from `TIOCGWINSZ`, on Windows with pixel dimensions `0`.
+pub fn window_size() -> io::Result<(u16, u16, u16, u16)> {
     #[cfg(unix)]
-    return ttyr::terminal::size_of(tty()?);
+    {
+        use std::os::fd::AsFd as _;
+        let fd = tty()?;
+        winsize_of(fd.as_fd())
+    }
     #[cfg(windows)]
-    return ttyr::terminal::size();
+    {
+        let (cols, rows) = ttyr::terminal::size()?;
+        Ok((cols, rows, 0, 0))
+    }
+}
+
+/// Query cell and pixel dimensions of `fd` via `TIOCGWINSZ`.
+#[cfg(unix)]
+fn winsize_of(fd: std::os::fd::BorrowedFd<'_>) -> io::Result<(u16, u16, u16, u16)> {
+    use std::os::fd::AsRawFd as _;
+    // SAFETY: `libc::winsize` is a plain C struct of `c_ushort` fields.
+    let mut ws: libc::winsize = unsafe { std::mem::zeroed() };
+    // SAFETY: `ws` is a valid out-pointer for `TIOCGWINSZ`.
+    if unsafe { libc::ioctl(fd.as_raw_fd(), libc::TIOCGWINSZ, &mut ws) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok((ws.ws_col, ws.ws_row, ws.ws_xpixel, ws.ws_ypixel))
 }
 
 /// Whether the client reads the bytes its terminal sends, and so its
@@ -154,6 +174,20 @@ impl Keys {
     /// [`Keys::resized_since`] compares with.
     pub fn size(&self) -> io::Result<(u16, u16)> {
         self.reader.size()
+    }
+
+    /// The pixel dimensions `(xpixel, ypixel)` of the terminal the reader
+    /// reads, or `(0, 0)` when unavailable.
+    pub fn pixel_size(&self) -> (u16, u16) {
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsFd as _;
+            winsize_of(self.tty.as_fd()).map_or((0, 0), |(_, _, x, y)| (x, y))
+        }
+        #[cfg(windows)]
+        {
+            (0, 0)
+        }
     }
 
     /// A resize to tell the server about: the terminal's size now, where it

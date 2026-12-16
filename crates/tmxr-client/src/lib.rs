@@ -128,11 +128,13 @@ fn in_terminal() -> bool {
 
 fn hello() -> Hello {
     let terminal = in_terminal()
-        .then(|| terminal::size().ok())
+        .then(|| terminal::window_size().ok())
         .flatten()
-        .map(|(cols, rows)| TerminalInfo {
+        .map(|(cols, rows, xpixel, ypixel)| TerminalInfo {
             cols,
             rows,
+            xpixel,
+            ypixel,
             term: std::env::var("TERM").unwrap_or_default(),
             job_control: cfg!(unix),
             tty: terminal::tty_name(),
@@ -397,7 +399,15 @@ fn hand_over(
     if early.is_empty() {
         return Ok(());
     }
-    terminal::forward(writer, early)
+    let pixels = if early
+        .iter()
+        .any(|e| matches!(e, ttyr::event::Event::Resize(..)))
+    {
+        paused.pixel_size()
+    } else {
+        (0, 0)
+    };
+    terminal::forward(writer, early, pixels)
 }
 
 #[cfg(test)]

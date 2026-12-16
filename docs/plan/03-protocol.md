@@ -58,7 +58,7 @@ ClientMsg::Hello(Hello {
     cwd: String,                    // default -c for new sessions
     pid: u32,                       // client pid (#{client_pid})
     env: Vec<(String, String)>,     // the client's whole environment
-    terminal: Option<TerminalInfo>, // { cols, rows, term, job_control, tty, colour_answers }; None = cannot attach
+    terminal: Option<TerminalInfo>, // { cols, rows, xpixel, ypixel, term, job_control, tty, colour_answers }; None = cannot attach
 })
 ServerMsg::Hello { protocol: u32, version: String, pid: u32 }
 ```
@@ -72,6 +72,8 @@ A protocol mismatch is reported to the user with both versions and a hint
 struct TerminalInfo {
     cols: u16,
     rows: u16,
+    xpixel: u16,          // outer terminal pixel width (TIOCGWINSZ), 0 if unavailable
+    ypixel: u16,          // outer terminal pixel height (TIOCGWINSZ), 0 if unavailable
     term: String,         // $TERM of the outer terminal
     job_control: bool,    // client can suspend itself (Unix job control)
     tty: String,          // terminal device (#{client_tty}), empty if none
@@ -89,6 +91,7 @@ enum ClientMsg {
     Hello(Hello),
     Command(Vec<String>),                   // argv after `tmxr`; empty = default command
     Input(Vec<ttyr::event::Event>),         // key, mouse, paste, focus, resize, colour reports: one read's
+    Resize { cols: u16, rows: u16, xpixel: u16, ypixel: u16 }, // terminal resize with pixel dimensions
     TerminalColours { fg: Option<u32>, bg: Option<u32> }, // its terminal's, asked at attach
     Keyboard(KeyboardReport),               // terminal's keyboard probe reply
     Detach,                                 // terminal hangup

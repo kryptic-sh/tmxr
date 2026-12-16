@@ -11,12 +11,19 @@ use super::{Attached, Server};
 use crate::backend::{AnsiBackend, ColourDepth};
 use crate::model::{ClientId, SessionId, WindowId};
 
+/// Derive per-cell pixel dimensions from total terminal pixels and cell count,
+/// matching tmux's `tty->xpixel` / `tty->ypixel`.
+pub(super) fn cell_pixels(cols: u16, rows: u16, xpixel: u16, ypixel: u16) -> (u16, u16) {
+    (xpixel / cols.max(1), ypixel / rows.max(1))
+}
+
 impl Server {
     pub fn attach(&mut self, id: ClientId, session: SessionId) {
         let Some(term) = self.client_terminal(id).cloned() else {
             return;
         };
         let (cols, rows) = (term.cols.max(1), term.rows.max(1));
+        let (cell_xpixel, cell_ypixel) = cell_pixels(cols, rows, term.xpixel, term.ypixel);
         let area = Rect::new(0, 0, cols, rows);
         let mut backend = AnsiBackend::new(cols, rows);
         backend.set_depth(self.client_depth(id));
@@ -37,6 +44,8 @@ impl Server {
             session,
             cols,
             rows,
+            cell_xpixel,
+            cell_ypixel,
             term: terminal,
             table,
             table_at: Instant::now(),
@@ -386,14 +395,16 @@ impl Server {
             .map(|s| s.windows.values().copied().collect())
             .unwrap_or_default();
         for w in windows {
-            let Some((cols, rows)) = self.window_client_size(w) else {
+            let Some((cols, rows, xpixel, ypixel)) = self.window_client_size(w) else {
                 continue;
             };
             if let Some(win) = self.windows.get_mut(&w)
-                && (win.cols, win.rows) != (cols, rows)
+                && (win.cols, win.rows, win.xpixel, win.ypixel) != (cols, rows, xpixel, ypixel)
             {
                 win.cols = cols;
                 win.rows = rows;
+                win.xpixel = xpixel;
+                win.ypixel = ypixel;
                 self.relayout(w);
             }
         }
@@ -405,7 +416,7 @@ impl Server {
     /// session shows it), less its status line; by `window-size`, the
     /// largest or smallest each way, or the window's latest client when
     /// more than one has it. `None` keeps the size: `manual`, or no client.
-    fn window_client_size(&self, w: WindowId) -> Option<(u16, u16)> {
+    fn window_client_size(&self, w: WindowId) -> Option<(u16, u16, u16, u16)> {
         let options = self.window_options(w);
         let attached = || {
             self.clients
@@ -438,7 +449,7 @@ impl Server {
             .filter(|(c, a)| gives_size(c, a) && holds(a.session))
             .count();
         let latest = self.windows.get(&w).and_then(|win| win.latest);
-        let sizes: Vec<(u16, u16)> = attached()
+        let sizes: Vec<(u16, u16, u16, u16)> = attached()
             .filter(|(c, a)| gives_size(c, a))
             .filter(|(_, a)| {
                 if options.aggressive_resize {
@@ -456,6 +467,8 @@ impl Server {
                 (
                     a.cols,
                     a.rows.saturating_sub(self.status_rows(a.session)).max(1),
+                    a.cell_xpixel,
+                    a.cell_ypixel,
                 )
             })
             .collect();
@@ -466,19 +479,40 @@ impl Server {
             tmxr_config::WindowSize::Largest => Some(
                 sizes
                     .iter()
-                    .fold((0, 0), |(c, r), &(x, y)| (c.max(x), r.max(y))),
+                    .fold((0, 0, 0, 0), |(c, r, xp, yp), &(x, y, cxp, cyp)| {
+                        (c.max(x), r.max(y), xp.max(cxp), yp.max(cyp))
+                    }),
             ),
-            tmxr_config::WindowSize::Smallest | tmxr_config::WindowSize::Latest => Some(
-                sizes
+            tmxr_config::WindowSize::Smallest | tmxr_config::WindowSize::Latest => {
+                let (cols, rows) = sizes
                     .iter()
-                    .fold((u16::MAX, u16::MAX), |(c, r), &(x, y)| (c.min(x), r.min(y))),
-            ),
+                    .fold((u16::MAX, u16::MAX), |(c, r), &(x, y, _, _)| {
+                        (c.min(x), r.min(y))
+                    });
+                let xpixel = sizes
+                    .iter()
+                    .filter(|&&(_, _, xp, _)| xp > 0)
+                    .map(|&(_, _, xp, _)| xp)
+                    .min()
+                    .unwrap_or(0);
+                let ypixel = sizes
+                    .iter()
+                    .filter(|&&(_, _, _, yp)| yp > 0)
+                    .map(|&(_, _, _, yp)| yp)
+                    .min()
+                    .unwrap_or(0);
+                Some((cols, rows, xpixel, ypixel))
+            }
             tmxr_config::WindowSize::Manual => None,
         }
     }
 
     /// Recompute pane rects for a window and resize panes whose size changed.
     pub fn relayout(&mut self, window: WindowId) {
+        let (cell_xpixel, cell_ypixel) = self
+            .windows
+            .get(&window)
+            .map_or((0, 0), |w| (w.xpixel, w.ypixel));
         // Each pane gets its cell less its scrollbar, if it shows one.
         let rects: Vec<_> = self
             .pane_cells(window)
@@ -492,21 +526,29 @@ impl Server {
             .collect();
         for (pid, r) in rects {
             if let Some(p) = self.panes.get_mut(&pid) {
-                let resized = (p.rect.w, p.rect.h) != (r.w, r.h);
+                let cells_changed = (p.rect.w, p.rect.h) != (r.w, r.h);
+                let pixels_changed = p.emu.cell_pixel_size() != (cell_xpixel, cell_ypixel);
                 p.rect = r;
-                if resized && r.w > 0 && r.h > 0 {
-                    p.emu.resize(r.h, r.w);
-                    if let Err(e) = p.pty.resize(r.h, r.w) {
+                if pixels_changed {
+                    p.emu.set_cell_pixel_size(cell_xpixel, cell_ypixel);
+                }
+                if (cells_changed || pixels_changed) && r.w > 0 && r.h > 0 {
+                    if cells_changed {
+                        p.emu.resize(r.h, r.w);
+                        if let Some(view) = p.view.as_mut() {
+                            view.resize(r.h, r.w);
+                        }
+                        if let Some(cm) = p.copy.as_mut() {
+                            cm.resize(r.w, r.h);
+                        }
+                        if let Some(cm) = p.saved_copy.as_mut() {
+                            cm.resize(r.w, r.h);
+                        }
+                    }
+                    let pw = r.w.saturating_mul(cell_xpixel);
+                    let ph = r.h.saturating_mul(cell_ypixel);
+                    if let Err(e) = p.pty.resize(r.h, r.w, pw, ph) {
                         debug!(pane = pid, error = %e, "pty resize failed");
-                    }
-                    if let Some(view) = p.view.as_mut() {
-                        view.resize(r.h, r.w);
-                    }
-                    if let Some(cm) = p.copy.as_mut() {
-                        cm.resize(r.w, r.h);
-                    }
-                    if let Some(cm) = p.saved_copy.as_mut() {
-                        cm.resize(r.w, r.h);
                     }
                 }
             }

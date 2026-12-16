@@ -971,16 +971,26 @@ impl<'a> Context for Vars<'a> {
             }
             // The command whose formats these are, as tmux's.
             "command" => srv.hook_fired_by.or(srv.running)?.to_owned(),
-            // A cell's size in pixels: tmux's defaults for a terminal that
-            // reports none (DEFAULT_XPIXEL / DEFAULT_YPIXEL), as tmxr's
-            // client sends no pixel size.
+            // A cell's size in pixels: the window's per-cell pixel dimensions
+            // when reported by its sizing client, else tmux's defaults
+            // (`DEFAULT_XPIXEL` / `DEFAULT_YPIXEL`).
             "window_cell_width" => {
-                window?;
-                CELL_WIDTH_PIXELS.to_string()
+                let w = window?;
+                let px = if w.xpixel > 0 {
+                    u32::from(w.xpixel)
+                } else {
+                    CELL_WIDTH_PIXELS
+                };
+                px.to_string()
             }
             "window_cell_height" => {
-                window?;
-                CELL_HEIGHT_PIXELS.to_string()
+                let w = window?;
+                let py = if w.ypixel > 0 {
+                    u32::from(w.ypixel)
+                } else {
+                    CELL_HEIGHT_PIXELS
+                };
+                py.to_string()
             }
             // The cursor DECSCUSR set, by tmux's names.
             "cursor_shape" => match pane?.emu.cursor_style() {

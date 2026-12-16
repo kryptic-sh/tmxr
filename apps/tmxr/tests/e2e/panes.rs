@@ -100,20 +100,70 @@ fn default_command_is_what_a_new_pane_runs() {
     shows("dc:2", "given-cmd");
 }
 
-/// A split whose program cannot start uses up its pane id, as tmux's does
-/// (its pane dies at once), and leaves the window as it was.
+/// A split whose program cannot start succeeds, spends its pane id, and
+/// closes immediately when `remain-on-exit` is off (matching tmux).
 #[test]
 fn a_failed_split_spends_its_pane_id() {
     let t = Tmxr::new("failsplit");
     t.run(&["new-session", "-d", "-s", "fs"]);
-    let failed = t.output(&["split-window", "-t", "fs", "no-such-program-xyz", "arg"]);
-    assert!(!failed.status.success(), "the split started");
+    let failed = t.output(&[
+        "split-window",
+        "-t",
+        "fs",
+        "-P",
+        "-F",
+        "#{pane_id}:#{session_name}:#{window_index}.#{pane_index}",
+        "no-such-program-xyz",
+        "arg",
+    ]);
+    assert!(
+        failed.status.success(),
+        "the split should succeed and close the dead pane: {}",
+        String::from_utf8_lossy(&failed.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&failed.stdout).trim(),
+        "%1:fs:0.1",
+        "split-window -P should expand formats before closing the dead pane"
+    );
     let new = t.run(&["split-window", "-d", "-t", "fs", "-P", "-F", "#{pane_id}"]);
     assert_eq!(new.trim(), "%2");
     let panes = t.run(&["list-panes", "-t", "fs", "-F", "#{pane_index}:#{pane_id}"]);
     assert_eq!(
         panes.split_whitespace().collect::<Vec<_>>(),
         ["0:%0", "1:%2"]
+    );
+}
+
+/// With `remain-on-exit on`, a `split-window` whose program cannot start
+/// succeeds and leaves the pane alive in the dead state with the error
+/// message written to its screen.
+#[test]
+fn a_failed_split_remains_dead_under_remain_on_exit() {
+    let t = Tmxr::new("failsplitdead");
+    t.run(&["new-session", "-d", "-s", "fsd"]);
+    t.run(&["set-option", "-w", "-t", "fsd", "remain-on-exit", "on"]);
+    let split = t.output(&["split-window", "-t", "fsd", "no-such-program-xyz", "arg"]);
+    assert!(
+        split.status.success(),
+        "the split should succeed: {}",
+        String::from_utf8_lossy(&split.stderr)
+    );
+    let panes = t.run(&[
+        "list-panes",
+        "-t",
+        "fsd",
+        "-F",
+        "#{pane_index}:#{pane_id}:#{pane_dead}:#{pane_dead_status}",
+    ]);
+    assert_eq!(
+        panes.split_whitespace().collect::<Vec<_>>(),
+        ["0:%0:0:", "1:%1:1:1"]
+    );
+    let captured = t.run(&["capture-pane", "-p", "-S", "-", "-t", "fsd.1"]);
+    assert!(
+        captured.contains("could not start pane") && captured.contains("Pane is dead"),
+        "expected error and dead line in pane: {captured:?}"
     );
 }
 

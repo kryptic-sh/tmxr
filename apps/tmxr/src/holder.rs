@@ -422,7 +422,7 @@ impl Holder {
             ToHolder::Input(bytes) => self.write_program(&bytes),
             ToHolder::Resize { rows, cols } => {
                 if let Some(pty) = &self.pty
-                    && let Err(e) = pty.resize(rows, cols)
+                    && let Err(e) = pty.resize(rows, cols, 0, 0)
                 {
                     eprintln!("tmxr holder: resize failed: {e}");
                 }

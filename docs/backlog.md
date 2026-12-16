@@ -62,19 +62,6 @@ means as the reviewer said, not checked.
 - **A destination of `-N` with no session** (`target.rs` `destination`) was not
   compared with tmux; window ids (`@1`, `sess:@1`) and `+N` / `-N` after a
   session match tmux 3.6.
-- **Command output from a bind is not shown in view mode** (_read_ 2026-11-08):
-  tmux's `cmdq_print` shows any command's output run for an attached client
-  (`bind x list-keys`, a foreground `run-shell` with no `-t`) in its active
-  pane's view mode; tmxr's `Server::report` shows one line in the status line
-  and more in a text overlay. `run-shell -t` / `-b` use view mode
-  (`copy::add_to_view`) since 2026-11-08.
-- **A `split-window` whose program cannot start fails** (_reproduced_
-  2026-11-04; kept 2026-11-08): `split-window -t o no-such-program arg` makes
-  tmux fork a pane whose exec fails, so the command succeeds and the pane dies
-  at once (kept dead under `remain-on-exit`); tmxr's `Pty::spawn` finds no
-  program and the command fails with `could not start pane: …`. The id is used
-  up either way (`a_failed_split_spends_its_pane_id`). Matching tmux means
-  making a pane with no program, dead from the start.
 
 ### Reported, not checked
 
@@ -283,12 +270,6 @@ named were checked by reading; the runs were not repeated.
 - **The UTF-8 (1005) mouse form has no position limit** (_read_): `encode_mouse`
   drops only values that are not chars, where tmux's `input_key_get_mouse` drops
   a position past `0x7ff - 0x21`. Matters only past about 2000 columns.
-- **Programs cannot learn the pixel size.** `pty.rs` opens and resizes ptys with
-  `pixel_width` / `pixel_height` 0, and `Hooks::unhandled_csi` does not answer
-  `CSI 14 t` / `16 t` / `18 t`; tmux sets the pane's pixel size and answers them
-  (`input_csi_dispatch_winops`). Image previewers (yazi, chafa, timg) mis-size
-  or refuse images. Needs the client to send its terminal's pixel size, which
-  touches the protocol.
 - **Extended keys: what the 2026-11-02 change left** (slice-5 review):
   - Windows is not verified: a ConPTY pane under `extended-keys always` gets
     extended keys only when its program asks (`InputModes::key_level`, so

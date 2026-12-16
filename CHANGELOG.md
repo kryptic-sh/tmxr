@@ -6,8 +6,28 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Pixel size reporting (`CSI 14 t` / `16 t` / `18 t` and PTY pixel
+  dimensions).** `TerminalInfo` and a new `ClientMsg::Resize` message (protocol
+  version 17) carry the outer terminal's pixel dimensions from `TIOCGWINSZ` on
+  Unix; the server derives per-cell pixel dimensions, propagates pane pixel
+  sizes into `Pty::spawn` and `Pty::resize`, and answers `CSI 14 t`, `16 t`, and
+  `18 t` in `tmxr-term` (`Hooks::unhandled_csi`), matching tmux's
+  `input_csi_dispatch_winops`.
+
 ### Fixed
 
+- **`split-window` whose program cannot start now creates a dead pane instead of
+  failing.** Matching tmux, `Server::split` writes the spawn error to a dead
+  pane (exit status 1), spends the pane id, honors `remain-on-exit` (keeping the
+  pane dead with its `remain-on-exit-format` line when enabled or closing it
+  immediately when off), and succeeds.
+- **Bound command output is shown in the active pane's view mode.**
+  `Server::report` now routes command stdout for an attached client (such as
+  `list-keys` or a foreground `run-shell`) into the active pane's view mode via
+  `copy::add_to_view`, matching tmux's `cmdq_print`, instead of showing a text
+  overlay.
 - **View mode stacks over copy mode, resizes with its pane, and refreshes from
   its own screen.** Opening view mode (`copy::add_to_view`) while a pane is
   already in copy mode now saves the copy mode (`Pane::saved_copy`) and restores

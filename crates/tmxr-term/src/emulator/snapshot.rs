@@ -311,6 +311,8 @@ impl Body<'_> {
                 frame: frame.into_owned(),
                 until: now + left,
             }),
+            cell_xpixel: 0,
+            cell_ypixel: 0,
         };
         let mut parser = vt1k::Parser::from_screen_with_callbacks(self.screen.into_owned(), hooks);
         // On, as `Emulator::new` turns it and nothing turns it off.

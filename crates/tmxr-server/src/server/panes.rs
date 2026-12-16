@@ -56,8 +56,14 @@ impl Server {
         cols: u16,
         rows: u16,
     ) -> Result<(), String> {
+        let cell_pixels = self
+            .windows
+            .get(&window)
+            .map_or((0, 0), |w| (w.xpixel, w.ypixel));
         let started = match argv {
-            Some(argv) => self.start_pty(pid, session, argv, true, cwd, env, cols, rows)?,
+            Some(argv) => {
+                self.start_pty(pid, session, argv, true, cwd, env, cols, rows, cell_pixels)?
+            }
             None => {
                 let spawn = self.next_spawn;
                 self.next_spawn += 1;
@@ -73,7 +79,8 @@ impl Server {
         let empty = argv.is_none();
         let argv = argv.unwrap_or_default();
         let history_limit = self.session_options(session).history_limit;
-        let emu = self.new_emulator(rows.max(1), cols.max(1), history_limit);
+        let mut emu = self.new_emulator(rows.max(1), cols.max(1), history_limit);
+        emu.set_cell_pixel_size(cell_pixels.0, cell_pixels.1);
         self.panes.insert(
             pid,
             Pane {
@@ -172,6 +179,7 @@ impl Server {
         extra_env: &[(String, String)],
         cols: u16,
         rows: u16,
+        cell_pixels: (u16, u16),
     ) -> Result<Started, String> {
         let ChildEnv {
             set: mut env,
@@ -205,6 +213,8 @@ impl Server {
             env_remove,
             rows,
             cols,
+            pixel_width: cols.saturating_mul(cell_pixels.0),
+            pixel_height: rows.saturating_mul(cell_pixels.1),
             login_shell,
         };
         let events = self.events.clone();
@@ -324,6 +334,33 @@ impl Server {
         focus: bool,
     ) -> Result<PaneId, String> {
         let wid = self.panes.get(&target).ok_or("no such pane")?.window;
+        let (new, close) = self.split_pane(
+            target, horizontal, before, full, size, cwd, argv, env, focus,
+        )?;
+        if close {
+            self.close_failed_split(wid, new);
+        }
+        Ok(new)
+    }
+
+    /// Like [`Server::split`], but when the program cannot start and
+    /// `remain-on-exit` is off, leaves the dead pane in place and returns
+    /// `(new, true)` so the caller can expand `split-window -P` formats before
+    /// calling [`Server::close_failed_split`].
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn split_pane(
+        &mut self,
+        target: PaneId,
+        horizontal: bool,
+        before: bool,
+        full: bool,
+        size: Option<SplitSize>,
+        cwd: PathBuf,
+        argv: Option<Vec<String>>,
+        env: &[(String, String)],
+        focus: bool,
+    ) -> Result<(PaneId, bool), String> {
+        let wid = self.panes.get(&target).ok_or("no such pane")?.window;
         let session = self.session_of_window(wid).ok_or("window has no session")?;
         let argv = argv.map(|argv| self.new_pane_argv(session, argv));
         let new = self.next_pane;
@@ -335,22 +372,102 @@ impl Server {
             .find(|(p, _)| *p == new)
             .map(|(_, r)| *r)
             .unwrap_or_default();
-        if let Err(e) = self.spawn_pane(new, wid, session, argv.as_deref(), cwd, env, r.w, r.h) {
-            if let Some(win) = self.windows.get_mut(&wid) {
-                let _ = win.layout.remove_leaf(new as usize);
-                win.order.retain(|&p| p != new);
-            }
-            // The id is spent all the same, as tmux's pane whose program
-            // failed to start: pane ids are never given out twice.
+        if let Err(e) = self.spawn_pane(
+            new,
+            wid,
+            session,
+            argv.as_deref(),
+            cwd.clone(),
+            env,
+            r.w,
+            r.h,
+        ) {
+            // Match tmux: a split whose program cannot start still creates the
+            // pane (spending its id) in the dead state with status 1 and the
+            // error written to its screen; `remain-on-exit` decides whether it
+            // stays dead or closes immediately.
+            let cell_pixels = self
+                .windows
+                .get(&wid)
+                .map_or((0, 0), |w| (w.xpixel, w.ypixel));
+            let spawn = self.next_spawn;
+            self.next_spawn += 1;
             self.next_pane = self.next_pane.max(new + 1);
-            self.relayout(wid);
-            return Err(e);
+            let history_limit = self.session_options(session).history_limit;
+            let mut emu = self.new_emulator(r.h.max(1), r.w.max(1), history_limit);
+            emu.set_cell_pixel_size(cell_pixels.0, cell_pixels.1);
+            let mut msg = e.replace('\n', "\r\n");
+            msg.push_str("\r\n");
+            drop(emu.process(msg.as_bytes()));
+            let code = Some(1);
+            self.panes.insert(
+                new,
+                Pane {
+                    id: new,
+                    window: wid,
+                    pty: Pty::empty(),
+                    emu,
+                    rect: r,
+                    start_cwd: cwd,
+                    copy: None,
+                    saved_copy: None,
+                    last_search: None,
+                    spawn,
+                    argv: argv.unwrap_or_default(),
+                    dead: Some(code),
+                    dead_time: Some(std::time::SystemTime::now()),
+                    dead_signal: None,
+                    dead_line_at: None,
+                    clock: false,
+                    view: None,
+                    input_off: false,
+                    focused: false,
+                    output: crate::output::OutputHandle::default(),
+                    pipe: None,
+                    hooks: crate::hooks::HookTable::new(),
+                    options: tmxr_config::OwnOptions::default(),
+                },
+            );
+            let ctx = crate::cmds::Ctx {
+                pane: Some(new),
+                ..crate::cmds::Ctx::default()
+            };
+            let remain = self.pane_options(new).remain_on_exit.keeps(code);
+            if remain {
+                self.queue_hook("pane-died", ctx, crate::hooks::HookScope::default());
+                if let Some(p) = self.panes.get_mut(&new) {
+                    p.dead_line_at = Some(Instant::now());
+                }
+                self.write_dead_line(new);
+                if focus {
+                    self.select_pane(new);
+                }
+                self.relayout(wid);
+                return Ok((new, false));
+            }
+            return Ok((new, true));
         }
         if focus {
             self.select_pane(new);
         }
         self.relayout(wid);
-        Ok(new)
+        Ok((new, false))
+    }
+
+    /// Close a dead pane left by [`Server::split_pane`] when `remain-on-exit`
+    /// is off, firing `pane-exited` and removing it from its window.
+    pub(crate) fn close_failed_split(&mut self, wid: WindowId, pid: PaneId) {
+        let ctx = crate::cmds::Ctx {
+            pane: Some(pid),
+            ..crate::cmds::Ctx::default()
+        };
+        self.queue_hook("pane-exited", ctx, crate::hooks::HookScope::default());
+        self.panes.remove(&pid);
+        if let Some(win) = self.windows.get_mut(&wid) {
+            let _ = win.layout.remove_leaf(pid as usize);
+            win.order.retain(|&p| p != pid);
+        }
+        self.relayout(wid);
     }
 
     /// Split `target`'s cell in its window's layout and put `new` in the new

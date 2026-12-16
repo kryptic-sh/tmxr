@@ -109,6 +109,9 @@ pub struct Hooks {
     holds_sync: bool,
     /// The hold in progress, from a `CSI ? 2026 h`.
     hold: Option<Hold>,
+    /// Per-cell pixel dimensions, for XTWINOPS `CSI 14 t` / `16 t`.
+    cell_xpixel: u16,
+    cell_ypixel: u16,
 }
 
 impl vt1k::Callbacks for Hooks {
@@ -258,6 +261,27 @@ impl vt1k::Callbacks for Hooks {
                 let flags = self.kitty_top(screen) & KITTY_FLAGS_ENCODED;
                 self.replies.extend(format!("\x1b[?{flags}u").into_bytes());
             }
+            // Window operations (XTWINOPS), as tmux's `input_csi_dispatch_winops`:
+            // 14 = pane size in pixels, 16 = cell size in pixels, 18 = pane size in cells.
+            (None, 't') if i2.is_none() && params.len() == 1 => match p(0) {
+                Some(14) => {
+                    let (rows, cols) = screen_size(screen);
+                    let h = u32::from(rows) * u32::from(self.cell_ypixel);
+                    let w = u32::from(cols) * u32::from(self.cell_xpixel);
+                    self.replies.extend(format!("\x1b[4;{h};{w}t").into_bytes());
+                }
+                Some(16) => {
+                    self.replies.extend(
+                        format!("\x1b[6;{};{}t", self.cell_ypixel, self.cell_xpixel).into_bytes(),
+                    );
+                }
+                Some(18) => {
+                    let (rows, cols) = screen_size(screen);
+                    self.replies
+                        .extend(format!("\x1b[8;{rows};{cols}t").into_bytes());
+                }
+                _ => {}
+            },
             _ => {}
         }
     }
@@ -714,6 +738,20 @@ impl Emulator {
     /// none.
     pub fn set_cursor_style_option(&mut self, ps: u8) {
         self.parser.callbacks_mut().cursor_style_option = ps;
+    }
+
+    /// Set the per-cell pixel dimensions reported for `CSI 14 t` and
+    /// `CSI 16 t`, matching tmux's `wp->xpixel` / `wp->ypixel`.
+    pub fn set_cell_pixel_size(&mut self, xpixel: u16, ypixel: u16) {
+        let hooks = self.parser.callbacks_mut();
+        hooks.cell_xpixel = xpixel;
+        hooks.cell_ypixel = ypixel;
+    }
+
+    /// The per-cell pixel dimensions `(xpixel, ypixel)`.
+    pub fn cell_pixel_size(&self) -> (u16, u16) {
+        let hooks = self.parser.callbacks();
+        (hooks.cell_xpixel, hooks.cell_ypixel)
     }
 
     /// The extended-keys level a new or reset screen starts at, as tmux's
@@ -1998,5 +2036,30 @@ mod tests {
         popup.set_holds_sync(false);
         assert_eq!(popup.process(b"\x1b[?2026h\x1b[?2026$p"), b"\x1b[?2026;2$y");
         assert!(popup.sync_until().is_none());
+    }
+
+    /// `CSI 14 t`, `16 t`, and `18 t` report pane pixel size, cell pixel size,
+    /// and pane cell size, matching tmux's `input_csi_dispatch_winops`.
+    #[test]
+    fn winops_queries_report_pixel_and_cell_sizes() {
+        let mut e = Emulator::new(24, 80, 0);
+        assert_eq!(
+            e.process(b"\x1b[14t\x1b[16t\x1b[18t"),
+            b"\x1b[4;0;0t\x1b[6;0;0t\x1b[8;24;80t"
+        );
+        e.set_cell_pixel_size(10, 20);
+        assert_eq!(e.cell_pixel_size(), (10, 20));
+        assert_eq!(
+            e.process(b"\x1b[14t\x1b[16t\x1b[18t"),
+            b"\x1b[4;480;800t\x1b[6;20;10t\x1b[8;24;80t"
+        );
+        e.resize(12, 40);
+        assert_eq!(
+            e.process(b"\x1b[14t\x1b[16t\x1b[18t"),
+            b"\x1b[4;240;400t\x1b[6;20;10t\x1b[8;12;40t"
+        );
+        // Unrecognised or multi-parameter winops produce no reply.
+        assert!(e.process(b"\x1b[19t").is_empty());
+        assert!(e.process(b"\x1b[14;2t").is_empty());
     }
 }

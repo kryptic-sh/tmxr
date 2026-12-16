@@ -79,6 +79,8 @@ mod tests {
                 terminal: Some(TerminalInfo {
                     cols: 80,
                     rows: 24,
+                    xpixel: 800,
+                    ypixel: 480,
                     term: "xterm-256color".into(),
                     job_control: true,
                     tty: "/dev/pts/3".into(),
@@ -95,6 +97,12 @@ mod tests {
                     rgb: (0xcdcd, 0, 0),
                 })),
             ]),
+            ClientMsg::Resize {
+                cols: 120,
+                rows: 40,
+                xpixel: 1200,
+                ypixel: 800,
+            },
             ClientMsg::TerminalColours {
                 fg: Some(0xc0caf5),
                 bg: None,
@@ -181,7 +189,7 @@ mod tests {
         for m in sample_server() {
             write_msg(&mut buf, &m).unwrap();
         }
-        assert_eq!(PROTOCOL_VERSION, 16, "update the golden digest below too");
+        assert_eq!(PROTOCOL_VERSION, 17, "update the golden digest below too");
         assert_eq!(
             fnv1a(&buf),
             GOLDEN,
@@ -189,7 +197,7 @@ mod tests {
         );
     }
 
-    const GOLDEN: u64 = 6_759_625_832_210_990_860;
+    const GOLDEN: u64 = 17_910_879_787_584_335_200;
 
     /// FNV-1a 64-bit (http://www.isthe.com/chongo/tech/comp/fnv/), used only to
     /// pin the golden bytes in a readable constant.

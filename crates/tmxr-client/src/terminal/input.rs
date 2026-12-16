@@ -123,7 +123,9 @@ pub type Sender = Arc<Mutex<Arc<Stream>>>;
 /// `first` (what [`Keys::resized_since`] and [`Guard::enter`](super::Guard::enter) read) ahead of
 /// the rest.
 pub fn spawn_input(send: Sender, keys: Keys, first: Vec<Event>) -> io::Result<Input> {
-    let (input, _thread) = spawn_pump(keys, first, move |events| forward(&send, events))?;
+    let (input, _thread) = spawn_pump(keys, first, move |events, pixels| {
+        forward(&send, events, pixels)
+    })?;
     Ok(input)
 }
 
@@ -132,8 +134,13 @@ pub fn spawn_input(send: Sender, keys: Keys, first: Vec<Event>) -> io::Result<In
 fn spawn_pump(
     keys: Keys,
     first: Vec<Event>,
-    mut forward: impl FnMut(Vec<Event>) -> io::Result<()> + Send + 'static,
+    mut forward: impl FnMut(Vec<Event>, (u16, u16)) -> io::Result<()> + Send + 'static,
 ) -> io::Result<(Input, std::thread::JoinHandle<()>)> {
+    let first_pixels = if first.iter().any(|e| matches!(e, Event::Resize(..))) {
+        keys.pixel_size()
+    } else {
+        (0, 0)
+    };
     let waker = keys.reader.waker();
     let (paused, keys) = (Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(keys)));
     let kitty_keyboard = Arc::new(AtomicU8::new(KITTY_TOLD));
@@ -146,7 +153,7 @@ fn spawn_pump(
         std::thread::Builder::new()
             .name("tmxr-input".into())
             .spawn(move || {
-                if !first.is_empty() && forward(first).is_err() {
+                if !first.is_empty() && forward(first, first_pixels).is_err() {
                     return;
                 }
                 loop {
@@ -154,10 +161,10 @@ fn spawn_pump(
                         std::thread::park_timeout(INPUT_POLL);
                         continue;
                     }
-                    let Ok(events) = read_batch(&keys, &kitty_keyboard) else {
+                    let Ok((events, pixels)) = read_batch(&keys, &kitty_keyboard) else {
                         break;
                     };
-                    if !events.is_empty() && forward(events).is_err() {
+                    if !events.is_empty() && forward(events, pixels).is_err() {
                         break;
                     }
                 }
@@ -174,21 +181,62 @@ fn spawn_pump(
 }
 
 /// One batch of events from `keys`, its reader told first what
-/// `kitty_keyboard` holds for it.
-fn read_batch(keys: &Mutex<Keys>, kitty_keyboard: &AtomicU8) -> io::Result<Vec<Event>> {
+/// `kitty_keyboard` holds for it, plus pixel dimensions if any resize arrived.
+fn read_batch(
+    keys: &Mutex<Keys>,
+    kitty_keyboard: &AtomicU8,
+) -> io::Result<(Vec<Event>, (u16, u16))> {
     let mut reading = keys
         .lock()
         .map_err(|_| io::Error::other("a borrower of the input panicked"))?;
     tell_reader(kitty_keyboard, &mut reading);
-    reading.read_batch()
+    let events = reading.read_batch()?;
+    let pixels = if events.iter().any(|e| matches!(e, Event::Resize(..))) {
+        reading.pixel_size()
+    } else {
+        (0, 0)
+    };
+    Ok((events, pixels))
 }
 
-/// Send `events` to the server as input.
-pub fn forward(send: &Sender, events: Vec<Event>) -> io::Result<()> {
+/// Send `events` to the server, turning any `Event::Resize` into
+/// [`ClientMsg::Resize`] carrying `pixels` (`(xpixel, ypixel)`).
+pub fn forward(send: &Sender, events: Vec<Event>, pixels: (u16, u16)) -> io::Result<()> {
     let send = send
         .lock()
         .map_err(|_| io::Error::other("a writer to the server panicked"))?;
-    write_msg(&mut &**send, &ClientMsg::Input(events)).map_err(|e| io::Error::other(e.to_string()))
+    let to_io = |e: tmxr_proto::ProtoError| io::Error::other(e.to_string());
+    if !events.iter().any(|e| matches!(e, Event::Resize(..))) {
+        return write_msg(&mut &**send, &ClientMsg::Input(events)).map_err(to_io);
+    }
+    let mut pending = Vec::new();
+    for ev in events {
+        if let Event::Resize(cols, rows) = ev {
+            if !pending.is_empty() {
+                write_msg(
+                    &mut &**send,
+                    &ClientMsg::Input(std::mem::take(&mut pending)),
+                )
+                .map_err(to_io)?;
+            }
+            write_msg(
+                &mut &**send,
+                &ClientMsg::Resize {
+                    cols,
+                    rows,
+                    xpixel: pixels.0,
+                    ypixel: pixels.1,
+                },
+            )
+            .map_err(to_io)?;
+        } else {
+            pending.push(ev);
+        }
+    }
+    if !pending.is_empty() {
+        write_msg(&mut &**send, &ClientMsg::Input(pending)).map_err(to_io)?;
+    }
+    Ok(())
 }
 
 /// The input's switches over a socket pair in place of a terminal. Unix
@@ -238,7 +286,7 @@ mod tests {
         drop(reading);
         terminal.write_all(b"\x1b[1;9A").unwrap();
         let mods = loop {
-            let events = read_batch(&input.keys, &input.kitty_keyboard).unwrap();
+            let (events, _) = read_batch(&input.keys, &input.kitty_keyboard).unwrap();
             if let Some(Event::Key(key)) = events.into_iter().next() {
                 break key.modifiers;
             }
@@ -279,7 +327,7 @@ mod console_tests {
     fn a_pause_wakes_a_thread_waiting_for_a_key() {
         let _turn = console();
         let (read, reads) = std::sync::mpsc::channel();
-        let (input, thread) = spawn_pump(keys(), Vec::new(), move |events| {
+        let (input, thread) = spawn_pump(keys(), Vec::new(), move |events, _| {
             read.send(events).map_err(|_| io::Error::other("test over"))
         })
         .unwrap();

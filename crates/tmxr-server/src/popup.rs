@@ -99,14 +99,18 @@ impl Popup {
 
     /// Keep the box inside a `cols` x `rows` client, as tmux does when the
     /// client is resized: moved in, and shrunk only if it no longer fits.
-    pub fn fit(&mut self, cols: u16, rows: u16) {
+    pub fn fit(&mut self, cols: u16, rows: u16, cell_pixels: (u16, u16)) {
         let w = self.rect.width.min(cols).max(1);
         let h = self.rect.height.min(rows).max(1);
         let x = self.rect.x.min(cols.saturating_sub(w));
         let y = self.rect.y.min(rows.saturating_sub(h));
         let before = self.inner();
+        let pixels_changed = self.emu.cell_pixel_size() != cell_pixels;
+        if pixels_changed {
+            self.emu.set_cell_pixel_size(cell_pixels.0, cell_pixels.1);
+        }
         self.rect = Rect::new(x, y, w, h);
-        self.refit(before);
+        self.refit(before, pixels_changed);
     }
 
     /// Draw a border or not (`display-popup -b` / `-B` on an open popup),
@@ -114,16 +118,23 @@ impl Popup {
     pub fn set_border(&mut self, border: bool) {
         let before = self.inner();
         self.border = border;
-        self.refit(before);
+        self.refit(before, false);
     }
 
-    /// Resize the command's screen if its area changed from `before`.
-    fn refit(&mut self, before: Rect) {
+    /// Resize the command's screen if its area or cell pixel size changed.
+    fn refit(&mut self, before: Rect, pixels_changed: bool) {
         let inner = self.inner();
-        if (inner.width, inner.height) != (before.width, before.height) {
+        let cells_changed = (inner.width, inner.height) != (before.width, before.height);
+        if cells_changed || pixels_changed {
             let (iw, ih) = (inner.width.max(1), inner.height.max(1));
-            self.emu.resize(ih, iw);
-            if let Err(e) = self.pty.resize(ih, iw) {
+            if cells_changed {
+                self.emu.resize(ih, iw);
+            }
+            let (cxp, cyp) = self.emu.cell_pixel_size();
+            if let Err(e) = self
+                .pty
+                .resize(ih, iw, iw.saturating_mul(cxp), ih.saturating_mul(cyp))
+            {
                 tracing::debug!(popup = self.id, error = %e, "pty resize failed");
             }
         }
@@ -284,6 +295,11 @@ impl Server {
     pub fn open_popup(&mut self, client: ClientId, spec: PopupSpec) -> Result<(), String> {
         let inner = Popup::inner_of(spec.rect, spec.border);
         let id = self.next_pane;
+        let (cxp, cyp) = self
+            .clients
+            .get(&client)
+            .and_then(|c| c.att.as_ref())
+            .map_or((0, 0), |a| (a.cell_xpixel, a.cell_ypixel));
         let started = self.start_pty(
             id,
             spec.session,
@@ -293,8 +309,10 @@ impl Server {
             &spec.env,
             inner.width.max(1),
             inner.height.max(1),
+            (cxp, cyp),
         )?;
         let mut emu = self.new_emulator(inner.height.max(1), inner.width.max(1), 0);
+        emu.set_cell_pixel_size(cxp, cyp);
         emu.set_holds_sync(false);
         let popup = Popup {
             id,
