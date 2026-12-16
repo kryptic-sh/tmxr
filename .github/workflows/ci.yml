@@ -235,8 +235,10 @@ jobs:
           echo "leak guard: nothing written to the sentinel home or tmxr's real dirs"
           exit "$tests"
 
-  # The Windows suite again, with Microsoft's ConPTY beside tmxr.exe as the
-  # release ships it (the job above covers Windows' built-in ConPTY).
+  # The Windows suite again, with Microsoft's ConPTY beside tmxr.exe (as the
+  # release ships it) and beside every compiled workspace test binary, since
+  # bundled_conpty() checks beside current_exe() (the job above covers
+  # Windows' built-in ConPTY).
   test-conpty:
     name: test windows-latest, bundled ConPTY
     needs: [changes]
@@ -251,8 +253,48 @@ jobs:
       - run: rustup update --no-self-update stable
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@nextest
-      - run: bash pkg/windows/fetch-conpty.sh target/debug
+      - name: Fetch ConPTY into target/debug
         shell: bash
+        run: bash pkg/windows/fetch-conpty.sh target/debug
+      - name: Build workspace test binaries
+        run: cargo nextest run --no-run --workspace --all-features --locked
+      - name: Place bundled ConPTY beside workspace test binaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          json=$(
+            cargo nextest list --list-type binaries-only --message-format json \
+              --workspace --all-features --locked
+          )
+          term_bins=$(
+            jq -r '.["rust-binaries"][] | select(.["binary-id"] == "tmxr-term" or (.["binary-id"] | startswith("tmxr-term::"))) | .["binary-path"]' <<< "$json"
+          )
+          if [ -z "${term_bins//[$'\r\n']/}" ]; then
+            echo "::error::no compiled tmxr-term test binaries found"
+            exit 1
+          fi
+          bins=$(jq -r '.["rust-binaries"][]["binary-path"]' <<< "$json")
+          dirs=$(
+            while IFS= read -r bin; do
+              bin=${bin%$'\r'}
+              [ -n "$bin" ] || continue
+              dirname "$(cygpath -u "$bin")"
+            done <<< "$bins" | sort -u
+          )
+          found=0
+          debug_dir=$(cd target/debug && pwd)
+          while IFS= read -r dir; do
+            [ -n "$dir" ] || continue
+            if [ "$(cd "$dir" && pwd)" != "$debug_dir" ]; then
+              cp target/debug/conpty.dll target/debug/OpenConsole.exe "$dir/"
+            fi
+            echo "Placed bundled ConPTY in $dir"
+            found=$((found + 1))
+          done <<< "$dirs"
+          if [ "$found" -eq 0 ]; then
+            echo "::error::no compiled workspace test binaries found"
+            exit 1
+          fi
       - run:
           cargo nextest run --workspace --all-features --locked --no-fail-fast
           --no-tests=warn
@@ -782,7 +824,7 @@ jobs:
         if: matrix.archive == 'tar.gz'
         shell: bash
         run: |
-          TAG=${GITHUB_REF_NAME}
+          TAG=${GITHUB_REF_NAME//\//-}
           ARCHIVE="tmxr-${TAG}-${{ matrix.target }}.tar.gz"
           mkdir -p dist
           cp target/${{ matrix.target }}/release/tmxr dist/
@@ -801,7 +843,7 @@ jobs:
         if: matrix.archive == 'zip'
         shell: pwsh
         run: |
-          $tag = $env:GITHUB_REF_NAME
+          $tag = $env:GITHUB_REF_NAME -replace '/', '-'
           $archive = "tmxr-$tag-${{ matrix.target }}.zip"
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item target/${{ matrix.target }}/release/tmxr.exe dist/
@@ -813,7 +855,9 @@ jobs:
           [IO.File]::WriteAllText("$PWD/$archive.sha256", "$hash  $archive`n")
       - name: Package completions + man page
         if: matrix.target == 'x86_64-unknown-linux-gnu'
+        shell: bash
         run: |
+          TAG=${GITHUB_REF_NAME//\//-}
           BIN=target/${{ matrix.target }}/release/tmxr
           mkdir -p pkgall/completions
           for shell in bash zsh fish powershell elvish nushell; do
@@ -822,7 +866,7 @@ jobs:
           "$BIN" --man > pkgall/tmxr.1
           # Matches the `tmxr-*.tar.gz` upload glob on this leg, so it ships
           # as a release asset beside the binary archive.
-          tar -C pkgall -czf "tmxr-${GITHUB_REF_NAME}-completions-man.tar.gz" .
+          tar -C pkgall -czf "tmxr-${TAG}-completions-man.tar.gz" .
       - name: Generate completions + man page for packaging
         if: matrix.deb == 'true' || matrix.rpm == 'true'
         run: |
@@ -929,20 +973,21 @@ jobs:
           docker run --rm -v "$PWD/dist:/dist:ro" \
             -v "$PWD/check.sh:/check.sh:ro" ${{ matrix.image }} sh /check.sh
 
-  # Creates the GitHub release in one step, once every build leg has passed:
-  # the notes are the changelog's section for the tag, and every archive,
-  # package and checksum from the build legs is attached at once, so the
-  # release goes public whole or not at all: a failed run leaves no release
-  # behind. It never overwrites assets, so once it has succeeded a full
-  # re-run or dispatch fails here, on purpose, before anything else publishes
-  # and before published binaries and checksums can be replaced by rebuilt
-  # ones. To recover a release, use "Re-run failed jobs": this job, already
-  # green, is not run again. The crates, the Alpine package and the package
-  # channels come after it, as they need the release to exist. These jobs run
-  # on a v* ref only; a workflow_dispatch from a branch publishes nothing.
+  # Creates the GitHub release in one step, once every build leg and package
+  # install check have passed: the notes are the changelog's section for the
+  # tag, and every archive, package and checksum from the build legs is
+  # attached at once, so the release goes public whole or not at all: a failed
+  # run leaves no release behind. It never overwrites assets, so once it has
+  # succeeded a full re-run or dispatch fails here, on purpose, before anything
+  # else publishes and before published binaries and checksums can be replaced
+  # by rebuilt ones. To recover a release, use "Re-run failed jobs": this job,
+  # already green, is not run again. The crates, the Alpine package and the
+  # package channels come after it, as they need the release to exist. These
+  # jobs run on a v* ref only; a workflow_dispatch from a branch publishes
+  # nothing.
   github-release:
     name: GitHub release
-    needs: [build]
+    needs: [build, install-packages]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -1290,6 +1335,7 @@ jobs:
         handoff,
         oracle,
         build,
+        install-packages,
         publish-crates,
         alpine,
         github-release,

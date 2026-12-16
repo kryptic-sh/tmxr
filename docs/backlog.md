@@ -739,14 +739,6 @@ plan 18 sections here.
   calls Windows' `tar.exe`. Remove it once the image ships `unzip` again or the
   action stops needing it. `pkg/windows/fetch-conpty.sh` and the hjkl install
   step extract through pwsh instead and need nothing back.
-- **A `workflow_dispatch` of `ci.yml` on a branch still fails its build jobs**
-  (found 2026-12-13, running the abuild fix on a work branch): the release build
-  jobs name their archives after the ref, so a branch with a `/`
-  (`ci/alpine-abuild-3.18`) fails every build at `tar` (no such directory). The
-  publish jobs are now gated on a `v*` tag ref, so a dispatch from a branch
-  publishes nothing and has no red `Publish GitHub Release`. Work branches named
-  without `/` are the workaround; the fix is to sanitize the ref in archive
-  names.
 
 ## CI on the shared actions (2026-12-14)
 
@@ -766,10 +758,6 @@ plan 18 sections here.
   hands a POSIX-style directory (`/d/a/...`) to `setup-rust-toolchain` on
   Windows, unverified there. Move them once kryptic-sh/actions supports macOS
   and Windows.
-- **`install-packages` gates nothing and is not in `tag-release-status`** (found
-  2026-12-14, pre-existing): no release job needs it, so a `.deb` or `.rpm` that
-  fails to install can ship from an otherwise green tag. Fix: add it to
-  `github-release`'s `needs` and to `tag-release-status`'s.
 - **`tag-release-status` runs only on a `push` of a tag** (pre-existing), so a
   release re-run by a `workflow_dispatch` from a tag gets no verdict job. Fix:
   drop the `github.event_name == 'push'` test from its `if`, once the
@@ -822,14 +810,6 @@ plan 18 sections here.
   while writing the snapshot): entering it truncates the history times and
   leaving it stamps every history line with the current time, so `[1, 1, 0]`
   became `[1795929296, 1795929296, 0]` in a probe. tmux keeps them.
-- **CI never shows tmxr-term's unit tests the bundled ConPTY.**
-  `bundled_conpty()` (`emulator.rs`) looks beside `current_exe()`, but the
-  `test-conpty` job runs `fetch-conpty.sh target/debug`, while test binaries
-  live elsewhere: `target/debug/deps`, or with cargo 1.100's build-dir layout
-  `target/debug/build/<pkg>/<hash>/out/` (found on Windows 11 by the Windows
-  tmxr session). So passthrough and rename paths never run against the bundled
-  ConPTY in CI. The fix has to place the files beside each test binary as found,
-  not in a fixed path.
 - **The fuzz crate does not build on Windows**
   (`LNK1561: entry point must be defined` for every target: libfuzzer-sys
   provides `main` only where it is supported), so the replay of seeds and
@@ -1666,12 +1646,9 @@ its own change, with the code it needs:
     client sends standard input ahead of the command); an empty pane is restored
     by resurrect empty, without what was shown in it; `display-message -v`;
     `display-message -a` lists tmxr's variables (`vars::NAMES`), fewer than
-    tmux's; the `choose-*`pickers' tagging and sort keys (tmux's`t`, `T`, `O`),
-    which tmxr's picker has no counterpart for; `choose-tree -F`replaces the
-    text after a row's mark, where tmux's is the whole tree
-    line;`command-prompt`Tab completes and offers menus as tmux's (names,
-    sessions, a session's windows,
-    the`target`and`window-target`types;`prompt_tab\*`in`corpus/keys.toml`),
+    tmux's; the
+    `choose-*`pickers' tagging and sort keys (tmux's`t`, `T`, `O`), which tmxr's picker has no counterpart for; `choose-tree
+    -F`replaces the text after a row's mark, where tmux's is the whole tree line;`command-prompt`Tab completes and offers menus as tmux's (names, sessions, a session's windows, the`target`and`window-target`types;`prompt_tab\*`in`corpus/keys.toml`),
     though which ten names a long menu keeps was matched by result (the last
     ten), not read from tmux's code.
   - Hooks and modes: the client's theme follows its terminal as tmux's: the
