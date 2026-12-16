@@ -781,18 +781,6 @@ plan 18 sections here.
   at its 30 s timeout under load (load average about 7) and passed on retry,
   2026-11-29, on a tree that did not touch it. Not reproduced.
 
-## Dependencies waiting on a breaking bump (v0.18.0 cut, 2026-12-13)
-
-The cut's `cargo update` left these at the versions the manifests allow; each is
-its own change, with the code it needs:
-
-- **hjkl 0.47.0** (`hjkl-clipboard`, `hjkl-config`, `hjkl-layout`,
-  `hjkl-picker`, `hjkl-picker-tui`, `hjkl-xdg`; tmxr is on 0.46.0).
-- **windows-sys 0.101.0** for tmxr's own crates (they pin 0.61.2). Some
-  dependencies (`anstyle-query`, `anstyle-wincon`, `dirs-sys`, `termina`) now
-  resolve to 0.101.0, so Windows builds compile both; moving tmxr to 0.101.0
-  would leave one.
-
 ## Decisions waiting on the owner
 
 - **Require `CI result` on `main`** (raised 2026-11-28, with PR job scoping).
