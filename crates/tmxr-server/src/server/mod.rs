@@ -293,6 +293,9 @@ impl Buffer {
 pub struct Server {
     pub endpoint: Endpoint,
     pub pid: u32,
+    /// Persistent random server-instance id carried across restarts in the
+    /// state file and `$TMXR` so commands in adopted panes keep their pane.
+    pub instance_id: u64,
     /// When the server started (`#{start_time}`).
     pub started: std::time::SystemTime,
     pub cfg: Config,
@@ -311,15 +314,15 @@ pub struct Server {
     pub buffers: VecDeque<Buffer>,
     pub messages: VecDeque<String>,
     pub host: String,
-    next_session: SessionId,
-    next_window: WindowId,
+    pub(crate) next_session: SessionId,
+    pub(crate) next_window: WindowId,
     /// The id the next pane (or popup) takes.
     pub next_pane: PaneId,
-    next_spawn: u64,
-    next_buffer: u32,
+    pub(crate) next_spawn: u64,
+    pub(crate) next_buffer: u32,
     /// The id the next `pipe-pane` pipe takes.
     pub next_pipe: u64,
-    had_session: bool,
+    pub(crate) had_session: bool,
     /// When the server started, for [`STARTUP_GRACE`].
     up_since: Instant,
     pub exiting: bool,
@@ -455,6 +458,14 @@ fn generate_holder_token() -> [u8; 16] {
     token
 }
 
+/// Generate a random 64-bit server-instance id (non-zero) using `RandomState`.
+fn generate_instance_id() -> u64 {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher as _, Hasher as _};
+    let id = RandomState::new().build_hasher().finish();
+    if id == 0 { 1 } else { id }
+}
+
 impl Server {
     pub fn new(
         endpoint: Endpoint,
@@ -478,6 +489,7 @@ impl Server {
         let mut srv = Self {
             endpoint,
             pid: std::process::id(),
+            instance_id: generate_instance_id(),
             started: std::time::SystemTime::now(),
             cfg,
             cfg_path,
@@ -1045,8 +1057,10 @@ impl Server {
             .filter(|p| self.panes.contains_key(p))
             .filter(|_| {
                 env(tmxr_proto::socket::ENV_TMXR)
-                    .and_then(|v| tmxr_proto::socket::parse_tmxr_env(&v))
-                    .is_some_and(|(_, pid, _)| pid == self.pid)
+                    .and_then(|v| tmxr_proto::socket::parse_tmxr_env_full(&v))
+                    .is_some_and(|(_, pid, instance, _)| {
+                        pid == self.pid || instance == Some(self.instance_id)
+                    })
             });
         Ctx {
             client: Some(id),

@@ -2543,6 +2543,7 @@ dependencies = [
  "hjkl-xdg",
  "interprocess",
  "libc",
+ "postcard",
  "ratatui",
  "regex",
  "serde",

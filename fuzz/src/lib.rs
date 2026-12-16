@@ -8,6 +8,7 @@
 //! that nothing panics.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use tmxr_command::format::{Context, LoopItem, LoopKind, NameKind, expand};
 use tmxr_command::tokenize::{join_args, tokenize, tokenize_lines};
@@ -28,6 +29,10 @@ use vt1k::{MouseProtocolEncoding, MouseProtocolMode};
 mod snapshot;
 
 pub use snapshot::{LOAD_LOADED, ROUNDTRIP_RESUMED, snapshot_load, snapshot_roundtrip};
+
+/// `state_load` inputs that loaded cleanly: the replay test checks the seeds
+/// reach a valid decode and round-trip.
+pub static STATE_LOADED: AtomicUsize = AtomicUsize::new(0);
 
 /// A target's body: the fuzzer's bytes in.
 pub type Target = fn(&[u8]);
@@ -51,6 +56,7 @@ pub const TARGETS: &[(&str, Target)] = &[
     ("menu", menu),
     ("snapshot_load", snapshot_load),
     ("snapshot_roundtrip", snapshot_roundtrip),
+    ("state_load", state_load),
 ];
 
 /// The bytes as text, lossily: the text parsers take `&str`, and a fuzzer's
@@ -529,4 +535,30 @@ pub fn menu(data: &[u8]) {
     let s = text(data);
     let args: Vec<String> = s.split('\0').map(str::to_owned).collect();
     let _ = tmxr_server::menu::Menu::parse("t".into(), &args, 0, &|s| s.to_owned());
+}
+
+/// Server state file: any bytes are loaded or refused without panicking;
+/// anything that loads satisfies all ID/layout invariants and round-trips
+/// through `encode_state_bytes` / `load_state_bytes`. Also tries `data` after
+/// a valid v1 header so the fuzzer reaches the postcard body immediately.
+pub fn state_load(data: &[u8]) {
+    let check = |bytes: &[u8]| {
+        if let Ok(state) = tmxr_server::state_file::load_state_bytes(bytes) {
+            STATE_LOADED.fetch_add(1, Ordering::Relaxed);
+            state
+                .validate()
+                .expect("loaded ServerState must pass validate()");
+            let reencoded = tmxr_server::state_file::encode_state_bytes(&state)
+                .expect("loaded ServerState must re-encode");
+            let reloaded = tmxr_server::state_file::load_state_bytes(&reencoded)
+                .expect("re-encoded ServerState must reload");
+            assert_eq!(state, reloaded);
+        }
+    };
+    check(data);
+    let mut with_header = Vec::with_capacity(6 + data.len());
+    with_header.extend_from_slice(&tmxr_server::state_file::STATE_MAGIC);
+    with_header.extend_from_slice(&tmxr_server::state_file::STATE_VERSION.to_le_bytes());
+    with_header.extend_from_slice(data);
+    check(&with_header);
 }

@@ -21,6 +21,20 @@ pub struct SessionGroup {
     windows: BTreeMap<u32, WindowId>,
 }
 
+impl SessionGroup {
+    pub fn new(name: String, sessions: Vec<SessionId>, windows: BTreeMap<u32, WindowId>) -> Self {
+        Self {
+            name,
+            sessions,
+            windows,
+        }
+    }
+
+    pub fn windows(&self) -> &BTreeMap<u32, WindowId> {
+        &self.windows
+    }
+}
+
 impl Server {
     /// The group `session` belongs to.
     pub fn group_of(&self, session: SessionId) -> Option<&SessionGroup> {

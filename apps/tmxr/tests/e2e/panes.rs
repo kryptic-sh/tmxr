@@ -1119,3 +1119,310 @@ fn pane_holders_run_commands_resize_and_close_cleanly() {
         }
     }
 }
+
+/// A live `tmxr __holder` running a shell survives a server restart when the
+/// new server adopts `server.state` from its private state directory: the
+/// running program keeps its PID and pane ID (`%7`), retains its output,
+/// accepts new input, and commands run inside the adopted pane still resolve
+/// their own pane ID via `instance_id` in `$TMXR`.
+#[test]
+fn pane_holders_survive_server_restart_via_adoption() {
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::path::Path;
+    use tmxr_proto::holder::{
+        FromHolder, HOLDER_PROTOCOL_VERSION, HolderCaps, SpawnRequest, ToHolder, read_holder_msg,
+        write_holder_msg,
+    };
+    use tmxr_proto::socket::{ENV_TMXR, ENV_TMXR_PANE, Endpoint, format_tmxr_env_with_instance};
+    use tmxr_server::state_file::{
+        STATE_FILE_NAME, SavedPane, SavedSession, SavedWindow, ServerState, encode_state_bytes,
+        server_state_key,
+    };
+
+    let t = Tmxr::new("adopt");
+    let cfg = format!(
+        "pane-holders = true\npane-holder-timeout = 0\n{}",
+        std::fs::read_to_string(&t.config).unwrap()
+    );
+    std::fs::write(&t.config, cfg).unwrap();
+
+    let sock_dir = t.dir.path().join("sock");
+    std::fs::create_dir_all(&sock_dir).unwrap();
+    #[cfg(unix)]
+    let server_sock = sock_dir.join("adopt.sock").display().to_string();
+    #[cfg(windows)]
+    let server_sock = format!(r"\\.\pipe\tmxr-adopt-srv-{}", std::process::id());
+    let server_ep = Endpoint::resolve(Some(Path::new(&server_sock)), None).unwrap();
+
+    #[cfg(unix)]
+    let holder_sock = sock_dir.join("h-adopt-7.sock").display().to_string();
+    #[cfg(windows)]
+    let holder_sock = format!(r"\\.\pipe\tmxr-adopt-h-{}-7", std::process::id());
+    let holder_ep = Endpoint::resolve(Some(Path::new(&holder_sock)), None).unwrap();
+
+    let mut holder_child = tmxr_term::child::command(env!("CARGO_BIN_EXE_tmxr"))
+        .args(["__holder", &holder_sock])
+        .envs(t.env())
+        .spawn()
+        .expect("spawn tmxr __holder");
+
+    // Connect to the holder and spawn an interactive shell inside pane %7.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut stream = loop {
+        match holder_ep.connect() {
+            Ok(s) => break s,
+            Err(e) if Instant::now() >= deadline => {
+                let _ = holder_child.kill();
+                panic!("could not connect to holder: {e}");
+            }
+            Err(_) => std::thread::sleep(Duration::from_millis(20)),
+        }
+    };
+
+    let token = [0xAB; 16];
+    let instance_id = 0xfeed_face_cafe_babe;
+    write_holder_msg(
+        &mut stream,
+        &ToHolder::Hello {
+            version: HOLDER_PROTOCOL_VERSION,
+            caps: HolderCaps::NONE,
+            token,
+            orphan_timeout_ms: None,
+        },
+    )
+    .unwrap();
+    match read_holder_msg::<_, FromHolder>(&mut stream).unwrap() {
+        Some(FromHolder::Hello { .. }) => {}
+        other => panic!("unexpected initial Hello: {other:?}"),
+    }
+
+    let shell = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
+    // Use bogus old server PID 1 in TMXR so the restarted server can ONLY
+    // recognise this pane via `instance_id`.
+    let tmxr_val = format_tmxr_env_with_instance(&server_ep, 1, instance_id, Some(2));
+    let spawn_req = SpawnRequest {
+        argv: vec![shell.to_owned()],
+        cwd: Some(t.dir.path().to_path_buf()),
+        env: vec![
+            ("TERM".into(), "xterm-256color".into()),
+            (ENV_TMXR.into(), tmxr_val),
+            (ENV_TMXR_PANE.into(), "%7".into()),
+        ],
+        unset_env: Vec::new(),
+        cols: 80,
+        rows: 24,
+        pixel_width: 0,
+        pixel_height: 0,
+        login_shell: false,
+        spawn_id: 5,
+        pane_id: 7,
+    };
+    write_holder_msg(&mut stream, &ToHolder::Spawn(spawn_req)).unwrap();
+    let child_pid = match read_holder_msg::<_, FromHolder>(&mut stream).unwrap() {
+        Some(FromHolder::Hello { pid: Some(pid), .. }) => pid,
+        other => panic!("unexpected Spawn reply: {other:?}"),
+    };
+    write_holder_msg(&mut stream, &ToHolder::TakeFrom { seq: 0 }).unwrap();
+    match read_holder_msg::<_, FromHolder>(&mut stream).unwrap() {
+        Some(FromHolder::TakeFromReply { .. }) => {}
+        other => panic!("unexpected TakeFromReply: {other:?}"),
+    }
+
+    // Send a command before the server restart and wait until the holder's
+    // ring has recorded its output.
+    write_holder_msg(
+        &mut stream,
+        &ToHolder::Input(b"echo before-restart\r\n".to_vec()),
+    )
+    .unwrap();
+    let mut seen = Vec::new();
+    let mut last_seq = 0u64;
+    let out_deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < out_deadline {
+        match read_holder_msg::<_, FromHolder>(&mut stream).unwrap() {
+            Some(FromHolder::Output { seq, bytes }) => {
+                last_seq = seq + bytes.len() as u64;
+                seen.extend_from_slice(&bytes);
+                let text = String::from_utf8_lossy(&seen);
+                if text.contains("before-restart") {
+                    break;
+                }
+            }
+            Some(other) => panic!("unexpected holder msg while waiting for output: {other:?}"),
+            None => panic!("holder closed stream prematurely"),
+        }
+    }
+    assert!(
+        String::from_utf8_lossy(&seen).contains("before-restart"),
+        "shell never printed before-restart"
+    );
+
+    // Put the holder into Going mode and disconnect (simulating old server exit).
+    write_holder_msg(
+        &mut stream,
+        &ToHolder::Going {
+            snapshot_seq: last_seq,
+        },
+    )
+    .unwrap();
+    drop(stream);
+
+    // Write `server.state` into the new server's private state directory.
+    let state_dir = t
+        .dir
+        .path()
+        .join("state")
+        .join("tmxr")
+        .join("servers")
+        .join(server_state_key(&server_ep));
+    std::fs::create_dir_all(&state_dir).unwrap();
+
+    let layout =
+        r#"{"V":2,"L":{"t":"p","w":80,"h":24,"x":0,"y":0,"a":true,"i":0,"I":"%7"}}"#.to_owned();
+    let state = ServerState {
+        instance_id,
+        holder_token: token,
+        next_pane: 8,
+        next_window: 4,
+        next_session: 3,
+        next_spawn: 6,
+        next_buffer: 0,
+        next_pipe: 0,
+        global_env: Vec::new(),
+        global_hooks: BTreeMap::new(),
+        global_user_options: BTreeMap::new(),
+        global_window_user_options: BTreeMap::new(),
+        sessions: vec![SavedSession {
+            id: 2,
+            name: "adopted".into(),
+            windows: BTreeMap::from([(0, 3)]),
+            current: 0,
+            stack: Vec::new(),
+            cwd: t.dir.path().to_path_buf(),
+            env: Vec::new(),
+            user_options: BTreeMap::new(),
+            options: BTreeMap::new(),
+            hooks: BTreeMap::new(),
+            created_unix_secs: 1_700_000_000,
+            activity_unix_secs: 1_700_000_000,
+            last_attached_unix_secs: None,
+        }],
+        groups: Vec::new(),
+        windows: vec![SavedWindow {
+            id: 3,
+            name: "main".into(),
+            layout,
+            order: vec![7],
+            active: 7,
+            last_panes: Vec::new(),
+            zoomed: false,
+            cols: 80,
+            rows: 24,
+            xpixel: 0,
+            ypixel: 0,
+            preset: 0,
+            old_layout: None,
+            bell: BTreeSet::new(),
+            activity: BTreeSet::new(),
+            silence: BTreeSet::new(),
+            user_options: BTreeMap::new(),
+            options: BTreeMap::new(),
+            hooks: BTreeMap::new(),
+        }],
+        panes: vec![SavedPane {
+            id: 7,
+            window: 3,
+            spawn_id: 5,
+            argv: vec![shell.to_owned()],
+            start_cwd: t.dir.path().to_path_buf(),
+            title: Some("adopted-pane".into()),
+            cols: 80,
+            rows: 24,
+            dead: None,
+            dead_time_unix_secs: None,
+            dead_signal: None,
+            input_off: false,
+            empty: false,
+            holder_endpoint: Some(holder_sock.clone()),
+            snapshot_seq: None,
+            user_options: BTreeMap::new(),
+            options: BTreeMap::new(),
+            hooks: BTreeMap::new(),
+        }],
+        marked: None,
+        buffers: Vec::new(),
+    };
+    let state_bytes = encode_state_bytes(&state).unwrap();
+    std::fs::write(state_dir.join(STATE_FILE_NAME), state_bytes).unwrap();
+
+    // Start the new server: it adopts `server.state` and reconnects to our holder.
+    let start = t.output_at(&server_sock, &["start-server"]);
+    assert!(
+        start.status.success(),
+        "start-server failed: {}",
+        String::from_utf8_lossy(&start.stderr)
+    );
+
+    let run_at = |args: &[&str]| {
+        let out = t.output_at(&server_sock, args);
+        assert!(
+            out.status.success(),
+            "{args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+
+    // Exact session, window, pane IDs and surviving child PID were preserved.
+    let info = run_at(&[
+        "list-panes",
+        "-a",
+        "-F",
+        "#{session_id}:#{session_name}:#{window_id}:#{pane_id}:#{pane_pid}",
+    ]);
+    assert_eq!(info.trim(), format!("$2:adopted:@3:%7:{child_pid}"));
+
+    // Output from before the restart was replayed into the pane's screen.
+    let wait_capture = |needle: &str| {
+        let dl = Instant::now() + Duration::from_secs(10);
+        loop {
+            let text = run_at(&["capture-pane", "-p", "-t", "%7"]);
+            if text.contains(needle) {
+                return text;
+            }
+            assert!(
+                Instant::now() < dl,
+                "timed out waiting for {needle:?} in adopted pane:\n{text}"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    wait_capture("before-restart");
+
+    // The adopted pane still accepts live input and produces output.
+    run_at(&["send-keys", "-t", "%7", "echo after-restart", "Enter"]);
+    wait_capture("after-restart");
+
+    // Running a `tmxr` command INSIDE the adopted pane still recognises its
+    // own pane ID (`%7`) via `instance_id` in `$TMXR` despite the new server PID.
+    let cmd = format!(
+        "\"{}\" display-message -p \"MYPANE=#{{pane_id}}\"",
+        env!("CARGO_BIN_EXE_tmxr")
+    );
+    run_at(&["send-keys", "-t", "%7", &cmd, "Enter"]);
+    wait_capture("MYPANE=%7");
+
+    // Clean shutdown closes the adopted holder.
+    run_at(&["kill-server"]);
+    let exit_dl = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Ok(Some(_)) = holder_child.try_wait() {
+            break;
+        }
+        assert!(
+            Instant::now() < exit_dl,
+            "adopted holder did not exit after kill-server"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}

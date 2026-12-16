@@ -144,3 +144,10 @@ path = "fuzz_targets/snapshot_roundtrip.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "state_load"
+path = "fuzz_targets/state_load.rs"
+test = false
+doc = false
+bench = false

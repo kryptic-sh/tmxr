@@ -39,6 +39,7 @@ pub mod requests;
 pub mod resurrect;
 pub mod scrollbar;
 pub mod server;
+pub mod state_file;
 pub mod target;
 pub mod util;
 pub mod vars;
@@ -172,7 +173,22 @@ fn serve(
     }
     // After the config, as tmux's cfg_done.
     srv.load_prompt_history();
-    if srv.cfg.resurrect.restore_on_start
+    let adopted = match state_file::state_dir_for(&srv.endpoint) {
+        Ok(dir) => match srv.adopt_state(&dir) {
+            Ok(adopted) => adopted,
+            Err(e) => {
+                tracing::warn!("state adoption failed: {e}");
+                srv.log_message(format!("state adoption failed: {e}"));
+                false
+            }
+        },
+        Err(e) => {
+            tracing::warn!("could not resolve state dir: {e}");
+            false
+        }
+    };
+    if !adopted
+        && srv.cfg.resurrect.restore_on_start
         && let Err(e) = resurrect::restore_on_start(&mut srv)
     {
         srv.log_message(format!("resurrect: {e}"));

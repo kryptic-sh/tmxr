@@ -18,7 +18,9 @@ use std::path::{Path, PathBuf};
 use interprocess::local_socket::traits::Stream as _;
 use interprocess::local_socket::{GenericFilePath, Listener, ListenerOptions, Stream, ToFsName};
 
-/// Environment variable set in every pane: `<endpoint>,<server pid>,<session id>`.
+/// Environment variable set in every pane:
+/// `<endpoint>,<server pid>:<instance id>,<session id>` (or legacy
+/// `<endpoint>,<server pid>,<session id>`).
 pub const ENV_TMXR: &str = "TMXR";
 /// Environment variable set in every pane: `%<pane id>`.
 pub const ENV_TMXR_PANE: &str = "TMXR_PANE";
@@ -315,18 +317,46 @@ pub fn format_tmxr_env(endpoint: &Endpoint, server_pid: u32, session_id: Option<
     format!("{},{server_pid},{session}", endpoint.path.display())
 }
 
-/// Parse `$TMXR` into (endpoint path, server pid, session id; `None` for
-/// `-1`). The path is split off from the right, so a path containing commas
-/// still parses.
-pub fn parse_tmxr_env(value: &str) -> Option<(PathBuf, u32, Option<u32>)> {
+/// Format the `$TMXR` value including the server's persistent `instance_id`
+/// alongside its `server_pid`, so commands run inside adopted panes continue
+/// to recognise their pane after a server restart.
+pub fn format_tmxr_env_with_instance(
+    endpoint: &Endpoint,
+    server_pid: u32,
+    instance_id: u64,
+    session_id: Option<u32>,
+) -> String {
+    let session = session_id.map_or_else(|| "-1".to_owned(), |s| s.to_string());
+    format!(
+        "{},{server_pid}:{instance_id:x},{session}",
+        endpoint.path.display()
+    )
+}
+
+/// Parse `$TMXR` into `(endpoint path, server pid, optional instance id,
+/// session id; None for -1)`. Accepts both `<path>,<pid>,<session>` and
+/// `<path>,<pid>:<hex_instance_id>,<session>`. The path is split off from the
+/// right, so a path containing commas still parses.
+pub fn parse_tmxr_env_full(value: &str) -> Option<(PathBuf, u32, Option<u64>, Option<u32>)> {
     let mut parts = value.rsplitn(3, ',');
     let session = match parts.next()? {
         "-1" => None,
         s => Some(s.parse().ok()?),
     };
-    let pid = parts.next()?.parse().ok()?;
+    let pid_part = parts.next()?;
+    let (pid, instance) = match pid_part.split_once(':') {
+        Some((p, inst)) => (p.parse().ok()?, Some(u64::from_str_radix(inst, 16).ok()?)),
+        None => (pid_part.parse().ok()?, None),
+    };
     let path = parts.next().filter(|p| !p.is_empty())?;
-    Some((PathBuf::from(path), pid, session))
+    Some((PathBuf::from(path), pid, instance, session))
+}
+
+/// Parse `$TMXR` into (endpoint path, server pid, session id; `None` for
+/// `-1`). The path is split off from the right, so a path containing commas
+/// still parses.
+pub fn parse_tmxr_env(value: &str) -> Option<(PathBuf, u32, Option<u32>)> {
+    parse_tmxr_env_full(value).map(|(path, pid, _, session)| (path, pid, session))
 }
 
 fn validate_label(label: &str) -> io::Result<()> {
@@ -611,6 +641,23 @@ mod tests {
         );
         assert_eq!(parse_tmxr_env("nonsense"), None);
         assert_eq!(parse_tmxr_env(",1,2"), None);
+
+        let v = format_tmxr_env_with_instance(&ep, 99, 0xdead_beef_cafe_1234, Some(3));
+        assert_eq!(
+            parse_tmxr_env_full(&v),
+            Some((
+                PathBuf::from("/tmp/a,b/default"),
+                99,
+                Some(0xdead_beef_cafe_1234),
+                Some(3),
+            ))
+        );
+        assert_eq!(
+            parse_tmxr_env(&v),
+            Some((PathBuf::from("/tmp/a,b/default"), 99, Some(3)))
+        );
+        assert_eq!(parse_tmxr_env_full("/tmp/s,99:nothex,0"), None);
+        assert_eq!(parse_tmxr_env_full("/tmp/s,99:,0"), None);
     }
 
     #[test]

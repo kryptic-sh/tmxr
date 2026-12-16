@@ -313,15 +313,25 @@ fn run_shell_children_get_tmxr_and_the_session_environment() {
             .trim()
             .to_owned()
     };
-    let want = format!(
-        "{},{},{}",
-        show("#{socket_path}"),
-        show("#{pid}"),
-        show("#{session_id}").trim_start_matches('$')
-    );
+    let want_sock = show("#{socket_path}");
+    let want_pid: u32 = show("#{pid}").parse().unwrap();
+    let want_sess: u32 = show("#{session_id}")
+        .trim_start_matches('$')
+        .parse()
+        .unwrap();
     // No -t, which would show the output in the pane, as tmux's: the one
     // session is the current one.
-    assert_eq!(t.run(&["run-shell", &var("TMXR")]).trim(), want);
+    let got_tmxr = t.run(&["run-shell", &var("TMXR")]).trim().to_owned();
+    let (got_sock, got_pid, got_inst, got_sess) =
+        tmxr_proto::socket::parse_tmxr_env_full(&got_tmxr)
+            .unwrap_or_else(|| panic!("invalid TMXR value: {got_tmxr:?}"));
+    assert_eq!(got_sock, std::path::Path::new(&want_sock));
+    assert_eq!(got_pid, want_pid);
+    assert!(
+        got_inst.is_some(),
+        "TMXR should carry server instance id: {got_tmxr:?}"
+    );
+    assert_eq!(got_sess, Some(want_sess));
     assert_eq!(t.run(&["run-shell", &var("E2E_JOB")]).trim(), "fromsession");
     // So a tmxr command a job runs reaches this server, not the default one.
     let has = format!(

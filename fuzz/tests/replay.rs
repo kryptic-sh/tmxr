@@ -24,13 +24,14 @@ fn every_seed_and_regression_input_passes_its_target() {
     }
     // Every target has seeds, so a run that found none read the wrong place.
     assert!(ran >= tmxr_fuzz::TARGETS.len(), "ran {ran} inputs");
-    // And the snapshot targets' seeds get past a refusal.
+    // And the snapshot and state_load targets' seeds get past a refusal.
     for (what, count) in [
         ("snapshot_load never loaded", &tmxr_fuzz::LOAD_LOADED),
         (
             "snapshot_roundtrip never resumed",
             &tmxr_fuzz::ROUNDTRIP_RESUMED,
         ),
+        ("state_load never loaded", &tmxr_fuzz::STATE_LOADED),
     ] {
         assert!(count.load(Ordering::Relaxed) > 0, "{what}");
     }

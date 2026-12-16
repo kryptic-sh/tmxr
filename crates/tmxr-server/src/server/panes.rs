@@ -168,7 +168,12 @@ impl Server {
         ));
         env.set.push((
             tmxr_proto::socket::ENV_TMXR.into(),
-            tmxr_proto::socket::format_tmxr_env(&self.endpoint, self.pid, session),
+            tmxr_proto::socket::format_tmxr_env_with_instance(
+                &self.endpoint,
+                self.pid,
+                self.instance_id,
+                session,
+            ),
         ));
         env
     }
@@ -225,7 +230,7 @@ impl Server {
         (spec, cwd)
     }
 
-    fn holder_orphan_timeout_ms(&self) -> Option<u64> {
+    pub(crate) fn holder_orphan_timeout_ms(&self) -> Option<u64> {
         self.cfg
             .pane_holder_timeout
             .map(|secs| secs.saturating_mul(1000))

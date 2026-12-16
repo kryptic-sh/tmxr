@@ -66,6 +66,23 @@ impl PaneIo {
         matches!(self, Self::Holder(_))
     }
 
+    /// Endpoint of the pane's holder process, if holder-backed.
+    pub fn holder_endpoint(&self) -> Option<&Endpoint> {
+        match self {
+            Self::Direct(_) => None,
+            Self::Holder(holder) => Some(holder.endpoint()),
+        }
+    }
+
+    /// Output byte sequence number last consumed by the server for this pane,
+    /// if holder-backed.
+    pub const fn consumed_seq(&self) -> Option<u64> {
+        match self {
+            Self::Direct(_) => None,
+            Self::Holder(holder) => Some(holder.consumed_seq()),
+        }
+    }
+
     /// Write input bytes to the pane's terminal without blocking the server.
     pub fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
         match self {
@@ -203,7 +220,114 @@ pub struct HolderClient {
     last_modes: ModesRecord,
 }
 
+/// Result of reconnecting to an already-running `tmxr __holder` process
+/// ([`HolderClient::connect_existing`]).
+pub struct AdoptedHolder {
+    pub client: HolderClient,
+    pub ring_oldest: u64,
+    pub ring_next: u64,
+    pub modes: Option<(u64, ModesRecord)>,
+    pub piping: bool,
+    pub spawn_id: u64,
+    /// True when the requested `from_seq` was absent, ahead of `ring_next`, or
+    /// already evicted from the holder's ring (`ring_oldest > from_seq`), so
+    /// the server must discard any snapshot and replay into a fresh emulator.
+    pub needs_fresh_emulator: bool,
+}
+
 impl HolderClient {
+    /// Connect to a running `tmxr __holder` at `endpoint`, verify owner peer
+    /// credentials, authenticate with `token`, request output from `from_seq`
+    /// (or `0` when no usable snapshot sequence is available), and start the
+    /// reader/writer threads.
+    ///
+    /// Bytes in `[from_seq.max(oldest)..next)` arrive as `Event::HolderReplay`
+    /// (no side effects) and bytes `>= next` arrive as live `Event::PtyOutput`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn connect_existing(
+        endpoint: &Endpoint,
+        token: [u8; 16],
+        pane_id: PaneId,
+        spawn_id: u64,
+        from_seq: Option<u64>,
+        orphan_timeout_ms: Option<u64>,
+        output: Arc<OutputQueue>,
+        events: Sender<Event>,
+    ) -> Result<AdoptedHolder, String> {
+        let stream = endpoint
+            .connect()
+            .map_err(|e| format!("could not connect to pane holder: {e}"))?;
+        verify_peer_is_owner(&stream)
+            .map_err(|e| format!("holder peer verification failed: {e}"))?;
+
+        let stream = Arc::new(stream);
+        let hello = ToHolder::Hello {
+            version: HOLDER_PROTOCOL_VERSION,
+            caps: HolderCaps::NONE,
+            token,
+            orphan_timeout_ms,
+        };
+        write_holder_msg(&mut &*stream, &hello)
+            .map_err(|e| format!("holder Hello write failed: {e}"))?;
+        let info = read_hello_or_error(&mut &*stream, "adopt Hello")?;
+
+        let (request_seq, mut needs_fresh_emulator) = match from_seq {
+            Some(seq) if seq >= info.ring_oldest && seq <= info.ring_next => (seq, false),
+            _ => (0, true),
+        };
+
+        let result = (|| -> Result<AdoptedHolder, String> {
+            write_holder_msg(&mut &*stream, &ToHolder::TakeFrom { seq: request_seq })
+                .map_err(|e| format!("holder TakeFrom write failed: {e}"))?;
+            let (oldest, next) = read_take_from_reply(&mut &*stream)?;
+            if let Some(seq) = from_seq
+                && oldest > seq
+            {
+                needs_fresh_emulator = true;
+            }
+
+            let consumed_seq = oldest.max(request_seq).min(next);
+            let (tx, writer) =
+                start_io_threads(pane_id, spawn_id, Arc::clone(&stream), next, output, events)?;
+
+            let last_modes = info
+                .modes
+                .as_ref()
+                .map(|(_, m)| m.clone())
+                .unwrap_or_default();
+
+            let client = Self {
+                pane_id,
+                endpoint: endpoint.clone(),
+                stream: Arc::clone(&stream),
+                tx: Some(tx),
+                writer: Some(writer),
+                pid: info.pid,
+                tty: info.tty,
+                bundled_conpty: info.bundled_conpty,
+                consumed_seq,
+                last_modes,
+            };
+
+            Ok(AdoptedHolder {
+                client,
+                ring_oldest: oldest,
+                ring_next: next,
+                modes: info.modes,
+                piping: info.piping,
+                spawn_id: info.spawn_id,
+                needs_fresh_emulator,
+            })
+        })();
+
+        if result.is_err() {
+            // Do not send Close: a transient adoption error must not kill a
+            // live pane program.
+            let _ = hang_up(&stream);
+        }
+        result
+    }
+
     /// Spawn a detached `tmxr __holder` for `pane_id`, authenticate, spawn
     /// `req` inside it, and start streaming its output into `output` / `events`.
     pub fn spawn_new(
@@ -358,6 +482,30 @@ impl HolderClient {
             let _ = hang_up(&stream);
         }
         post_hello
+    }
+
+    pub fn endpoint(&self) -> &Endpoint {
+        &self.endpoint
+    }
+
+    pub const fn consumed_seq(&self) -> u64 {
+        self.consumed_seq
+    }
+
+    /// Notify the holder that the server is exiting for an upgrade/restart and
+    /// must retain everything from `snapshot_seq` without an orphan timeout.
+    pub fn going(&self, snapshot_seq: u64) -> io::Result<()> {
+        self.send(ToHolder::Going { snapshot_seq })
+    }
+
+    /// Disconnect from the holder without closing it so the pane program keeps
+    /// running for a future server to adopt.
+    pub fn detach(&mut self) {
+        self.tx = None;
+        let _ = hang_up(&self.stream);
+        if let Some(handle) = self.writer.take() {
+            let _ = handle.join();
+        }
     }
 
     pub fn pid(&self) -> Option<u32> {
@@ -516,11 +664,78 @@ pub fn modes_record(emu: &Emulator) -> ModesRecord {
     }
 }
 
+/// Apply a saved [`ModesRecord`] to a freshly created [`Emulator`] (for
+/// post-crash / gap replay when no emulator snapshot is available), then
+/// restore the pane's configured `alternate_screen`, `extended_keys`, and
+/// `kitty_keys` policies.
+pub fn apply_modes_record(
+    emu: &mut Emulator,
+    record: &ModesRecord,
+    alternate_screen: bool,
+    extended_keys: tmxr_term::ExtendedKeys,
+    kitty_keys: bool,
+) {
+    use std::fmt::Write as _;
+    let mut seq = String::new();
+    let set_dec = |out: &mut String, mode: u16, on: bool| {
+        let ch = if on { 'h' } else { 'l' };
+        let _ = write!(out, "\x1b[?{mode}{ch}");
+    };
+    set_dec(&mut seq, 2004, record.bracketed_paste);
+    set_dec(&mut seq, 1, record.app_cursor);
+    seq.push_str(if record.app_keypad { "\x1b=" } else { "\x1b>" });
+    set_dec(&mut seq, 1004, record.focus_events);
+    match record.mouse_mode {
+        1 => set_dec(&mut seq, 9, true),
+        2 => set_dec(&mut seq, 1000, true),
+        3 => set_dec(&mut seq, 1002, true),
+        4 => set_dec(&mut seq, 1003, true),
+        _ => {}
+    }
+    match record.mouse_encoding {
+        1 => set_dec(&mut seq, 1005, true),
+        2 => set_dec(&mut seq, 1006, true),
+        _ => {}
+    }
+    if record.modify_other_keys > 0 && record.modify_other_keys <= 2 {
+        let _ = write!(seq, "\x1b[>4;{}m", record.modify_other_keys);
+    }
+    for &flags in record.kitty_flags_main.iter().take(16) {
+        let _ = write!(seq, "\x1b[>{flags}u");
+    }
+    if record.alternate_screen || !record.kitty_flags_alt.is_empty() {
+        set_dec(&mut seq, 1049, true);
+        for &flags in record.kitty_flags_alt.iter().take(16) {
+            let _ = write!(seq, "\x1b[>{flags}u");
+        }
+        if !record.alternate_screen {
+            set_dec(&mut seq, 1049, false);
+        }
+    }
+    emu.set_alternate_screen(true);
+    emu.set_extended_keys(tmxr_term::ExtendedKeys::On);
+    emu.set_kitty_keys(true);
+    drop(emu.process(seq.as_bytes()));
+    drop(emu.take_queries());
+    let _ = emu.take_bell();
+    drop(emu.take_clipboard());
+    drop(emu.take_passthrough());
+    drop(emu.take_rename());
+    drop(emu.take_shell_marks());
+    emu.set_alternate_screen(alternate_screen);
+    emu.set_extended_keys(extended_keys);
+    emu.set_kitty_keys(kitty_keys);
+}
+
 struct HelloInfo {
     pid: Option<u32>,
     tty: Option<String>,
     bundled_conpty: bool,
+    spawn_id: u64,
+    ring_oldest: u64,
     ring_next: u64,
+    modes: Option<(u64, ModesRecord)>,
+    piping: bool,
 }
 
 fn read_hello_or_error<R: io::Read>(stream: &mut R, stage: &str) -> Result<HelloInfo, String> {
@@ -530,14 +745,22 @@ fn read_hello_or_error<R: io::Read>(stream: &mut R, stage: &str) -> Result<Hello
                 bundled_conpty,
                 pid,
                 tty,
+                spawn_id,
+                ring_oldest,
                 ring_next,
+                modes,
+                piping,
                 ..
             })) => {
                 return Ok(HelloInfo {
                     pid,
                     tty,
                     bundled_conpty,
+                    spawn_id,
+                    ring_oldest,
                     ring_next,
+                    modes,
+                    piping,
                 });
             }
             Ok(Some(FromHolder::Error(msg))) => return Err(msg),
@@ -1083,5 +1306,38 @@ mod tests {
             srv.windows[&wid].activity.is_empty(),
             "replay must not raise activity alerts"
         );
+    }
+
+    #[test]
+    fn apply_modes_record_round_trips() {
+        let mut emu = Emulator::new(24, 80, 100);
+        let want = ModesRecord {
+            bracketed_paste: true,
+            app_cursor: true,
+            app_keypad: true,
+            focus_events: true,
+            mouse_mode: 3,
+            mouse_encoding: 2,
+            alternate_screen: true,
+            modify_other_keys: 2,
+            kitty_flags_main: vec![1, 5],
+            kitty_flags_alt: vec![3],
+        };
+        apply_modes_record(&mut emu, &want, true, tmxr_term::ExtendedKeys::On, true);
+        assert_eq!(modes_record(&emu), want);
+
+        // When `kitty_keys` is disabled, kitty flag stacks are cleared.
+        let mut emu_no_kitty = Emulator::new(24, 80, 100);
+        apply_modes_record(
+            &mut emu_no_kitty,
+            &want,
+            true,
+            tmxr_term::ExtendedKeys::Off,
+            false,
+        );
+        let got = modes_record(&emu_no_kitty);
+        assert!(got.kitty_flags_main.is_empty());
+        assert!(got.kitty_flags_alt.is_empty());
+        assert!(got.bracketed_paste);
     }
 }
