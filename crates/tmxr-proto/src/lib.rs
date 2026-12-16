@@ -7,12 +7,17 @@
 //! with one [`ServerMsg::CommandResult`]. See `docs/plan/03-protocol.md`.
 
 pub mod codec;
+pub mod control;
 pub mod holder;
 pub mod socket;
 
 use serde::{Deserialize, Serialize};
 
 pub use codec::{ProtoError, read_msg, write_msg};
+pub use control::{
+    CONTROL_MAGIC, CONTROL_VERSION, ControlError, ControlOp, ControlReply, read_control_op,
+    read_control_op_after_magic, read_control_reply, write_control_op, write_control_reply,
+};
 
 /// Bumped on any change to a type in this module. Client and server refuse to
 /// talk across a mismatch rather than mis-decode each other.

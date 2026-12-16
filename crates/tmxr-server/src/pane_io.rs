@@ -113,6 +113,16 @@ impl PaneIo {
         }
     }
 
+    /// Notify a holder-backed pane that the server is exiting for an upgrade
+    /// (`ToHolder::Going`) and detach without closing the holder (no-op for
+    /// direct PTYs).
+    pub fn going_and_detach(&mut self, snapshot_seq: u64) -> io::Result<()> {
+        match self {
+            Self::Direct(_) => Ok(()),
+            Self::Holder(holder) => holder.going_and_detach(snapshot_seq),
+        }
+    }
+
     /// Send a signal to a holder-backed pane's program (no-op for direct PTYs).
     pub fn signal(&self, sig: HolderSignal) -> io::Result<()> {
         match self {
@@ -550,18 +560,34 @@ impl HolderClient {
     /// `ToHolder::Close` and waiting up to [`CLOSE_FLUSH_LIMIT`] for the writer
     /// thread to flush it before returning.
     pub fn close(&mut self) -> io::Result<()> {
+        self.flush_final_and_detach(ToHolder::Close, "timed out queueing Close to holder")
+    }
+
+    /// Notify the holder that the server is exiting for an upgrade, reliably
+    /// enqueueing `ToHolder::Going { snapshot_seq }` and waiting up to
+    /// [`CLOSE_FLUSH_LIMIT`] for the writer thread to flush it and hang up
+    /// without closing the holder.
+    pub fn going_and_detach(&mut self, snapshot_seq: u64) -> io::Result<()> {
+        self.flush_final_and_detach(
+            ToHolder::Going { snapshot_seq },
+            "timed out queueing Going to holder",
+        )
+    }
+
+    fn flush_final_and_detach(
+        &mut self,
+        final_msg: ToHolder,
+        timeout_msg: &'static str,
+    ) -> io::Result<()> {
         let deadline = Instant::now() + CLOSE_FLUSH_LIMIT;
         let res = if let Some(tx) = self.tx.take() {
-            let mut msg = ToHolder::Close;
+            let mut msg = final_msg;
             loop {
                 match tx.try_send(msg) {
                     Ok(()) => break Ok(()),
                     Err(TrySendError::Full(m)) => {
                         if Instant::now() >= deadline {
-                            break Err(io::Error::new(
-                                io::ErrorKind::WouldBlock,
-                                "timed out queueing Close to holder",
-                            ));
+                            break Err(io::Error::new(io::ErrorKind::WouldBlock, timeout_msg));
                         }
                         msg = m;
                         std::thread::sleep(Duration::from_millis(5));

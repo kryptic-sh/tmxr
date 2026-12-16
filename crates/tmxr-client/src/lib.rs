@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use interprocess::local_socket::Stream;
+use tmxr_proto::control::{ControlOp, ControlReply, read_control_reply, write_control_op};
 use tmxr_proto::socket::{ENV_TMXR, Endpoint};
 use tmxr_proto::{
     ClientMsg, Hello, PROTOCOL_VERSION, ServerMsg, TerminalInfo, read_msg, write_msg,
@@ -22,6 +23,10 @@ use tmxr_proto::{
 
 pub use spawn::SERVER_ARG;
 pub use terminal::PROBE_WAIT;
+
+/// Internal environment variable set on a client re-execed to reattach after a
+/// server upgrade handoff so it waits for the replacement server to bind.
+const ENV_WAIT_REATTACH: &str = "TMXR_WAIT_REATTACH";
 
 /// What to run.
 pub struct Options {
@@ -79,10 +84,13 @@ pub fn run(opts: Options) -> io::Result<i32> {
         eprintln!("sessions should be nested with care, unset ${ENV_TMXR} to force");
         return Ok(1);
     }
+    let wait_reattach = std::env::var_os(ENV_WAIT_REATTACH).is_some();
     let stream = match opts.endpoint.connect() {
         Ok(s) => s,
-        Err(e) if is_no_server(&e) && starts_server(&opts.args) => {
-            spawn::server(&opts.endpoint, opts.config.as_deref())?;
+        Err(e) if is_no_server(&e) && (starts_server(&opts.args) || wait_reattach) => {
+            if !wait_reattach {
+                spawn::server(&opts.endpoint, opts.config.as_deref())?;
+            }
             wait_for_server(&opts.endpoint)?
         }
         Err(e) if is_no_server(&e) => {
@@ -91,7 +99,50 @@ pub fn run(opts: Options) -> io::Result<i32> {
         }
         Err(e) => return Err(e),
     };
-    session(stream, opts.args)
+    let stdin_data = if tmxr_command::reads_stdin(&opts.args) {
+        let mut data = Vec::new();
+        io::stdin().read_to_end(&mut data)?;
+        Some(data)
+    } else {
+        None
+    };
+    match session(
+        stream,
+        &opts.endpoint,
+        opts.args.clone(),
+        stdin_data.as_deref(),
+        true,
+    )? {
+        SessionOutcome::Done(code) => Ok(code),
+        SessionOutcome::Upgraded { old_pid } => {
+            terminal::wait_for_exit(old_pid)?;
+            spawn::server(&opts.endpoint, opts.config.as_deref())?;
+            let new_stream = wait_for_server(&opts.endpoint)?;
+            match session(
+                new_stream,
+                &opts.endpoint,
+                opts.args,
+                stdin_data.as_deref(),
+                false,
+            )? {
+                SessionOutcome::Done(code) => Ok(code),
+                SessionOutcome::Upgraded { .. } => Ok(1),
+            }
+        }
+    }
+}
+
+/// Send a single frozen `TMXC` control request over a fresh connection and
+/// read its reply.
+fn send_control(endpoint: &Endpoint, op: &ControlOp) -> io::Result<ControlReply> {
+    let mut stream = endpoint.connect()?;
+    write_control_op(&mut stream, op).map_err(|e| io::Error::other(e.to_string()))?;
+    read_control_reply(&mut stream).map_err(|e| io::Error::other(e.to_string()))
+}
+
+enum SessionOutcome {
+    Done(i32),
+    Upgraded { old_pid: u32 },
 }
 
 fn is_no_server(e: &io::Error) -> bool {
@@ -143,6 +194,8 @@ fn hello() -> Hello {
             // which is asked only its probe's questions at attach.
             colour_answers: terminal::reads_vt(),
         });
+    let mut env = tmxr_term::env::vars();
+    env.retain(|(k, _)| k != ENV_WAIT_REATTACH);
     Hello {
         protocol: PROTOCOL_VERSION,
         version: env!("CARGO_PKG_VERSION").into(),
@@ -150,12 +203,18 @@ fn hello() -> Hello {
             .map(|d| d.display().to_string())
             .unwrap_or_default(),
         pid: std::process::id(),
-        env: tmxr_term::env::vars(),
+        env,
         terminal,
     }
 }
 
-fn session(stream: Stream, args: Vec<String>) -> io::Result<i32> {
+fn session(
+    stream: Stream,
+    endpoint: &Endpoint,
+    args: Vec<String>,
+    stdin_data: Option<&[u8]>,
+    allow_upgrade: bool,
+) -> io::Result<SessionOutcome> {
     // Read here and written by this thread and the input thread, as `&Stream`
     // reads and writes.
     let conn = Arc::new(stream);
@@ -167,9 +226,7 @@ fn session(stream: Stream, args: Vec<String>) -> io::Result<i32> {
     write_msg(&mut send, &ClientMsg::Hello(hello)).map_err(to_io)?;
     // `load-buffer -` reads this process's standard input: all of it goes
     // ahead of the command, in pieces a frame holds (one, empty, for none).
-    if tmxr_command::reads_stdin(&args) {
-        let mut data = Vec::new();
-        io::stdin().read_to_end(&mut data)?;
+    if let Some(data) = stdin_data {
         let mut pieces = data.chunks(tmxr_proto::STDIN_PIECE).peekable();
         if pieces.peek().is_none() {
             write_msg(&mut send, &ClientMsg::Stdin(Vec::new())).map_err(to_io)?;
@@ -198,7 +255,7 @@ fn session(stream: Stream, args: Vec<String>) -> io::Result<i32> {
             } else {
                 eprintln!("server closed the connection");
             }
-            return Ok(1);
+            return Ok(SessionOutcome::Done(1));
         };
         match msg {
             ServerMsg::Hello {
@@ -207,16 +264,45 @@ fn session(stream: Stream, args: Vec<String>) -> io::Result<i32> {
                 pid,
             } => {
                 // A server from before an upgrade refuses every command,
-                // `kill-server` too; the client ends it, as the refusal
-                // says to (its Hello is the same in every protocol).
+                // `kill-server` too. Ask it via the frozen `TMXC` control
+                // frame first so pane holders close cleanly; fall back to
+                // ending the server by PID for pre-TMXC servers.
                 if protocol != PROTOCOL_VERSION && kill_server {
+                    if let Ok(ControlReply::Ok) = send_control(endpoint, &ControlOp::KillServer) {
+                        return match terminal::wait_for_exit(pid) {
+                            Ok(()) => Ok(SessionOutcome::Done(0)),
+                            Err(e) => {
+                                eprintln!("kill-server: server {version} (pid {pid}): {e}");
+                                Ok(SessionOutcome::Done(1))
+                            }
+                        };
+                    }
                     return match terminal::end_server(pid) {
-                        Ok(()) => Ok(0),
+                        Ok(()) => Ok(SessionOutcome::Done(0)),
                         Err(e) => {
                             eprintln!("kill-server: server {version} (pid {pid}): {e}");
-                            Ok(1)
+                            Ok(SessionOutcome::Done(1))
                         }
                     };
+                }
+                // Upwards-only upgrade: when this client speaks a newer
+                // protocol than the running server, ask the server to hand off
+                // its state and holders via the frozen `TMXC` control frame.
+                if allow_upgrade && protocol < PROTOCOL_VERSION {
+                    match send_control(
+                        endpoint,
+                        &ControlOp::Upgrade {
+                            client_protocol: PROTOCOL_VERSION,
+                        },
+                    ) {
+                        Ok(ControlReply::Ok) => {
+                            return Ok(SessionOutcome::Upgraded { old_pid: pid });
+                        }
+                        Ok(ControlReply::Refused(reason)) => {
+                            eprintln!("server upgrade refused: {reason}");
+                        }
+                        Err(_) => {}
+                    }
                 }
                 if protocol != PROTOCOL_VERSION {
                     eprintln!(
@@ -264,13 +350,17 @@ fn session(stream: Stream, args: Vec<String>) -> io::Result<i32> {
                 if !stderr.is_empty() {
                     eprintln!("{}", stderr.trim_end());
                 }
-                return Ok(status);
+                return Ok(SessionOutcome::Done(status));
             }
             ServerMsg::Detached {
-                exec: Some(argv), ..
+                reason,
+                exec: Some(argv),
+                ..
             } => {
                 drop(term.take());
-                return terminal::exec(&argv);
+                let upgrading = reason == "server upgrading";
+                let extra_env = upgrading.then_some((ENV_WAIT_REATTACH, "1"));
+                return terminal::exec(&argv, !upgrading, extra_env).map(SessionOutcome::Done);
             }
             ServerMsg::Detached { reason, hangup, .. } => {
                 drop(term.take());
@@ -278,7 +368,7 @@ fn session(stream: Stream, args: Vec<String>) -> io::Result<i32> {
                 if hangup {
                     terminal::hang_up_parent()?;
                 }
-                return Ok(0);
+                return Ok(SessionOutcome::Done(0));
             }
             ServerMsg::Suspend => {
                 // Hand the terminal back to the shell while stopped.

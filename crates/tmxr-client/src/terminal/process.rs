@@ -83,21 +83,41 @@ const SERVER_EXIT_WAIT: std::time::Duration = std::time::Duration::from_secs(10)
 /// `kill-server` (saving its sessions first).
 #[cfg(unix)]
 pub fn end_server(pid: u32) -> io::Result<()> {
-    let pid = libc::pid_t::try_from(pid).map_err(io::Error::other)?;
+    let raw_pid = libc::pid_t::try_from(pid).map_err(io::Error::other)?;
     // SAFETY: `kill` only sends a signal.
-    if unsafe { libc::kill(pid, libc::SIGTERM) } != 0 {
+    if unsafe { libc::kill(raw_pid, libc::SIGTERM) } != 0 {
         return Err(io::Error::last_os_error());
     }
+    wait_for_exit(pid)
+}
+
+/// Wait for server process `pid` to exit (after asking it to upgrade or shut
+/// down via the frozen control frame).
+#[cfg(unix)]
+pub fn wait_for_exit(pid: u32) -> io::Result<()> {
+    if pid == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid server pid 0",
+        ));
+    }
+    let raw_pid = libc::pid_t::try_from(pid).map_err(io::Error::other)?;
     let deadline = std::time::Instant::now() + SERVER_EXIT_WAIT;
-    // Signal 0 checks the process is still there, sending nothing.
-    // SAFETY: as above.
-    while unsafe { libc::kill(pid, 0) } == 0 {
+    loop {
+        // Signal 0 checks the process is still there, sending nothing.
+        // SAFETY: `kill` with signal 0 only probes process existence.
+        if unsafe { libc::kill(raw_pid, 0) } != 0 {
+            let err = io::Error::last_os_error();
+            if err.raw_os_error() == Some(libc::ESRCH) {
+                return Ok(());
+            }
+            return Err(err);
+        }
         if std::time::Instant::now() >= deadline {
             return Err(io::Error::other(format!("server {pid} did not exit")));
         }
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        std::thread::sleep(std::time::Duration::from_millis(20));
     }
-    Ok(())
 }
 
 /// [`end_server`] on Windows, where another process cannot ask the server
@@ -129,33 +149,81 @@ pub fn end_server(pid: u32) -> io::Result<()> {
     }
 }
 
-/// Run `argv` in this client's place (`detach-client -E`), its shell as
-/// `SHELL`, as tmux's client_exec: the process becomes it, so this returns
-/// only when that fails.
-#[cfg(unix)]
-pub fn exec(argv: &[String]) -> io::Result<i32> {
-    use std::os::unix::process::CommandExt as _;
-    let (shell, args) = argv
-        .split_first()
-        .ok_or_else(|| io::Error::other("empty command"))?;
-    Err(tmxr_term::child::command(shell)
-        .args(args)
-        .env("SHELL", shell)
-        .exec())
+/// Wait for server process `pid` to exit (after asking it to upgrade or shut
+/// down via the frozen control frame).
+#[cfg(windows)]
+pub fn wait_for_exit(pid: u32) -> io::Result<()> {
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_INVALID_PARAMETER, WAIT_OBJECT_0};
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+    };
+    if pid == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid server pid 0",
+        ));
+    }
+    // SAFETY: OpenProcess takes plain values and returns a handle or null.
+    let process = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+    if process.is_null() {
+        let err = io::Error::last_os_error();
+        if err.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) {
+            return Ok(());
+        }
+        return Err(err);
+    }
+    let wait = u32::try_from(SERVER_EXIT_WAIT.as_millis()).unwrap_or(u32::MAX);
+    // SAFETY: `process` is the open handle just returned, closed once here.
+    let ended = unsafe {
+        let ended = WaitForSingleObject(process, wait) == WAIT_OBJECT_0;
+        CloseHandle(process);
+        ended
+    };
+    if ended {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!("server {pid} did not exit")))
+    }
 }
 
-/// Run `argv` for this client (`detach-client -E`), its shell as `SHELL`,
-/// and exit with its status: Windows cannot replace a running process, as
-/// tmux's client_exec does.
-#[cfg(windows)]
-pub fn exec(argv: &[String]) -> io::Result<i32> {
-    let (shell, args) = argv
+/// Run `argv` in this client's place (`detach-client -E`, or upgrade
+/// reattach). When `set_shell` is true (`detach-client -E`), sets `SHELL` to
+/// `argv[0]`, as tmux's `client_exec` does; upgrade reattach leaves `SHELL`
+/// untouched and passes `extra_env`.
+#[cfg(unix)]
+pub fn exec(argv: &[String], set_shell: bool, extra_env: Option<(&str, &str)>) -> io::Result<i32> {
+    use std::os::unix::process::CommandExt as _;
+    let (program, args) = argv
         .split_first()
         .ok_or_else(|| io::Error::other("empty command"))?;
-    let status = tmxr_term::child::command(shell)
-        .args(args)
-        .env("SHELL", shell)
-        .status()?;
+    let mut cmd = tmxr_term::child::command(program);
+    cmd.args(args);
+    if set_shell {
+        cmd.env("SHELL", program);
+    }
+    if let Some((k, v)) = extra_env {
+        cmd.env(k, v);
+    }
+    Err(cmd.exec())
+}
+
+/// Run `argv` for this client (`detach-client -E`, or upgrade reattach) and
+/// exit with its status: Windows cannot replace a running process, as tmux's
+/// `client_exec` does.
+#[cfg(windows)]
+pub fn exec(argv: &[String], set_shell: bool, extra_env: Option<(&str, &str)>) -> io::Result<i32> {
+    let (program, args) = argv
+        .split_first()
+        .ok_or_else(|| io::Error::other("empty command"))?;
+    let mut cmd = tmxr_term::child::command(program);
+    cmd.args(args);
+    if set_shell {
+        cmd.env("SHELL", program);
+    }
+    if let Some((k, v)) = extra_env {
+        cmd.env(k, v);
+    }
+    let status = cmd.status()?;
     Ok(status.code().unwrap_or(1))
 }
 

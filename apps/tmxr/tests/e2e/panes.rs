@@ -1426,3 +1426,166 @@ fn pane_holders_survive_server_restart_via_adoption() {
         std::thread::sleep(Duration::from_millis(50));
     }
 }
+
+/// Frozen `TMXC` control frame upgrade handoff:
+/// - `ControlOp::Upgrade` with `client_protocol <= PROTOCOL_VERSION` is refused
+///   (upwards-only).
+/// - `ControlOp::Upgrade` with `client_protocol > PROTOCOL_VERSION` saves
+///   server state + emulator snapshots, puts holders into `Going` mode without
+///   closing them, replies `ControlReply::Ok`, and exits the old server.
+/// - Starting a new server on the same endpoint adopts the live holder with
+///   the exact same pane ID and shell PID, retains screen output, and accepts
+///   new input.
+/// - `ControlOp::KillServer` closes holders and exits the server cleanly.
+#[test]
+fn pane_holders_upgrade_handoff_preserves_running_pane() {
+    use std::path::Path;
+    use tmxr_proto::PROTOCOL_VERSION;
+    use tmxr_proto::control::{ControlOp, ControlReply, read_control_reply, write_control_op};
+    use tmxr_proto::socket::Endpoint;
+
+    let t = Tmxr::new("upgrade");
+    let cfg = format!(
+        "pane-holders = true\npane-holder-timeout = 0\n{}",
+        std::fs::read_to_string(&t.config).unwrap()
+    );
+    std::fs::write(&t.config, cfg).unwrap();
+
+    let sock_dir = t.dir.path().join("sock");
+    std::fs::create_dir_all(&sock_dir).unwrap();
+    #[cfg(unix)]
+    let server_sock = sock_dir.join("upgrade.sock").display().to_string();
+    #[cfg(windows)]
+    let server_sock = format!(r"\\.\pipe\tmxr-upgrade-srv-{}", std::process::id());
+    let server_ep = Endpoint::resolve(Some(Path::new(&server_sock)), None).unwrap();
+
+    let run_at = |args: &[&str]| {
+        let out = t.output_at(&server_sock, args);
+        assert!(
+            out.status.success(),
+            "{args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+
+    run_at(&["new-session", "-d", "-s", "upg"]);
+    // Wait for the shell prompt / command output in the initial pane.
+    let wait_capture = |needle: &str| {
+        let dl = Instant::now() + Duration::from_secs(10);
+        loop {
+            let text = run_at(&["capture-pane", "-p", "-t", "upg:0.0"]);
+            if text.contains(needle) {
+                return text;
+            }
+            assert!(
+                Instant::now() < dl,
+                "timed out waiting for {needle:?} in pane:\n{text}"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    run_at(&["send-keys", "-t", "upg:0.0", "echo before-upgrade", "Enter"]);
+    wait_capture("before-upgrade");
+
+    let before_info = run_at(&[
+        "display-message",
+        "-p",
+        "-t",
+        "upg:0.0",
+        "#{pid}:#{pane_id}:#{pane_pid}",
+    ]);
+    let parts: Vec<&str> = before_info.trim().split(':').collect();
+    assert_eq!(parts.len(), 3, "unexpected info: {before_info:?}");
+    let old_server_pid = parts[0].to_owned();
+    let pane_id = parts[1].to_owned();
+    let pane_pid = parts[2].to_owned();
+
+    let send_ctrl = |op: &ControlOp| -> ControlReply {
+        let mut s = server_ep.connect().expect("connect for control frame");
+        write_control_op(&mut s, op).expect("write control op");
+        read_control_reply(&mut s).expect("read control reply")
+    };
+
+    // Upwards-only: equal or lower protocol versions are refused.
+    match send_ctrl(&ControlOp::Upgrade {
+        client_protocol: PROTOCOL_VERSION,
+    }) {
+        ControlReply::Refused(msg) => {
+            assert!(
+                msg.contains("up to date"),
+                "unexpected refusal message: {msg:?}"
+            );
+        }
+        other => panic!("expected Refused for equal protocol, got {other:?}"),
+    }
+    match send_ctrl(&ControlOp::Upgrade {
+        client_protocol: PROTOCOL_VERSION - 1,
+    }) {
+        ControlReply::Refused(_) => {}
+        other => panic!("expected Refused for older protocol, got {other:?}"),
+    }
+
+    // Newer protocol triggers the upgrade handoff.
+    let reply = send_ctrl(&ControlOp::Upgrade {
+        client_protocol: PROTOCOL_VERSION + 1,
+    });
+    assert_eq!(reply, ControlReply::Ok);
+
+    // Wait for the old server to release its endpoint and exit.
+    let exit_dl = Instant::now() + Duration::from_secs(10);
+    loop {
+        if server_ep.connect().is_err() {
+            break;
+        }
+        assert!(
+            Instant::now() < exit_dl,
+            "old server did not exit after ControlOp::Upgrade"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+
+    // Start the replacement server: it adopts state and reconnects to the live holder.
+    run_at(&["start-server"]);
+
+    let after_info = run_at(&[
+        "display-message",
+        "-p",
+        "-t",
+        "upg:0.0",
+        "#{pid}:#{pane_id}:#{pane_pid}",
+    ]);
+    let after_parts: Vec<&str> = after_info.trim().split(':').collect();
+    assert_eq!(
+        after_parts.len(),
+        3,
+        "unexpected after info: {after_info:?}"
+    );
+    assert_ne!(
+        after_parts[0], old_server_pid,
+        "expected a new server process"
+    );
+    assert_eq!(after_parts[1], pane_id, "pane_id must be preserved");
+    assert_eq!(
+        after_parts[2], pane_pid,
+        "running shell PID must survive upgrade handoff"
+    );
+
+    wait_capture("before-upgrade");
+    run_at(&["send-keys", "-t", "upg:0.0", "echo after-upgrade", "Enter"]);
+    wait_capture("after-upgrade");
+
+    // ControlOp::KillServer cleanly shuts down the server and closes holders.
+    assert_eq!(send_ctrl(&ControlOp::KillServer), ControlReply::Ok);
+    let kill_dl = Instant::now() + Duration::from_secs(10);
+    loop {
+        if server_ep.connect().is_err() {
+            break;
+        }
+        assert!(
+            Instant::now() < kill_dl,
+            "server did not exit after ControlOp::KillServer"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}

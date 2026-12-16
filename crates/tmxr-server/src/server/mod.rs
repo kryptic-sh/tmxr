@@ -24,6 +24,7 @@ use std::time::{Duration, Instant};
 
 use ratatui::Terminal;
 use tmxr_config::Config;
+use tmxr_proto::control::{ControlOp, ControlReply};
 use tmxr_proto::socket::Endpoint;
 use tmxr_proto::{ClientMsg, Hello, PROTOCOL_VERSION, ServerMsg};
 use tmxr_term::PtyEvent;
@@ -77,6 +78,14 @@ pub enum Event {
         pane: PaneId,
         spawn: u64,
     },
+    /// A frozen cross-version control frame (`TMXC`) from an owner connection.
+    Control {
+        client: ClientId,
+        op: ControlOp,
+        reply: Sender<ControlReply>,
+        /// Dropped once the reader thread has written and flushed `reply`.
+        flushed: Receiver<()>,
+    },
 }
 
 pub struct Client {
@@ -107,6 +116,9 @@ pub struct Client {
     /// When its terminal was last asked for its colours, as tmux's
     /// `last_requests`.
     pub colours_asked: Option<Instant>,
+    /// True when this connection is handling a frozen `TMXC` control frame
+    /// rather than a normal `ClientMsg` / `ServerMsg` session.
+    pub control: bool,
 }
 
 impl Client {
@@ -326,6 +338,10 @@ pub struct Server {
     /// When the server started, for [`STARTUP_GRACE`].
     up_since: Instant,
     pub exiting: bool,
+    /// True when exiting for an in-place upgrade handoff: state is already
+    /// saved, holders were sent `Going` and detached, and attached clients
+    /// were sent `Detached { exec: Some(...) }`.
+    pub upgrading: bool,
     /// When the socket was last shown as in use ([`SOCKET_REFRESH`]).
     socket_refreshed: Instant,
     /// When foreground commands were last refreshed.
@@ -513,6 +529,7 @@ impl Server {
             had_session: false,
             up_since: Instant::now(),
             exiting: false,
+            upgrading: false,
             socket_refreshed: Instant::now(),
             last_status: Instant::now(),
             commands: HashMap::new(),
@@ -644,7 +661,8 @@ impl Server {
                     self.handle(ev);
                     self.settle();
                     let until = Instant::now() + DRAIN_BUDGET;
-                    while Instant::now() < until
+                    while !self.exiting
+                        && Instant::now() < until
                         && let Ok(ev) = rx.try_recv()
                     {
                         self.handle(ev);
@@ -653,6 +671,9 @@ impl Server {
                 }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
+            }
+            if self.upgrading {
+                break;
             }
             self.tick();
             self.settle();
@@ -669,23 +690,30 @@ impl Server {
                 break;
             }
         }
-        if let Err(e) = crate::resurrect::save_if_changed(&mut self) {
+        if !self.upgrading
+            && let Err(e) = crate::resurrect::save_if_changed(&mut self)
+        {
             warn!("resurrect save on exit failed: {e}");
         }
         self.save_prompt_history();
         signals::mark_saved();
-        for c in self.clients.values() {
-            let _ = c.tx.try_send(ServerMsg::Detached {
-                reason: "server exited".into(),
-                hangup: false,
-                exec: None,
-            });
-        }
-        for p in self.panes.values_mut() {
-            let _ = p.pty.kill();
+        if !self.upgrading {
+            for c in self.clients.values() {
+                if c.control {
+                    continue;
+                }
+                let _ = c.tx.try_send(ServerMsg::Detached {
+                    reason: "server exited".into(),
+                    hangup: false,
+                    exec: None,
+                });
+            }
+            for p in self.panes.values_mut() {
+                let _ = p.pty.kill();
+            }
         }
         self.stop_format_jobs();
-        info!("server exiting");
+        info!(upgrading = self.upgrading, "server exiting");
     }
 
     /// Exit once this pass of the loop is done. The endpoint goes now, before
@@ -757,6 +785,7 @@ impl Server {
                         terminal_colours: (None, None),
                         theme: None,
                         colours_asked: None,
+                        control: false,
                     },
                 );
             }
@@ -851,6 +880,104 @@ impl Server {
                 {
                     tracing::debug!(pane, error = %e, "pipe-pane input not written");
                 }
+            }
+            Event::Control {
+                client,
+                op,
+                reply,
+                flushed,
+            } => {
+                if let Some(c) = self.clients.get_mut(&client) {
+                    c.control = true;
+                }
+                self.handle_control(op, reply, flushed);
+            }
+        }
+    }
+
+    /// Handle a frozen cross-version control request (`TMXC`) from an owner
+    /// connection.
+    fn handle_control(
+        &mut self,
+        op: ControlOp,
+        reply: Sender<ControlReply>,
+        flushed: Receiver<()>,
+    ) {
+        match op {
+            ControlOp::Upgrade { client_protocol } => {
+                if client_protocol <= PROTOCOL_VERSION {
+                    let _ = reply.send(ControlReply::Refused(
+                        "server protocol is already up to date".into(),
+                    ));
+                    return;
+                }
+                if !self.cfg.pane_holders {
+                    let _ = reply.send(ControlReply::Refused("pane-holders is not enabled".into()));
+                    return;
+                }
+                let state_dir = match crate::state_file::state_dir_for(&self.endpoint) {
+                    Ok(dir) => dir,
+                    Err(e) => {
+                        let _ = reply.send(ControlReply::Refused(format!(
+                            "could not resolve state directory: {e}"
+                        )));
+                        return;
+                    }
+                };
+                if let Err(e) = self.save_state(&state_dir) {
+                    warn!("upgrade save_state failed: {e}");
+                    let _ = reply.send(ControlReply::Refused(format!(
+                        "could not save server state: {e}"
+                    )));
+                    return;
+                }
+                for p in self.panes.values_mut() {
+                    if let Some(snapshot_seq) = p.pty.consumed_seq()
+                        && let Err(e) = p.pty.going_and_detach(snapshot_seq)
+                    {
+                        warn!(pane = p.id, "holder going failed during upgrade: {e}");
+                    }
+                }
+                self.upgrading = true;
+                self.begin_exit();
+                let endpoint_arg = self.endpoint.path().to_string_lossy().into_owned();
+                let attached: Vec<(ClientId, SessionId, bool)> = self
+                    .clients
+                    .values()
+                    .filter_map(|c| {
+                        c.att
+                            .as_ref()
+                            .map(|a| (c.id, a.session, c.attach_read_only))
+                    })
+                    .collect();
+                for (cid, session, read_only) in attached {
+                    let mut argv = vec![
+                        "tmxr".to_owned(),
+                        "-S".to_owned(),
+                        endpoint_arg.clone(),
+                        "attach-session".to_owned(),
+                        "-t".to_owned(),
+                        format!("${session}"),
+                    ];
+                    if read_only {
+                        argv.push("-r".to_owned());
+                    }
+                    self.send_last(
+                        cid,
+                        ServerMsg::Detached {
+                            reason: "server upgrading".into(),
+                            hangup: false,
+                            exec: Some(argv),
+                        },
+                    );
+                }
+                let _ = reply.send(ControlReply::Ok);
+                let _ = flushed.recv_timeout(crate::conn::FLUSH_LIMIT);
+            }
+            ControlOp::KillServer => {
+                self.begin_exit();
+                let _ = reply.send(ControlReply::Ok);
+                let _ = flushed.recv_timeout(crate::conn::FLUSH_LIMIT);
             }
         }
     }

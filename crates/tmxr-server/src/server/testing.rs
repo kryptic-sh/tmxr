@@ -31,6 +31,7 @@ pub fn with_client(hello: Option<Hello>) -> (Server, mpsc::Receiver<ServerMsg>) 
             terminal_colours: (None, None),
             theme: None,
             colours_asked: None,
+            control: false,
         },
     );
     (srv, rx)

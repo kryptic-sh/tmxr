@@ -7,13 +7,18 @@
 //! for it and sends a full redraw once it catches up, instead of buffering
 //! without limit.
 
-use std::sync::mpsc::{Receiver, Sender, SyncSender, sync_channel};
+use std::io::Read as _;
+use std::sync::mpsc::{Receiver, Sender, SyncSender, channel, sync_channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use interprocess::local_socket::Listener;
 use interprocess::local_socket::traits::ListenerExt as _;
+use tmxr_proto::control::{
+    CONTROL_MAGIC, ControlReply, read_control_op_after_magic, write_control_reply,
+};
+use tmxr_proto::socket::verify_peer_is_owner;
 use tmxr_proto::{ClientMsg, ProtoError, ServerMsg, read_msg, write_msg};
 use tracing::{debug, warn};
 
@@ -28,7 +33,7 @@ const CLIENT_QUEUE: usize = 256;
 pub type Writers = Arc<Mutex<Vec<JoinHandle<()>>>>;
 
 /// How long an exiting server waits for its clients' last frames to go out.
-const FLUSH_LIMIT: Duration = Duration::from_secs(1);
+pub(crate) const FLUSH_LIMIT: Duration = Duration::from_secs(1);
 
 /// Let every writer send what is queued: a `kill-server`'s reply, the
 /// "server exited" notice. Once the server has dropped its clients each
@@ -166,21 +171,7 @@ fn start_connection(
     let reader = spawn_reader(
         format!("tmxr-client-{id}-read"),
         Box::new(move || {
-            loop {
-                wait_readable(&recv);
-                match read_msg::<_, ClientMsg>(&mut &*recv) {
-                    Ok(Some(msg)) => {
-                        if ev.send(Event::Msg(id, msg)).is_err() {
-                            break;
-                        }
-                    }
-                    Ok(None) => break,
-                    Err(e) => {
-                        debug!(client = id, error = %e, "client read ended");
-                        break;
-                    }
-                }
-            }
+            read_connection(id, &recv, &ev);
             let _ = ev.send(Event::Disconnected(id));
         }),
     );
@@ -199,6 +190,106 @@ fn start_connection(
         let _ = events.send(Event::Disconnected(id));
     }
     true
+}
+
+/// Read the first 4 bytes of a connection to distinguish a frozen control
+/// frame (`TMXC`) from a normal length-prefixed [`ClientMsg`] stream.
+fn read_connection(id: ClientId, recv: &interprocess::local_socket::Stream, ev: &Sender<Event>) {
+    wait_readable(recv);
+    let prefix = match read_prefix(&mut &*recv) {
+        Ok(Some(p)) => p,
+        Ok(None) => return,
+        Err(e) => {
+            debug!(client = id, error = %e, "client prefix read ended");
+            return;
+        }
+    };
+
+    if prefix == CONTROL_MAGIC {
+        handle_control_connection(id, recv, ev);
+        return;
+    }
+
+    let mut first = Some(prefix);
+    loop {
+        let msg = if let Some(prefix) = first.take() {
+            let mut chained = prefix.as_slice().chain(recv);
+            read_msg::<_, ClientMsg>(&mut chained)
+        } else {
+            wait_readable(recv);
+            read_msg::<_, ClientMsg>(&mut &*recv)
+        };
+        match msg {
+            Ok(Some(msg)) => {
+                if ev.send(Event::Msg(id, msg)).is_err() {
+                    break;
+                }
+            }
+            Ok(None) => break,
+            Err(e) => {
+                debug!(client = id, error = %e, "client read ended");
+                break;
+            }
+        }
+    }
+}
+
+/// Handle a single frozen control frame (`TMXC`) on `recv`. Only the server's
+/// owner may issue control requests.
+fn handle_control_connection(
+    id: ClientId,
+    recv: &interprocess::local_socket::Stream,
+    ev: &Sender<Event>,
+) {
+    if let Err(e) = verify_peer_is_owner(recv) {
+        warn!(client = id, error = %e, "refused control frame from non-owner");
+        let _ = write_control_reply(
+            &mut &*recv,
+            &ControlReply::Refused("permission denied: owner only".into()),
+        );
+        return;
+    }
+    let op = match read_control_op_after_magic(&mut &*recv) {
+        Ok(op) => op,
+        Err(e) => {
+            debug!(client = id, error = %e, "malformed control frame");
+            return;
+        }
+    };
+    let (reply_tx, reply_rx) = channel();
+    let (flushed_tx, flushed_rx) = channel();
+    if ev
+        .send(Event::Control {
+            client: id,
+            op,
+            reply: reply_tx,
+            flushed: flushed_rx,
+        })
+        .is_err()
+    {
+        return;
+    }
+    if let Ok(reply) = reply_rx.recv() {
+        let _ = write_control_reply(&mut &*recv, &reply);
+    }
+    drop(flushed_tx);
+}
+
+/// Read the first 4 bytes of a connection: `Ok(None)` on clean EOF before any
+/// byte, `UnexpectedEof` on a truncated prefix.
+fn read_prefix<R: std::io::Read>(r: &mut R) -> std::io::Result<Option<[u8; 4]>> {
+    let mut buf = [0u8; 4];
+    let mut filled = 0;
+    while filled < buf.len() {
+        match r.read(&mut buf[filled..]) {
+            Ok(0) if filled == 0 => return Ok(None),
+            Ok(0) => return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof)),
+            Ok(n) => filled += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(Some(buf))
 }
 
 /// Wait until the client has sent something, or the connection ended, so
