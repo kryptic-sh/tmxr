@@ -157,21 +157,46 @@ fn expand_loop(kind: LoopKind, flags: &str, fmt: &str, ctx: &dyn Context, pass: 
         _ => (fmt, None),
     };
     let count = items.len();
-    items
-        .iter()
-        .enumerate()
-        .map(|(i, item)| {
-            let use_fmt = match current {
-                Some(c) if item.current => c,
-                _ => all,
-            };
-            let in_loop = InLoop {
-                inner: item.ctx.as_ref(),
-                last: i + 1 == count,
-            };
-            expand_depth(use_fmt, &in_loop, pass.deeper())
-        })
-        .collect()
+    let mut out = String::new();
+    for (i, item) in items.iter().enumerate() {
+        let use_fmt = match current {
+            Some(c) if item.current => c,
+            _ => all,
+        };
+        let in_loop = InLoop {
+            inner: item.ctx.as_ref(),
+            last: i + 1 == count,
+        };
+        if push_capped(
+            &mut out,
+            &expand_depth(use_fmt, &in_loop, pass.deeper()),
+            MAX_OUTPUT,
+        ) {
+            break;
+        }
+    }
+    out
+}
+
+/// The most bytes a single format expansion may build. Normal status lines,
+/// titles and templates are a few hundred bytes; capping the result keeps
+/// nested `s///`, `R:` or `e` precision from multiplying a small format into
+/// gigabytes.
+const MAX_OUTPUT: usize = 128 * 1024;
+
+/// Append as much of `s` as fits within `limit` total bytes of `out` without
+/// splitting a UTF-8 character. Returns `true` when `limit` is reached or `s`
+/// is truncated, so callers can stop immediately even when a multi-byte
+/// character leaves 1–3 bytes unused.
+fn push_capped(out: &mut String, s: &str, limit: usize) -> bool {
+    let room = limit.saturating_sub(out.len());
+    if s.len() <= room {
+        out.push_str(s);
+        out.len() >= limit
+    } else {
+        out.push_str(&s[..s.floor_char_boundary(room)]);
+        true
+    }
 }
 
 /// The most times `#{R:…}` repeats its text, as tmux's.
@@ -462,10 +487,12 @@ fn expand_depth(fmt: &str, ctx: &dyn Context, pass: Pass) -> String {
     } else {
         fmt
     };
-    let mut out = String::with_capacity(fmt.len());
+    let mut out = String::with_capacity(fmt.len().min(MAX_OUTPUT));
     let mut rest = fmt;
     while let Some(at) = rest.find('#') {
-        out.push_str(&rest[..at]);
+        if push_capped(&mut out, &rest[..at], MAX_OUTPUT) {
+            return out;
+        }
         let after = &rest[at + 1..];
         let mut chars = after.chars();
         match chars.next() {
@@ -475,17 +502,21 @@ fn expand_depth(fmt: &str, ctx: &dyn Context, pass: Pass) -> String {
                     let Some(value) = expand_item(&after[1..1 + end], ctx, pass) else {
                         return out;
                     };
-                    out.push_str(&value);
+                    if push_capped(&mut out, &value, MAX_OUTPUT) {
+                        return out;
+                    }
                     rest = &after[1 + end + 1..];
                     continue;
                 }
                 None => {
-                    out.push_str(&rest[at..]);
+                    let _ = push_capped(&mut out, &rest[at..], MAX_OUTPUT);
                     return out;
                 }
             },
             Some('#') => {
-                out.push('#');
+                if push_capped(&mut out, "#", MAX_OUTPUT) {
+                    return out;
+                }
                 rest = &after[1..];
                 continue;
             }
@@ -500,8 +531,10 @@ fn expand_depth(fmt: &str, ctx: &dyn Context, pass: Pass) -> String {
                         ..pass.deeper()
                     };
                     let expanded = expand_depth(cmd, ctx, plain);
-                    if let Some(printed) = ctx.job(cmd, &expanded) {
-                        out.push_str(&expand_depth(&printed, ctx, plain));
+                    if let Some(printed) = ctx.job(cmd, &expanded)
+                        && push_capped(&mut out, &expand_depth(&printed, ctx, plain), MAX_OUTPUT)
+                    {
+                        return out;
                     }
                 }
                 rest = tail;
@@ -509,17 +542,21 @@ fn expand_depth(fmt: &str, ctx: &dyn Context, pass: Pass) -> String {
             }
             Some(c) if short_alias(c).is_some() => {
                 let name = short_alias(c).unwrap_or_default();
-                out.push_str(&ctx.get(name).unwrap_or_default());
+                if push_capped(&mut out, &ctx.get(name).unwrap_or_default(), MAX_OUTPUT) {
+                    return out;
+                }
                 rest = &after[c.len_utf8()..];
                 continue;
             }
             _ => {
-                out.push('#');
+                if push_capped(&mut out, "#", MAX_OUTPUT) {
+                    return out;
+                }
                 rest = after;
             }
         }
     }
-    out.push_str(rest);
+    let _ = push_capped(&mut out, rest, MAX_OUTPUT);
     out
 }
 
@@ -632,7 +669,18 @@ fn expand_item(body: &str, ctx: &dyn Context, pass: Pass) -> Option<String> {
                 .parse::<usize>()
                 .ok()
                 .filter(|n| (1..=MAX_REPEAT).contains(n))
-                .map(|n| ex(text).repeat(n))
+                .map(|n| {
+                    let piece = ex(text);
+                    if piece.is_empty() {
+                        return String::new();
+                    }
+                    let reps = n.min(MAX_OUTPUT / piece.len());
+                    let mut out = piece.repeat(reps);
+                    if reps < n {
+                        let _ = push_capped(&mut out, &piece, MAX_OUTPUT);
+                    }
+                    out
+                })
                 .unwrap_or_default(),
         );
     }
@@ -853,6 +901,7 @@ const EXACT_DECIMALS: usize = 1100;
 /// precision past `u16::MAX`, so the exact digits are written and the rest
 /// are the zeros they would have been.
 fn fixed(n: f64, precision: usize) -> String {
+    let precision = precision.min(MAX_OUTPUT);
     let exact = precision.min(EXACT_DECIMALS);
     let mut s = format!("{n:.exact$}");
     if n.is_finite() {
@@ -1116,6 +1165,43 @@ fn display_width(text: &str) -> usize {
         .sum()
 }
 
+/// One piece of a `s/pattern/replacement/` replacement string: a literal
+/// slice or a `\N` capture group reference.
+enum RepPart<'a> {
+    Literal(&'a str),
+    Group(usize),
+}
+
+fn parse_replacement(replacement: &str) -> Vec<RepPart<'_>> {
+    let bytes = replacement.as_bytes();
+    let mut parts = Vec::new();
+    let mut lit_start = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' && bytes.get(i + 1).is_some_and(u8::is_ascii_digit) {
+            if i > lit_start {
+                parts.push(RepPart::Literal(&replacement[lit_start..i]));
+            }
+            let start = i + 1;
+            let mut end = start;
+            while bytes.get(end).is_some_and(u8::is_ascii_digit) {
+                end += 1;
+            }
+            if let Ok(idx) = replacement[start..end].parse::<usize>() {
+                parts.push(RepPart::Group(idx));
+            }
+            i = end;
+            lit_start = end;
+        } else {
+            i += 1;
+        }
+    }
+    if lit_start < bytes.len() {
+        parts.push(RepPart::Literal(&replacement[lit_start..]));
+    }
+    parts
+}
+
 /// tmux's `s/pattern/replacement/`: every match of the extended regular
 /// expression replaced, `\1` and the like naming its groups; `i` in `flags`
 /// ignores case. A pattern that does not compile leaves the text alone.
@@ -1123,23 +1209,29 @@ fn substitute(text: &str, pattern: &str, replacement: &str, flags: &str) -> Stri
     let Some(re) = compiled(pattern, flags.contains('i')) else {
         return text.to_owned();
     };
-    // `\N` as the regex crate writes a group, `$` kept as itself.
-    let mut rep = String::new();
-    let mut chars = replacement.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '\\' if chars.peek().is_some_and(char::is_ascii_digit) => {
-                rep.push_str("${");
-                while let Some(d) = chars.next_if(char::is_ascii_digit) {
-                    rep.push(d);
-                }
-                rep.push('}');
-            }
-            '$' => rep.push_str("$$"),
-            c => rep.push(c),
+    let parts = parse_replacement(replacement);
+    let mut out = String::new();
+    let mut last = 0;
+    for caps in re.captures_iter(text) {
+        let Some(m) = caps.get(0) else {
+            continue;
+        };
+        if push_capped(&mut out, &text[last..m.start()], MAX_OUTPUT) {
+            return out;
         }
+        for part in &parts {
+            let s = match *part {
+                RepPart::Literal(l) => l,
+                RepPart::Group(idx) => caps.get(idx).map_or("", |g| g.as_str()),
+            };
+            if push_capped(&mut out, s, MAX_OUTPUT) {
+                return out;
+            }
+        }
+        last = m.end();
     }
-    re.replace_all(text, rep.as_str()).into_owned()
+    let _ = push_capped(&mut out, &text[last..], MAX_OUTPUT);
+    out
 }
 
 /// `=N`: the first N columns of `text` (the last with N negative), with
@@ -1972,5 +2064,26 @@ mod tests {
         );
         assert_eq!(parse_colour("brightred"), Some(Colour::Indexed(9)));
         assert_eq!(parse_colour("nope"), None);
+    }
+
+    #[test]
+    fn nested_substitutions_and_repeats_are_bounded() {
+        let rep = "x".repeat(64);
+        let nested_sub = format!("#{{s//{rep}:#{{s//{rep}:#{{s//{rep}:#{{l:abcdef}}}}}}}}");
+        let out = x(&nested_sub);
+        assert!(out.len() <= MAX_OUTPUT, "expanded to {} bytes", out.len());
+
+        let nested_repeat = "#{R:#{R:#{R:abcd,1000},1000},1000}";
+        let out = x(nested_repeat);
+        assert!(out.len() <= MAX_OUTPUT, "expanded to {} bytes", out.len());
+
+        // A backreference bomb repeating a large capture group many times
+        // must stop at MAX_OUTPUT without materializing the full replacement.
+        let backref_bomb = format!(
+            "#{{s/(.*)/{}/:#{{R:#{{R:a,100}},10000}}}}",
+            r"\1".repeat(10_000)
+        );
+        let out = x(&backref_bomb);
+        assert_eq!(out.len(), MAX_OUTPUT);
     }
 }

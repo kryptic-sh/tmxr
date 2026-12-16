@@ -348,21 +348,68 @@ pub fn dump(tree: &LayoutTree, cols: u16, rows: u16, info: &dyn Fn(PaneId) -> Pa
 /// [`reuse`]), and the size it is for, which tmux resizes the window to.
 pub fn parse(layout: &str) -> Result<(LayoutTree, (u16, u16)), String> {
     let invalid = || "invalid layout".to_owned();
-    if layout.starts_with('{') {
-        let cell = parse_json(layout).ok_or_else(invalid)?;
-        return Ok((tree_of(&cell), (cell.rect.w, cell.rect.h)));
-    }
-    let (sum, body) = layout.split_once(',').ok_or_else(invalid)?;
-    let sum = u16::from_str_radix(sum, 16).map_err(|_| invalid())?;
-    if sum != layout_checksum(body) {
-        return Err(invalid());
-    }
-    let mut rest = body;
-    let cell = parse_cell(&mut rest, 0).ok_or_else(invalid)?;
-    if !rest.is_empty() {
+    let cell = if layout.starts_with('{') {
+        parse_json(layout).ok_or_else(invalid)?
+    } else {
+        let (sum, body) = layout.split_once(',').ok_or_else(invalid)?;
+        let sum = u16::from_str_radix(sum, 16).map_err(|_| invalid())?;
+        if sum != layout_checksum(body) {
+            return Err(invalid());
+        }
+        let mut rest = body;
+        let cell = parse_cell(&mut rest, 0).ok_or_else(invalid)?;
+        if !rest.is_empty() {
+            return Err(invalid());
+        }
+        cell
+    };
+    if !valid_cell(&cell) {
         return Err(invalid());
     }
     Ok((tree_of(&cell), (cell.rect.w, cell.rect.h)))
+}
+
+/// Every cell has nonzero size, and a split's children tile it with
+/// one-cell borders between them, as tmux's `layout_check` enforces.
+fn valid_cell(cell: &Cell) -> bool {
+    if cell.rect.w == 0 || cell.rect.h == 0 {
+        return false;
+    }
+    match &cell.kind {
+        CellKind::Pane(_) => true,
+        CellKind::Split(dir, children) => {
+            if children.is_empty() {
+                return false;
+            }
+            let parent_along = u32::from(if *dir == SplitDir::Vertical {
+                cell.rect.w
+            } else {
+                cell.rect.h
+            });
+            let mut sum = 0u32;
+            for (i, child) in children.iter().enumerate() {
+                if !valid_cell(child) {
+                    return false;
+                }
+                let (along, across, parent_across) = if *dir == SplitDir::Vertical {
+                    (child.rect.w, child.rect.h, cell.rect.h)
+                } else {
+                    (child.rect.h, child.rect.w, cell.rect.w)
+                };
+                if across != parent_across {
+                    return false;
+                }
+                if i > 0 {
+                    sum = sum.saturating_add(1);
+                }
+                sum = sum.saturating_add(u32::from(along));
+                if sum > parent_along {
+                    return false;
+                }
+            }
+            sum == parent_along
+        }
+    }
 }
 
 /// A JSON layout (`{"V":2,"L":…}`) as tmux 3.8's `layout_parse_json`
@@ -1126,6 +1173,37 @@ mod tests {
             "invalid layout"
         );
         assert!(parse(&nested(100_000)).is_err());
+    }
+
+    #[test]
+    fn zero_dimension_and_mismatched_cells_are_rejected() {
+        // Fuzz finding: 0-width child and mismatched child height with a
+        // colliding checksum.
+        assert_eq!(
+            parse("020a,80x24,0,0{00x24,0,0,1,39x28,41,0,2}").unwrap_err(),
+            "invalid layout"
+        );
+        // Zero-width pane alone and zero-height split child in JSON.
+        assert_eq!(
+            parse(r#"{"V":2,"L":{"t":"p","w":0,"h":24,"x":0,"y":0,"I":"%0"}}"#).unwrap_err(),
+            "invalid layout"
+        );
+        assert_eq!(
+            parse(r#"{"V":2,"L":{"t":"v","w":80,"h":24,"x":0,"y":0,"c":[{"t":"p","w":80,"h":0,"x":0,"y":0,"I":"%0"},{"t":"p","w":80,"h":23,"x":0,"y":1,"I":"%1"}]}}"#).unwrap_err(),
+            "invalid layout"
+        );
+        // Children whose widths do not sum to the parent plus borders.
+        let bad_sum = "80x24,0,0{40x24,0,0,1,38x24,41,0,2}";
+        assert_eq!(
+            parse(&format!("{:04x},{bad_sum}", layout_checksum(bad_sum))).unwrap_err(),
+            "invalid layout"
+        );
+        // Child cross-dimension does not match the parent.
+        let bad_cross = "80x24,0,0{40x24,0,0,1,39x20,41,0,2}";
+        assert_eq!(
+            parse(&format!("{:04x},{bad_cross}", layout_checksum(bad_cross))).unwrap_err(),
+            "invalid layout"
+        );
     }
 
     #[test]

@@ -820,20 +820,27 @@ pub fn split_line(line: &crate::Line) -> Vec<crate::Line> {
 /// `$VAR` is kept as written (tmux has expanded it already). `None` when
 /// the line does not parse.
 pub fn print_command_list(line: &str) -> Option<String> {
-    print_list(line, true)
+    print_list(line, true, 0)
 }
 
 /// A block's commands as tmux keeps them (cmd_list_print unescaped): joined
 /// by ` ; `, by ` ;; ` between its lines. `None` when they do not parse.
 pub fn print_block(line: &str) -> Option<String> {
-    print_list(line, false)
+    print_list(line, false, 0)
 }
 
-fn print_list(line: &str, escaped: bool) -> Option<String> {
+pub(crate) fn print_block_depth(line: &str, depth: usize) -> Option<String> {
+    print_list(line, false, depth)
+}
+
+fn print_list(line: &str, escaped: bool, depth: usize) -> Option<String> {
+    if depth > crate::tokenize::MAX_BLOCK_DEPTH {
+        return None;
+    }
     let keep = |name: &str| Some(format!("${{{name}}}"));
-    let commands = crate::tokenize::tokenize_lines(line, &keep).ok()?;
+    let commands = crate::tokenize::tokenize_lines_with_parsed(line, &keep, depth).ok()?;
     let mut out = String::new();
-    for (i, command) in commands.iter().enumerate() {
+    for (i, (command, parsed_blocks)) in commands.iter().enumerate() {
         if i > 0 {
             out.push_str(match (escaped, command.new_group) {
                 (true, false) => r" \; ",
@@ -846,15 +853,10 @@ fn print_list(line: &str, escaped: bool) -> Option<String> {
         let blocks: Vec<&str> = command
             .words
             .iter()
-            .zip(&command.blocks)
-            .filter_map(|(w, &b)| b.then_some(w.as_str()))
+            .zip(parsed_blocks)
+            .filter_map(|(w, &parsed)| parsed.then_some(w.as_str()))
             .collect();
-        let block = |v: &str| {
-            blocks
-                .contains(&v)
-                .then(|| print_block(v).map(|b| format!("{{ {b} }}")))
-                .flatten()
-        };
+        let block = |v: &str| blocks.contains(&v).then(|| format!("{{ {v} }}"));
         out.push_str(p.name());
         let args = p.args.print(&block);
         if !args.is_empty() {

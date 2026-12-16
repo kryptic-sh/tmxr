@@ -58,30 +58,56 @@ impl From<Vec<String>> for Line {
     }
 }
 
+/// How deep `{ … }` blocks may nest while normalizing them through
+/// [`crate::print_block`]. Past this depth a block is kept raw without
+/// recursing further.
+pub(crate) const MAX_BLOCK_DEPTH: usize = 64;
+
 /// [`tokenize`], keeping which words were blocks and where command groups
 /// start.
 pub fn tokenize_lines(
     line: &str,
     env: &dyn Fn(&str) -> Option<String>,
 ) -> Result<Vec<Line>, TokenizeError> {
-    let mut commands: Vec<Line> = Vec::new();
+    Ok(tokenize_lines_with_parsed(line, env, 0)?
+        .into_iter()
+        .map(|(line, _)| line)
+        .collect())
+}
+
+/// Like [`tokenize_lines`], also returning which block words parsed through
+/// [`crate::print_block`] so [`crate::table`] can wrap them in `{ … }` without
+/// re-parsing every nested block (which would be exponential in nesting depth).
+pub(crate) fn tokenize_lines_with_parsed(
+    line: &str,
+    env: &dyn Fn(&str) -> Option<String>,
+    depth: usize,
+) -> Result<Vec<(Line, Vec<bool>)>, TokenizeError> {
+    let mut commands: Vec<(Line, Vec<bool>)> = Vec::new();
     let mut command = Line::default();
+    let mut parsed_blocks: Vec<bool> = Vec::new();
     let mut word = String::new();
     let mut in_word = false;
     let mut chars = line.chars().peekable();
 
-    let end_word = |command: &mut Line, word: &mut String, in_word: &mut bool| {
+    let end_word = |command: &mut Line,
+                    parsed_blocks: &mut Vec<bool>,
+                    word: &mut String,
+                    in_word: &mut bool| {
         if *in_word {
             command.words.push(std::mem::take(word));
             command.blocks.push(false);
+            parsed_blocks.push(false);
             *in_word = false;
         }
     };
-    let end_command = |command: &mut Line, commands: &mut Vec<Line>| {
+    let end_command = |command: &mut Line,
+                       parsed_blocks: &mut Vec<bool>,
+                       commands: &mut Vec<(Line, Vec<bool>)>| {
         if command.words.is_empty() {
             command.new_group |= !commands.is_empty();
         } else {
-            commands.push(std::mem::take(command));
+            commands.push((std::mem::take(command), std::mem::take(parsed_blocks)));
         }
     };
 
@@ -89,12 +115,12 @@ pub fn tokenize_lines(
         match c {
             // Spaces and tabs part words; any other character, Unicode's
             // other spaces among them, is part of one, as in tmux's lexer.
-            ' ' | '\t' => end_word(&mut command, &mut word, &mut in_word),
+            ' ' | '\t' => end_word(&mut command, &mut parsed_blocks, &mut word, &mut in_word),
             // A line ends the command, as `;` does; `\r\n` is a line end.
             '\r' if chars.peek() == Some(&'\n') => {}
             '\n' => {
-                end_word(&mut command, &mut word, &mut in_word);
-                end_command(&mut command, &mut commands);
+                end_word(&mut command, &mut parsed_blocks, &mut word, &mut in_word);
+                end_command(&mut command, &mut parsed_blocks, &mut commands);
             }
             // A comment runs to the end of its line, which then ends the
             // command as any line end does.
@@ -102,13 +128,15 @@ pub fn tokenize_lines(
                 while chars.next_if(|c| *c != '\n').is_some() {}
             }
             '{' if !in_word => {
-                command.words.push(block(&mut chars)?);
+                let (text, parsed) = block(&mut chars, depth)?;
+                command.words.push(text);
                 command.blocks.push(true);
+                parsed_blocks.push(parsed);
             }
             ';' => {
                 // `;` ends the current word and the command.
-                end_word(&mut command, &mut word, &mut in_word);
-                end_command(&mut command, &mut commands);
+                end_word(&mut command, &mut parsed_blocks, &mut word, &mut in_word);
+                end_command(&mut command, &mut parsed_blocks, &mut commands);
             }
             '\\' => {
                 in_word = true;
@@ -172,8 +200,8 @@ pub fn tokenize_lines(
             }
         }
     }
-    end_word(&mut command, &mut word, &mut in_word);
-    end_command(&mut command, &mut commands);
+    end_word(&mut command, &mut parsed_blocks, &mut word, &mut in_word);
+    end_command(&mut command, &mut parsed_blocks, &mut commands);
     Ok(commands)
 }
 
@@ -265,10 +293,13 @@ pub fn escape_arg(word: &str) -> String {
 /// matching `}`: one per line or `;`, printed back as tmux stores a block
 /// (`crate::print_block`), to be parsed again when they run. A block that
 /// does not parse is kept as written, its lines joined by ` ;; `.
-fn block(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> Result<String, TokenizeError> {
+fn block(
+    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    depth: usize,
+) -> Result<(String, bool), TokenizeError> {
     let mut lines = Vec::new();
     let mut line = String::new();
-    let mut depth = 0usize;
+    let mut depth_braces = 0usize;
     let mut quote = None;
     loop {
         let c = chars.next().ok_or(TokenizeError::UnterminatedBlock)?;
@@ -291,12 +322,12 @@ fn block(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> Result<String,
                 line.extend(chars.next());
             }
             '{' => {
-                depth += 1;
+                depth_braces += 1;
                 line.push(c);
             }
-            '}' if depth == 0 => break,
+            '}' if depth_braces == 0 => break,
             '}' => {
-                depth -= 1;
+                depth_braces -= 1;
                 line.push(c);
             }
             '\n' => lines.push(std::mem::take(&mut line)),
@@ -310,7 +341,12 @@ fn block(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> Result<String,
         .filter(|l| !l.is_empty())
         .collect::<Vec<_>>()
         .join(" ;; ");
-    Ok(crate::print_block(&raw).unwrap_or(raw))
+    if depth < MAX_BLOCK_DEPTH
+        && let Some(printed) = crate::table::print_block_depth(&raw, depth + 1)
+    {
+        return Ok((printed, true));
+    }
+    Ok((raw, false))
 }
 
 /// The escape after a backslash, as tmux 3.6's `yylex_token_escape` reads
@@ -638,5 +674,24 @@ mod tests {
         assert!(tokenize("a 'b", &env).is_err());
         assert!(tokenize("a \"b", &env).is_err());
         assert!(tokenize("a ${B", &env).is_err());
+    }
+
+    #[test]
+    fn nested_blocks_do_not_reparse_exponentially() {
+        // Nested `{ bind ... }` blocks with a single-quoted NUL/quote note:
+        // re-parsing each inner block during outer printing used to double
+        // backslashes at every level in O(2^depth) calls.
+        let mut line = String::from("{bind -N'\"\0' k}");
+        for _ in 0..20 {
+            line = format!("{{bind k {line}}}");
+        }
+        let words = tokenize(&line, &env).unwrap();
+        assert_eq!(words.len(), 1);
+        assert_eq!(words[0].len(), 1);
+        assert!(
+            words[0][0].len() < 4096,
+            "nested block exploded to {} bytes",
+            words[0][0].len()
+        );
     }
 }

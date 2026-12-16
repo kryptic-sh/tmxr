@@ -39,3 +39,15 @@ fn every_target_has_a_binary_and_seeds() {
         assert!(seeds > 0, "{name} has no seeds");
     }
 }
+
+#[test]
+fn config_toml_defaults_seed_matches_defaults_toml() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let seed = std::fs::read_to_string(root.join("seeds/config_toml/defaults")).unwrap();
+    let defaults =
+        std::fs::read_to_string(root.join("../crates/tmxr-config/defaults.toml")).unwrap();
+    assert_eq!(
+        seed, defaults,
+        "fuzz/seeds/config_toml/defaults drifted from crates/tmxr-config/defaults.toml"
+    );
+}

@@ -6,6 +6,22 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Layout parsing rejects zero-dimension and mismatched cells.**
+  `layout::parse` now checks that every cell has nonzero width and height and
+  that each split's children tile its parent with one-cell borders (matching
+  tmux's `layout_check`), instead of accepting malformed layouts that fail to
+  round-trip.
+- **Nested `{ … }` command blocks no longer re-parse exponentially.**
+  `print_block` / `print_command_list` reuse the already-printed inner blocks
+  from `tokenize_lines` rather than re-parsing each nested block at every
+  enclosing level, and block normalization stops past 64 levels of nesting.
+- **Format expansion bounds output size to 128 KiB.** `s///` substitutions,
+  `#{R:…}` repeats, loops, `#{e|…}` decimal precision and nested expansions are
+  capped so adversarial nested formats (such as nested empty-pattern `s//…/`
+  substitutions) cannot multiply output size exponentially.
+
 ### Changed
 
 - **A prerelease tag no longer publishes to the AUR, the Homebrew tap or the
