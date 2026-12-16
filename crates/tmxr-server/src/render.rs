@@ -1056,6 +1056,53 @@ fn clear_row(buf: &mut Buffer, row: u16, cols: u16, style: Style) {
     }
 }
 
+/// The visible slice of a command prompt for a row of `cols` columns: the
+/// starting index in `p.input`, the rendered text (`prompt` + visible input),
+/// and the cursor's screen column.
+///
+/// When `prompt + input` exceeds `cols`, the input scrolls horizontally so the
+/// prompt prefix stays visible and the cursor remains on screen.
+fn prompt_view(p: &crate::overlay::Prompt, cols: u16) -> (usize, String, u16) {
+    let cols_usize = usize::from(cols);
+    if cols_usize == 0 {
+        return (0, String::new(), 0);
+    }
+    let prompt_w = Line::raw(p.prompt.as_str()).width();
+    let cursor = p.cursor.min(p.input.len());
+    if prompt_w >= cols_usize {
+        return (cursor, p.prompt.clone(), cols.saturating_sub(1));
+    }
+    let avail = cols_usize - prompt_w;
+    let char_w = |c: char| {
+        let mut buf = [0u8; 4];
+        Line::raw(&*c.encode_utf8(&mut buf)).width()
+    };
+    let cursor_w = p.input.get(cursor).map_or(1, |&c| char_w(c).max(1));
+    let mut before_w: usize = p.input[..cursor].iter().map(|&c| char_w(c)).sum();
+    let mut start = 0;
+    while start < cursor && before_w + cursor_w > avail {
+        before_w -= char_w(p.input[start]);
+        start += 1;
+    }
+    if start > 0 {
+        while start < cursor && char_w(p.input[start]) == 0 {
+            start += 1;
+        }
+    }
+    let mut text = p.prompt.clone();
+    let mut used = 0;
+    for &c in &p.input[start..] {
+        let w = char_w(c);
+        if used + w > avail {
+            break;
+        }
+        text.push(c);
+        used += w;
+    }
+    let cursor_x = ((prompt_w + before_w) as u16).min(cols.saturating_sub(1));
+    (start, text, cursor_x)
+}
+
 /// `att`'s message, prompt or y/n question drawn on `row`, if it has one:
 /// a `display-message` text laid out by its styles as tmux's, any other as
 /// it is, in message-style (message-command-style in vi's command mode).
@@ -1076,7 +1123,7 @@ fn draw_ask(
             } else {
                 message_style
             };
-            let text = format!("{}{}", p.prompt, p.input.iter().collect::<String>());
+            let (_, text, _) = prompt_view(p, cols);
             (style, text, false)
         }
         (None, Some(Overlay::Confirm { prompt, .. })) => (message_style, prompt.clone(), false),
@@ -1168,11 +1215,14 @@ fn draw_overlay(
     };
     match att.overlay.as_ref()? {
         Overlay::Prompt(p) => {
+            let (start, _, x) = prompt_view(p, cols);
             // Tab's menu: its names under the word, against the status line.
             if let Some(open) = &p.menu {
                 let mut menu = open.menu.clone();
                 menu.look.lines = crate::overlay::Lines::of(opts.menu_border_lines);
-                let lead: String = p.input[..open.word.0].iter().collect();
+                let lead: String = p.input[start.min(open.word.0)..open.word.0]
+                    .iter()
+                    .collect();
                 let word_x = Line::raw(format!("{}{lead}{}", p.prompt, open.prefix)).width() as u16;
                 let row = status_row(srv, att, rows);
                 let (_, h) = menu.size();
@@ -1184,10 +1234,8 @@ fn draw_overlay(
                 menu.at = Some((word_x.saturating_sub(2), top_row));
                 menu.draw(buf, cols, rows, menu_styles(&menu.look));
             }
-            let before: String = p.input[..p.cursor].iter().collect();
-            let x = Line::raw(format!("{}{before}", p.prompt)).width() as u16;
             let y = status_row(srv, att, rows);
-            Some(Position::new(x.min(cols.saturating_sub(1)), y))
+            Some(Position::new(x, y))
         }
         Overlay::Confirm { .. } => None,
         Overlay::Panes { labels, .. } => {
@@ -1642,5 +1690,69 @@ mod tests {
         assert_eq!(r.at(30), (L::StatusRight, None));
         // A message over the status line: nothing to click on.
         assert_eq!(StatusRanges::default().at(3), (L::StatusDefault, None));
+    }
+
+    fn make_prompt(prompt: &str, input: &str, cursor: usize) -> crate::overlay::Prompt {
+        let Overlay::Prompt(mut p) = Overlay::prompt(prompt.into(), input.into(), None) else {
+            unreachable!()
+        };
+        p.cursor = cursor;
+        *p
+    }
+
+    #[test]
+    fn prompt_view_scrolls_horizontally_to_keep_cursor_visible() {
+        // Fits without scrolling: ":" (1) + "abcde" (5) + cursor (1) <= 10.
+        let p = make_prompt(":", "abcde", 5);
+        assert_eq!(prompt_view(&p, 10), (0, ":abcde".into(), 6));
+
+        // Cursor at end of long input: ":" stays visible and input scrolls so
+        // cursor sits on the last column (9) after the last char.
+        let p = make_prompt(":", "abcdefghijklmno", 15);
+        assert_eq!(prompt_view(&p, 10), (7, ":hijklmno".into(), 9));
+
+        // Cursor in the middle of long input: scrolls just enough for cursor on 'k'.
+        let p = make_prompt(":", "abcdefghijklmno", 10);
+        assert_eq!(prompt_view(&p, 10), (2, ":cdefghijk".into(), 9));
+
+        // Cursor back to start: scrolls back to index 0, filling available width.
+        let p = make_prompt(":", "abcdefghijklmno", 0);
+        assert_eq!(prompt_view(&p, 10), (0, ":abcdefghi".into(), 1));
+    }
+
+    #[test]
+    fn prompt_view_handles_wide_and_multibyte_chars() {
+        // Each CJK char is 2 columns wide; ":" (1) leaves 9 columns.
+        // Cursor at end (5): 5 * 2 = 10 > 8, so 'あ' scrolls off, leaving 4 chars (8 cols) + cursor at col 9.
+        let p = make_prompt(":", "あいうえお", 5);
+        assert_eq!(prompt_view(&p, 10), (1, ":いうえお".into(), 9));
+
+        // Cursor on 'お' (index 4, width 2): 4 * 2 + 2 = 10 > 9, so 'あ' scrolls off,
+        // cursor sits at col 7 (first cell of 'お', which occupies cols 7..9).
+        let p = make_prompt(":", "あいうえお", 4);
+        assert_eq!(prompt_view(&p, 10), (1, ":いうえお".into(), 7));
+
+        // Cursor at start (index 0): 4 CJK chars fit in 9 cols, 5th is clipped.
+        let p = make_prompt(":", "あいうえお", 0);
+        assert_eq!(prompt_view(&p, 10), (0, ":あいうえ".into(), 1));
+
+        // Multi-byte UTF-8 accented chars (width 1 each): scroll cleanly on char boundaries.
+        let p = make_prompt(":", "éééééééééé", 10);
+        assert_eq!(prompt_view(&p, 6), (6, ":éééé".into(), 5));
+    }
+
+    #[test]
+    fn prompt_view_handles_narrow_widths() {
+        // Zero columns.
+        let p = make_prompt(":", "abc", 3);
+        assert_eq!(prompt_view(&p, 0), (0, String::new(), 0));
+
+        // Prompt wider than available columns: prompt kept, cursor clamped to last column.
+        let p = make_prompt("rename-window ", "abc", 3);
+        assert_eq!(prompt_view(&p, 5), (3, "rename-window ".into(), 4));
+
+        // Available width of 1 column with a wide char under cursor: does not advance past cursor.
+        let p = make_prompt(":", "あいう", 1);
+        assert_eq!(prompt_view(&p, 2), (1, ":".into(), 1));
     }
 }

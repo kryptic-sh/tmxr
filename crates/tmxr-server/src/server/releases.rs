@@ -32,6 +32,40 @@ pub struct Held {
     to: Vec<Reached>,
 }
 
+impl Held {
+    /// Record that this held key reached `to`, merging `Reached::Panes` into
+    /// any existing pane list without duplicates so toggling
+    /// `synchronize-panes` while a key is held never doubles its release.
+    fn add_reached(&mut self, to: Reached) {
+        match to {
+            Reached::Panes(panes) => {
+                if let Some(Reached::Panes(existing)) =
+                    self.to.iter_mut().find(|r| matches!(r, Reached::Panes(_)))
+                {
+                    for pane in panes {
+                        if !existing.contains(&pane) {
+                            existing.push(pane);
+                        }
+                    }
+                } else {
+                    let mut unique = Vec::with_capacity(panes.len());
+                    for pane in panes {
+                        if !unique.contains(&pane) {
+                            unique.push(pane);
+                        }
+                    }
+                    self.to.push(Reached::Panes(unique));
+                }
+            }
+            Reached::Popup(_) => {
+                if !self.to.contains(&to) {
+                    self.to.push(to);
+                }
+            }
+        }
+    }
+}
+
 /// The programs a key reached.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Reached {
@@ -83,12 +117,15 @@ impl Server {
             return;
         };
         match att.held.iter_mut().find(|h| same_key(&h.press, ev)) {
-            Some(held) if !held.to.contains(&to) => held.to.push(to),
-            Some(_) => {}
-            None => att.held.push(Held {
-                press: ev.clone(),
-                to: vec![to],
-            }),
+            Some(held) => held.add_reached(to),
+            None => {
+                let mut held = Held {
+                    press: ev.clone(),
+                    to: Vec::new(),
+                };
+                held.add_reached(to);
+                att.held.push(held);
+            }
         }
     }
 
@@ -299,10 +336,25 @@ mod tests {
         srv.key_reached(1, &repeat, Reached::Panes(vec![2, 3]));
         srv.key_reached(1, &repeat, Reached::Panes(vec![2, 3]));
         let att = srv.clients[&1].att.as_ref().unwrap();
-        assert_eq!(
-            att.held[0].to,
-            vec![Reached::Panes(vec![1]), Reached::Panes(vec![2, 3])]
-        );
+        assert_eq!(att.held[0].to, vec![Reached::Panes(vec![1, 2, 3])]);
+    }
+
+    /// Toggling `synchronize-panes` on while a key is held merges newly
+    /// reached panes into the existing pane list without duplicating panes,
+    /// so releasing the key sends one release to each pane.
+    #[test]
+    fn toggling_synchronize_panes_while_held_does_not_double_release() {
+        let (mut srv, _rx) = attached(true);
+        say_keyboard(&mut srv, report(true, None));
+        told(&mut srv, TMXR_KITTY_FLAGS | KITTY_REPORT_EVENTS);
+        let repeat = press('a').with_kind(KeyEventKind::Repeat);
+        srv.key_reached(1, &press('a'), Reached::Panes(vec![1]));
+        srv.key_reached(1, &repeat, Reached::Panes(vec![1, 2]));
+        let att = srv.clients[&1].att.as_ref().unwrap();
+        assert_eq!(att.held.len(), 1);
+        assert_eq!(att.held[0].to, vec![Reached::Panes(vec![1, 2])]);
+        srv.client_release(1, &press('a').with_kind(KeyEventKind::Release));
+        assert_eq!(held(&srv), Vec::new());
     }
 
     /// A press of a key still held (its release lost while flag 2 was

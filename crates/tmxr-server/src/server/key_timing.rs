@@ -74,14 +74,20 @@ impl Server {
         if let Some(deadline) = att.pending_escape.take() {
             let release = att.pending_escape_release.take();
             match press {
-                Some(mut k) if now < deadline && !k.modifiers.contains(KeyModifiers::ALT) => {
+                Some(mut k)
+                    if k.kind == KeyEventKind::Press
+                        && now < deadline
+                        && !k.modifiers.contains(KeyModifiers::ALT) =>
+                {
                     k.modifiers |= KeyModifiers::ALT;
                     return Some(TermEvent::Key(k));
                 }
                 _ => self.send_escape(id, release),
             }
         }
-        let lone = press.is_some_and(|k| k.key == KeyCode::Esc && k.modifiers.is_empty());
+        let lone = press.is_some_and(|k| {
+            k.kind == KeyEventKind::Press && k.key == KeyCode::Esc && k.modifiers.is_empty()
+        });
         if lone && !wait.is_zero() {
             let att = self.clients.get_mut(&id)?.att.as_mut()?;
             att.pending_escape = Some(now + wait);
@@ -135,4 +141,87 @@ impl Server {
 /// An Escape key press.
 fn escape_key() -> KeyEvent {
     KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server::testing::attached;
+
+    #[test]
+    fn held_escape_repeats_pass_through_as_repeats_not_fresh_presses() {
+        let (mut srv, _rx) = attached(true);
+        srv.cfg.escape_time = 500;
+
+        let press = escape_key();
+        let repeat = escape_key().with_kind(KeyEventKind::Repeat);
+        let release = escape_key().with_kind(KeyEventKind::Release);
+
+        // Press is held for escape-time.
+        assert_eq!(srv.escape_time(1, TermEvent::Key(press)), None);
+        assert!(
+            srv.clients[&1]
+                .att
+                .as_ref()
+                .unwrap()
+                .pending_escape
+                .is_some()
+        );
+
+        // Repeat arriving while Escape is still pending flushes the pending
+        // press and passes the repeat through as Repeat (not M-Esc, not held).
+        assert_eq!(
+            srv.escape_time(1, TermEvent::Key(repeat.clone())),
+            Some(TermEvent::Key(repeat.clone()))
+        );
+        assert_eq!(srv.clients[&1].att.as_ref().unwrap().pending_escape, None);
+
+        // Subsequent repeat passes straight through as Repeat without being held.
+        assert_eq!(
+            srv.escape_time(1, TermEvent::Key(repeat.clone())),
+            Some(TermEvent::Key(repeat))
+        );
+        assert_eq!(srv.clients[&1].att.as_ref().unwrap().pending_escape, None);
+
+        // Release passes straight through as Release.
+        assert_eq!(
+            srv.escape_time(1, TermEvent::Key(release.clone())),
+            Some(TermEvent::Key(release))
+        );
+    }
+
+    #[test]
+    fn held_escape_repeat_after_flush_passes_through_as_repeat() {
+        let (mut srv, _rx) = attached(true);
+        srv.cfg.escape_time = 500;
+
+        let press = escape_key();
+        let repeat = escape_key().with_kind(KeyEventKind::Repeat);
+        let release = escape_key().with_kind(KeyEventKind::Release);
+
+        // Press is held, then escape-time expires and flushes it.
+        assert_eq!(srv.escape_time(1, TermEvent::Key(press)), None);
+        srv.clients
+            .get_mut(&1)
+            .unwrap()
+            .att
+            .as_mut()
+            .unwrap()
+            .pending_escape = Some(Instant::now());
+        srv.flush_escapes();
+        assert_eq!(srv.clients[&1].att.as_ref().unwrap().pending_escape, None);
+
+        // Repeat after flush is not re-held as a fresh press.
+        assert_eq!(
+            srv.escape_time(1, TermEvent::Key(repeat.clone())),
+            Some(TermEvent::Key(repeat))
+        );
+        assert_eq!(srv.clients[&1].att.as_ref().unwrap().pending_escape, None);
+
+        // Release passes through cleanly.
+        assert_eq!(
+            srv.escape_time(1, TermEvent::Key(release.clone())),
+            Some(TermEvent::Key(release))
+        );
+    }
 }

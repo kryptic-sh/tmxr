@@ -8,6 +8,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Long `command-prompt` input scrolls horizontally instead of running off the
+  screen edge.** `draw_ask` and `draw_overlay` now keep the prompt prefix
+  visible and scroll the input window so the cursor stays on screen, handling
+  multi-byte and wide characters cleanly.
+- **Toggling `synchronize-panes` while a key is held no longer doubles key
+  releases.** `Server::key_reached` now merges newly reached panes into a held
+  key's existing `Reached::Panes` list without duplicates, so each pane gets at
+  most one release.
+- **Held Escape repeats under kitty flag 2 no longer become fresh presses.**
+  `Server::escape_time` now holds only `KeyEventKind::Press` for `escape-time`
+  and flushes a pending Escape when a repeat arrives, passing Escape repeats
+  through as repeats instead of fresh presses.
 - **Owner-only `-S` sockets no longer have a pre-`chmod` permission window.** On
   Unix, an explicit `-S` socket outside tmxr's private `0700` directory is now
   bound inside a `0700` sibling temporary directory, `chmod 0600`, and

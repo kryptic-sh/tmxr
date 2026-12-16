@@ -59,10 +59,6 @@ means as the reviewer said, not checked.
   changed because it also renames every automatically named window on Linux (a
   `#!` script shows its interpreter, a login shell `-bash`), which wants its own
   oracle cases first.
-- **`suspend-client` then `fg`** (_read_): the `ServerMsg::Suspend` arm in
-  `tmxr-client` does not pause the input thread as the `Lock` arm does. The
-  reviewer measured `Guard::enter`'s kitty query waiting out 2 s beside a
-  blocked reader; the stall was not reproduced here.
 - **A destination of `-N` with no session** (`target.rs` `destination`) was not
   compared with tmux; window ids (`@1`, `sess:@1`) and `+N` / `-N` after a
   session match tmux 3.6.
@@ -103,8 +99,6 @@ means as the reviewer said, not checked.
   can make a thread spawn fail. For `run-shell -b` / `if-shell -b`, which have
   no waiting client and no `ctx.client`, the error only reaches the server's log
   (`tracing::warn!`), not `show-messages`.
-- A long `command-prompt` input runs off the screen's edge (`draw_ask`) where
-  tmux scrolls it.
 - `#[none]` resets colours too; `fg=1` sets nothing and `fg=Red` becomes RGB
   rather than palette red (not compared: no command shows a style as drawn).
 
@@ -640,15 +634,6 @@ plan 18 sections here.
   within `escape-time` after it still gets Alt. Older than step 6, as tmux holds
   its own Escape. Its release (flag 2) waits with it, so a program never gets
   the release before the press, and none where it became Meta.
-- **Toggling synchronize-panes while a key is held doubles a release.** A press
-  reaches `[1]`, a repeat after synchronize-panes goes on reaches `[1, 2]`, and
-  `key_reached` keeps both `Reached::Panes` entries as they differ, so pane 1
-  gets the release twice. Merging pane lists would fix it. Found by review; not
-  tested.
-- **Under flag 2 a held Escape's repeats become fresh presses.** `escape_time`
-  (`server/key_timing.rs`) holds a Repeat of a lone Escape as it holds a press,
-  so each repeat goes out as a new Escape press, and the program sees several
-  presses and one release. Found by review; not tested.
 
 ## Fuzzing (plan 20, 2026-11-28)
 
