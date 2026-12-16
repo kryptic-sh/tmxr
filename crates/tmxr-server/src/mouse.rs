@@ -201,6 +201,19 @@ pub fn handle(srv: &mut Server, id: ClientId, m: MouseEvent) {
     let Some(target) = locate(srv, id, m, at) else {
         return;
     };
+    if matches!(m.kind, MouseEventKind::Moved)
+        && matches!(
+            target.location,
+            MouseLocation::Pane
+                | MouseLocation::ScrollbarUp
+                | MouseLocation::ScrollbarSlider
+                | MouseLocation::ScrollbarDown
+        )
+        && let Some(pane) = target.pane
+        && crate::scrollbar::hover_hit(srv, pane, target.col, target.row)
+    {
+        srv.show_scrollbar(pane);
+    }
     // A press counts toward a double click where it lands.
     let action = match action {
         MouseAction::Down(b) => count_click(srv, id, &target, b),
@@ -764,7 +777,7 @@ pub fn slider_drag(srv: &mut Server, ctx: &Ctx, exit: bool) -> Result<(), String
 }
 
 /// Move `pane`'s copy-mode view so its slider follows the mouse at window
-/// row `my`, held `grab` rows below the slider's top: tmux 3.6's
+/// row `my`, held `grab` rows below the slider's top: tmux 3.8's
 /// `window_copy_scroll1`, the inverse of the slider's own formula. With
 /// `exit`, reaching the bottom leaves copy mode.
 fn scroll_to_slider(srv: &mut Server, pane: PaneId, grab: u16, my: u16, exit: bool) {
@@ -779,7 +792,7 @@ fn scroll_to_slider(srv: &mut Server, pane: PaneId, grab: u16, my: u16, exit: bo
     } else if my - grab > top + h - slider_h {
         h - slider_h
     } else {
-        my - top - grab + 1
+        my - top - grab
     };
     let Some(cm) = p.copy.as_mut() else {
         return;
@@ -794,6 +807,7 @@ fn scroll_to_slider(srv: &mut Server, pane: PaneId, grab: u16, my: u16, exit: bo
     let at_bottom = cm.top == size && cm.anchor.is_none();
     let window = p.window;
     srv.mark_window_dirty(window);
+    srv.show_scrollbar(pane);
     if exit && at_bottom {
         crate::copy::leave(srv, pane);
     }

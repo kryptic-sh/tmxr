@@ -513,14 +513,14 @@ impl Server {
             .windows
             .get(&window)
             .map_or((0, 0), |w| (w.xpixel, w.ypixel));
-        // Each pane gets its cell less its scrollbar, if it shows one.
+        // Each pane gets its cell less its reserved scrollbar (`on`), if any.
         let rects: Vec<_> = self
             .pane_cells(window)
             .into_iter()
             .map(|(pid, cell)| {
                 (
                     pid,
-                    crate::scrollbar::content(cell, crate::scrollbar::bar(self, pid)),
+                    crate::scrollbar::content(cell, crate::scrollbar::reserve(self, pid)),
                 )
             })
             .collect();
@@ -556,14 +556,37 @@ impl Server {
         self.mark_window_dirty(window);
     }
 
-    /// Lay out `pane`'s window again if scrollbars are in use: whether it
-    /// shows one can change with copy mode and the alternate screen, and
-    /// its width with it, as tmux's `layout_fix_panes` calls do.
+    /// Lay out `pane`'s window again if `pane-scrollbars` is `on`: whether it
+    /// reserves columns can change with the alternate screen, as tmux 3.8's
+    /// `layout_fix_panes` calls do.
     pub fn refit_scrollbar(&mut self, pane: crate::model::PaneId) {
         if let Some(w) = self.panes.get(&pane).map(|p| p.window)
-            && self.window_options(w).pane_scrollbars != tmxr_config::Scrollbars::Off
+            && self.pane_options(pane).pane_scrollbars == tmxr_config::Scrollbars::On
         {
             self.relayout(w);
+        }
+    }
+
+    /// Reveal `pane`'s overlay scrollbar (`modal` or `auto-hide`) for
+    /// `pane-scrollbars-timeout` ms, as tmux 3.8's
+    /// `window_pane_scrollbar_show`.
+    pub fn show_scrollbar(&mut self, pane: crate::model::PaneId) {
+        if crate::scrollbar::overlay_bar(self, pane).is_none() {
+            return;
+        }
+        let timeout = self.pane_options(pane).pane_scrollbars_timeout;
+        if timeout == 0 {
+            return;
+        }
+        let now = std::time::Instant::now();
+        let until = now + std::time::Duration::from_millis(timeout);
+        if let Some(p) = self.panes.get_mut(&pane) {
+            let was_shown = p.scrollbar_shown_until.is_some_and(|t| t > now);
+            p.scrollbar_shown_until = Some(until);
+            let window = p.window;
+            if !was_shown {
+                self.mark_window_dirty(window);
+            }
         }
     }
 }

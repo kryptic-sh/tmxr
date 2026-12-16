@@ -102,13 +102,19 @@ pub fn enter_from(srv: &mut Server, pane: PaneId, source: PaneId, page_up: bool)
     let Some(p) = srv.panes.get_mut(&pane) else {
         return;
     };
+    let mut scrolled = false;
     if page_up && let Some(cm) = p.copy.as_mut() {
+        let old_top = cm.top;
         cm.apply("page-up", None);
+        scrolled = cm.top != old_top;
     }
     let w = p.window;
     srv.mark_window_dirty(w);
     if entered {
         srv.refit_scrollbar(pane);
+    }
+    if scrolled {
+        srv.show_scrollbar(pane);
     }
 }
 
@@ -120,6 +126,7 @@ pub fn leave(srv: &mut Server, pane: PaneId) {
             p.copy.is_some()
         } else {
             p.copy = None;
+            p.scrollbar_shown_until = None;
             false
         };
         let w = p.window;
@@ -221,7 +228,20 @@ pub fn command(
     name: &str,
     args: &[String],
 ) -> Result<(), String> {
+    let old_top = srv
+        .panes
+        .get(&pane)
+        .and_then(|p| p.copy.as_ref())
+        .map(|cm| cm.top);
     let result = run_command(srv, ctx, pane, name, args);
+    let new_top = srv
+        .panes
+        .get(&pane)
+        .and_then(|p| p.copy.as_ref())
+        .map(|cm| cm.top);
+    if old_top.is_some() && new_top.is_some() && new_top != old_top {
+        srv.show_scrollbar(pane);
+    }
     if let Some(cm) = srv.panes.get_mut(&pane).and_then(|p| p.copy.as_mut())
         && super::clears_marks(name, cm.emacs)
     {

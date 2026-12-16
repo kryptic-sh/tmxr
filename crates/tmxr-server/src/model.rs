@@ -70,6 +70,9 @@ pub struct Pane {
     pub hooks: crate::hooks::HookTable,
     /// `set-option -p`: options set on this pane, over its window's.
     pub options: tmxr_config::OwnOptions,
+    /// When an overlay scrollbar (`modal` or `auto-hide`) hides again,
+    /// `pane-scrollbars-timeout` ms after the last scroll or hover.
+    pub scrollbar_shown_until: Option<Instant>,
 }
 
 /// An environment as tmux keeps one: variables set, names removed from new

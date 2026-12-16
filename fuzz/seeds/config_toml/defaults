@@ -140,10 +140,11 @@ assume-paste-time = 1
 visual-bell = "off"
 visual-activity = "off"
 visual-silence = "off"
-# tmux's defaults: no pane scrollbars ("on", or "modal" for copy mode only).
+# tmux's defaults: no pane scrollbars ("on", "modal", or "auto-hide").
 pane-scrollbars = "off"
 pane-scrollbars-position = "right"
 pane-scrollbars-style = "bg=black,fg=white,width=1,pad=0"
+pane-scrollbars-timeout = 500
 # tmux's defaults: the main pane of main-horizontal / main-vertical, and the
 # others (0: what is left), in cells or "N%".
 main-pane-height = "24"

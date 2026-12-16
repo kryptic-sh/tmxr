@@ -191,6 +191,7 @@ struct File {
     pane_scrollbars: Scrollbars,
     pane_scrollbars_position: ScrollbarPosition,
     pane_scrollbars_style: String,
+    pane_scrollbars_timeout: u64,
     main_pane_height: String,
     main_pane_width: String,
     other_pane_height: String,
@@ -257,6 +258,7 @@ impl From<File> for Config {
                 pane_scrollbars: f.pane_scrollbars,
                 pane_scrollbars_position: f.pane_scrollbars_position,
                 pane_scrollbars_style: f.pane_scrollbars_style,
+                pane_scrollbars_timeout: f.pane_scrollbars_timeout,
                 pane_status_current_style: s.pane_status_current_style,
                 pane_status_style: s.pane_status_style,
                 session_status_current_style: s.session_status_current_style,
@@ -758,21 +760,23 @@ impl AlertAction {
 
 /// When panes show a scrollbar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "kebab-case")]
 pub enum Scrollbars {
     Off,
     Modal,
     On,
+    AutoHide,
 }
 
 impl Scrollbars {
-    pub const NAMES: &str = "off, modal or on";
+    pub const NAMES: &str = "off, modal, on or auto-hide";
 
     pub fn parse(s: &str) -> Option<Self> {
         match s {
             "off" => Some(Self::Off),
             "modal" => Some(Self::Modal),
             "on" => Some(Self::On),
+            "auto-hide" => Some(Self::AutoHide),
             _ => None,
         }
     }
@@ -782,6 +786,7 @@ impl Scrollbars {
             Self::Off => "off",
             Self::Modal => "modal",
             Self::On => "on",
+            Self::AutoHide => "auto-hide",
         }
     }
 }

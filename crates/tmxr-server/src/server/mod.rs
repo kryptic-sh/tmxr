@@ -530,6 +530,7 @@ impl Server {
             .chain(self.next_dead_line())
             .chain(self.next_sync_end())
             .chain(self.next_escape())
+            .chain(self.next_scrollbar_hide())
             .collect();
         if !self.exiting {
             due.push(self.socket_refreshed + SOCKET_REFRESH);
@@ -1308,6 +1309,7 @@ impl Server {
         self.expire_colour_requests();
         self.write_due_dead_lines();
         self.end_due_syncs();
+        self.hide_due_scrollbars();
         self.mark_away_clients();
         self.lock_idle_clients();
         self.tidy_format_jobs();

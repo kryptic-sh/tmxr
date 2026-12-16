@@ -8,6 +8,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **tmux 3.8 `pane-scrollbars auto-hide` and `pane-scrollbars-timeout`.** Added
+  `auto-hide` to `pane-scrollbars` (`off`, `modal`, `on`, `auto-hide`) and the
+  window option `pane-scrollbars-timeout` (default `500` ms). Overlay scrollbars
+  reveal when scrolling in copy/view mode or hovering over the scrollbar region
+  with `mouse on`, and hide automatically after `pane-scrollbars-timeout` ms.
 - **Pixel size reporting (`CSI 14 t` / `16 t` / `18 t` and PTY pixel
   dimensions).** `TerminalInfo` and a new `ClientMsg::Resize` message (protocol
   version 17) carry the outer terminal's pixel dimensions from `TIOCGWINSZ` on
@@ -16,8 +21,21 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `18 t` in `tmxr-term` (`Hooks::unhandled_csi`), matching tmux's
   `input_csi_dispatch_winops`.
 
+### Changed
+
+- **`pane-scrollbars modal` draws as an overlay instead of narrowing the pane.**
+  Matching tmux 3.8, only `pane-scrollbars on` reserves columns; `modal` (in
+  copy/view mode) and `auto-hide` draw over the pane's edge without shrinking
+  its content width.
+
 ### Fixed
 
+- **Scrollbar slider drag matches tmux 3.8's row calculation.** Removed the
+  legacy `+ 1` offset in `mouse::scroll_to_slider` so dragging a scrollbar
+  slider lands on the same scroll position as tmux 3.8.
+- **Clicking an item in a keyboard-opened menu closes it as in tmux 3.8.**
+  `Menu::mouse` now closes a non-mouse-mode menu on left release and motion
+  (matching tmux's `MOUSE_BUTTONS != 0` check) rather than keeping it open.
 - **`split-window` whose program cannot start now creates a dead pane instead of
   failing.** Matching tmux, `Server::split` writes the spawn error to a dead
   pane (exit status 1), spends the pane id, honors `remain-on-exit` (keeping the

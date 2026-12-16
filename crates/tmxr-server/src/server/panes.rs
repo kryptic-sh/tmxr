@@ -107,6 +107,7 @@ impl Server {
                 pipe: None,
                 hooks: crate::hooks::HookTable::new(),
                 options: tmxr_config::OwnOptions::default(),
+                scrollbar_shown_until: None,
             },
         );
         if empty && let Some(p) = self.panes.get_mut(&pid) {
@@ -426,6 +427,7 @@ impl Server {
                     pipe: None,
                     hooks: crate::hooks::HookTable::new(),
                     options: tmxr_config::OwnOptions::default(),
+                    scrollbar_shown_until: None,
                 },
             );
             let ctx = crate::cmds::Ctx {
@@ -701,6 +703,30 @@ impl Server {
     /// The soonest a held redraw runs out, for the server loop to wake.
     pub(super) fn next_sync_end(&self) -> Option<Instant> {
         self.panes.values().filter_map(|p| p.emu.sync_until()).min()
+    }
+
+    /// Hide overlay scrollbars (`modal` / `auto-hide`) whose timeout has
+    /// elapsed, redrawing their windows.
+    pub(crate) fn hide_due_scrollbars(&mut self) {
+        let now = Instant::now();
+        let mut windows = Vec::new();
+        for p in self.panes.values_mut() {
+            if p.scrollbar_shown_until.is_some_and(|t| t <= now) {
+                p.scrollbar_shown_until = None;
+                windows.push(p.window);
+            }
+        }
+        for w in windows {
+            self.mark_window_dirty(w);
+        }
+    }
+
+    /// The soonest an overlay scrollbar hides, for the server loop to wake.
+    pub(crate) fn next_scrollbar_hide(&self) -> Option<Instant> {
+        self.panes
+            .values()
+            .filter_map(|p| p.scrollbar_shown_until)
+            .min()
     }
 
     /// The answers to pane `pid`'s colour queries, as tmux's input_osc_10,

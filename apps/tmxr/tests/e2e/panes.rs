@@ -670,9 +670,15 @@ fn scrollbars_size_panes_as_tmux_does() {
     t.run(&["set-option", "-g", "pane-scrollbars", "modal"]);
     assert_eq!(panes(&t), "0+50 51+49", "modal, no mode");
     t.run(&["copy-mode", "-t", "s:0.0"]);
-    assert_eq!(panes(&t), "3+47 51+49", "modal, the left pane in copy mode");
+    assert_eq!(
+        panes(&t),
+        "0+50 51+49",
+        "modal overlays the pane in copy mode (tmux 3.8)"
+    );
     t.run(&["send-keys", "-t", "s:0.0", "-X", "cancel"]);
     assert_eq!(panes(&t), "0+50 51+49", "modal, copy mode left");
+    t.run(&["set-option", "-g", "pane-scrollbars", "auto-hide"]);
+    assert_eq!(panes(&t), "0+50 51+49", "auto-hide overlays the pane");
     // A bar wider than the window leaves each pane a column, and the
     // server up.
     t.run(&["set-option", "-g", "pane-scrollbars", "on"]);

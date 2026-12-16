@@ -226,22 +226,20 @@ impl Menu {
         )
     }
 
-    /// A mouse event on a menu shown in a `cols` × `rows` area: tmux 3.6's
-    /// `menu_key_cb`. A menu the keyboard opened ignores the left button
-    /// and closes on any other. One the mouse opened (or `-M`) highlights
-    /// the item under a press, drag or wheel and runs it on release; a
-    /// release outside closes it. With `-O` (`stay_open`) a click runs the
-    /// item and a press outside closes it.
+    /// A mouse event on a menu shown in a `cols` × `rows` area: tmux 3.8's
+    /// `menu_key_cb`. A menu the keyboard opened ignores a left press or drag
+    /// (`MOUSE_BUTTONS == 0`) and closes on release, motion or any other
+    /// button (so a left click closes it). One the mouse opened (or `-M`)
+    /// highlights the item under a press, drag or wheel and runs it on
+    /// release; a release outside closes it. With `-O` (`stay_open`) a click
+    /// runs the item and a press outside closes it.
     pub fn mouse(&mut self, ev: &MouseEvent, cols: u16, rows: u16) -> OverlayAction {
         let release = matches!(ev.kind, MouseEventKind::Up(_));
         let press = matches!(ev.kind, MouseEventKind::Down(_));
         if !self.mouse_mode {
             let left = matches!(
                 ev.kind,
-                MouseEventKind::Down(MouseButton::Left)
-                    | MouseEventKind::Up(MouseButton::Left)
-                    | MouseEventKind::Drag(MouseButton::Left)
-                    | MouseEventKind::Moved
+                MouseEventKind::Down(MouseButton::Left) | MouseEventKind::Drag(MouseButton::Left)
             );
             return if left {
                 OverlayAction::Keep
@@ -596,12 +594,18 @@ mod tests {
     }
 
     #[test]
-    fn a_keyboard_menu_ignores_the_left_button() {
+    fn a_keyboard_menu_closes_on_left_click_release_and_motion() {
         let mut m = mouse_menu(false);
         m.mouse_mode = false;
-        let left = MouseEventKind::Down(MouseButton::Left);
-        assert_eq!(m.mouse(&mouse(left, 12, 6), 100, 30), OverlayAction::Keep);
+        let down = MouseEventKind::Down(MouseButton::Left);
+        let drag = MouseEventKind::Drag(MouseButton::Left);
+        let up = MouseEventKind::Up(MouseButton::Left);
+        let moved = MouseEventKind::Moved;
         let right = MouseEventKind::Down(MouseButton::Right);
+        assert_eq!(m.mouse(&mouse(down, 12, 6), 100, 30), OverlayAction::Keep);
+        assert_eq!(m.mouse(&mouse(drag, 12, 6), 100, 30), OverlayAction::Keep);
+        assert_eq!(m.mouse(&mouse(up, 12, 6), 100, 30), OverlayAction::Close);
+        assert_eq!(m.mouse(&mouse(moved, 12, 6), 100, 30), OverlayAction::Close);
         assert_eq!(m.mouse(&mouse(right, 12, 6), 100, 30), OverlayAction::Close);
     }
 }

@@ -507,11 +507,13 @@ options_table! {
     /// A status line on each pane's top or bottom border.
     "pane-border-status" => pane_border_status: PaneStatus,
     "pane-border-style" => pane_border_style: String,
-    /// When panes show a scrollbar, on which side, and in what style (which
-    /// also takes `width=N` and `pad=N`).
+    /// When panes show a scrollbar, on which side, in what style (which
+    /// also takes `width=N` and `pad=N`), and how many milliseconds an
+    /// overlay scrollbar (`modal` or `auto-hide`) stays visible.
     "pane-scrollbars" => pane_scrollbars: Scrollbars,
     "pane-scrollbars-position" => pane_scrollbars_position: ScrollbarPosition,
     "pane-scrollbars-style" => pane_scrollbars_style: String,
+    "pane-scrollbars-timeout" => pane_scrollbars_timeout: u64,
     /// The current pane's and the other panes' styles in tmux's default
     /// second status line (`status-format[1]`).
     "pane-status-current-style" => pane_status_current_style: String,

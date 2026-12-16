@@ -694,3 +694,21 @@ checks = [
   { command = "show-buffer", expect = "alpha" },
   { format = "#{pane_in_mode}", expect = "0" },
 ]
+
+[[cases]]
+name = "a_slider_drag_ends_on_the_slider"
+attach = true
+program = "seq 1 200; exec sleep 1000"
+steps = [
+  { wait_text = "200" },
+  { run = "set -g pane-scrollbars on" },
+  { run = "bind -n MouseDragEnd1ScrollbarSlider set -g @seen slider" },
+  { sleep = 0.5 },
+  { mouse = { action = "drag", at = [99, 28], to = [99, 5] } },
+  { sleep = 0.5 },
+]
+checks = [
+  { format = "#{@seen}", expect = "slider" },
+  { format = "#{pane_in_mode}", expect = "1" },
+  { format = "#{scroll_position}" },
+]
