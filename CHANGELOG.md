@@ -8,6 +8,25 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Owner-only `-S` sockets no longer have a pre-`chmod` permission window.** On
+  Unix, an explicit `-S` socket outside tmxr's private `0700` directory is now
+  bound inside a `0700` sibling temporary directory, `chmod 0600`, and
+  hard-linked into place, so it is never visible with wider umask permissions.
+- **Failed client thread startup no longer leaves connections open.** The server
+  now spawns the writer thread before the reader and hangs up the stream if
+  spawning either thread fails, instead of leaving an orphaned reader holding
+  the socket open.
+- **X11 `cmyk:` / `cmy:` colour parsing is now linear time.**
+  `colour::parse_x11` scans floating-point channels in a single pass instead of
+  retrying shrinking prefixes quadratically on long inputs.
+- **Hyperlink and underline decoration lookup is O(1) and pruned per frame.**
+  `backend::Links` now indexes decorations in hash maps and prunes entries no
+  longer present on screen after each completed frame, instead of linearly
+  scanning an ever-growing table.
+- **`--import-tmux-conf` handles escaped trailing backslashes and `%if`
+  blocks.** Lines ending in an even number of backslashes (`\\`) are no longer
+  joined to the next line, and `%if` / `%elif` / `%else` / `%endif` blocks no
+  longer import both branches.
 - **Layout parsing rejects zero-dimension and mismatched cells.**
   `layout::parse` now checks that every cell has nonzero width and height and
   that each split's children tile its parent with one-cell borders (matching

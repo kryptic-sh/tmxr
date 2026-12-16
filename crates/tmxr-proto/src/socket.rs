@@ -184,6 +184,9 @@ impl Endpoint {
     #[cfg(unix)]
     fn bind(&self, access: Access) -> io::Result<Listener> {
         use std::os::unix::fs::PermissionsExt;
+        if access == Access::Owner && !self.in_private_dir() {
+            return self.bind_private();
+        }
         let listener = ListenerOptions::new()
             .name(self.name()?)
             .reclaim_name(true)
@@ -194,6 +197,65 @@ impl Endpoint {
             Access::Users => 0o666,
         };
         std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(mode))?;
+        Ok(listener)
+    }
+
+    /// Bind an owner-only socket outside the private directory without a
+    /// window where the file exists under the process umask before `chmod`:
+    /// bind inside a `0700` sibling directory, set `0600`, hard-link into
+    /// place (failing with `AddrInUse` if the target already exists), and
+    /// remove the temporary directory.
+    #[cfg(unix)]
+    fn bind_private(&self) -> io::Result<Listener> {
+        use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+
+        struct Cleanup {
+            sock: PathBuf,
+            dir: PathBuf,
+        }
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.sock);
+                let _ = std::fs::remove_dir(&self.dir);
+            }
+        }
+
+        let parent = self
+            .path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let tmp_dir = loop {
+            let n = SEQ.fetch_add(1, Ordering::Relaxed);
+            let candidate = parent.join(format!(".t{n:x}"));
+            match std::fs::DirBuilder::new().mode(0o700).create(&candidate) {
+                Ok(()) => break candidate,
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            }
+        };
+        let tmp_sock = tmp_dir.join("s");
+        let _cleanup = Cleanup {
+            sock: tmp_sock.clone(),
+            dir: tmp_dir,
+        };
+
+        let name = tmp_sock.clone().to_fs_name::<GenericFilePath>()?;
+        let listener = ListenerOptions::new()
+            .name(name)
+            .reclaim_name(false)
+            .create_sync()?;
+        std::fs::set_permissions(&tmp_sock, std::fs::Permissions::from_mode(0o600))?;
+        std::fs::hard_link(&tmp_sock, &self.path).map_err(|e| {
+            if e.kind() == io::ErrorKind::AlreadyExists {
+                io::Error::new(io::ErrorKind::AddrInUse, e)
+            } else {
+                e
+            }
+        })?;
         Ok(listener)
     }
 
@@ -517,5 +579,58 @@ mod tests {
         let dir = tmp.path().join("a").join("b").join("tmxr-1");
         ensure_private_dir(&dir).unwrap();
         assert!(dir.is_dir());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn explicit_owner_socket_in_shared_dir_is_0600_and_works() {
+        use interprocess::local_socket::traits::Listener as _;
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let tmp = tempfile::Builder::new().prefix("tx").tempdir().unwrap();
+        let shared = tmp.path().join("d");
+        std::fs::create_dir(&shared).unwrap();
+        std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let ep = Endpoint::resolve(Some(&shared.join("s")), None).unwrap();
+        assert!(!ep.in_private_dir());
+
+        let listener = ep.listen(Access::Owner).unwrap();
+        let mode = std::fs::metadata(ep.path()).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+
+        // No temporary bind directory is left behind in the shared dir.
+        let entries: Vec<_> = std::fs::read_dir(&shared)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(entries, vec![std::ffi::OsString::from("s")]);
+
+        // Clients can connect and exchange bytes over the linked socket.
+        let server = std::thread::spawn(move || {
+            let mut s = listener.accept().unwrap();
+            let mut buf = [0u8; 4];
+            s.read_exact(&mut buf).unwrap();
+            s.write_all(&buf).unwrap();
+            listener
+        });
+        let mut client = ep.connect().unwrap();
+        client.write_all(b"ping").unwrap();
+        let mut buf = [0u8; 4];
+        client.read_exact(&mut buf).unwrap();
+        assert_eq!(&buf, b"ping");
+        let listener = server.join().unwrap();
+
+        // A live socket is not overwritten.
+        assert_eq!(
+            ep.listen(Access::Owner).unwrap_err().kind(),
+            io::ErrorKind::AddrInUse
+        );
+        drop(listener);
+
+        // After the listener is dropped, the stale socket is replaced cleanly.
+        let _rebound = ep.listen(Access::Owner).unwrap();
+        let mode = std::fs::metadata(ep.path()).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
     }
 }

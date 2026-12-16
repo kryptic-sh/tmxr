@@ -97,11 +97,6 @@ means as the reviewer said, not checked.
   thread was already left behind before this change). No e2e test covers the
   hang-up: the tmxr client exits on its reply or `Detached` without waiting for
   the end of the stream, so the unit test drives a raw connection.
-- **A connection whose writer thread cannot start stays open** (`conn.rs`,
-  `accept_loop`, 2026-11-10): when spawning the writer fails, the reader thread
-  is already running and holds the stream, and nothing hangs it up; the server
-  is sent `Disconnected` and forgets the client, which waits until it hangs up
-  itself.
 - **A job whose thread cannot start** (`jobs.rs`, 2026-11-10): the reply path is
   tested (`a_job_that_cannot_start_fails_its_waiting_client` calls
   `job_failed`), but nothing tests that `start_job` reaches it, because no test
@@ -110,13 +105,8 @@ means as the reviewer said, not checked.
   (`tracing::warn!`), not `show-messages`.
 - A long `command-prompt` input runs off the screen's edge (`draw_ask`) where
   tmux scrolls it.
-- `backend::Links::carrier` searches a table that only grows.
 - `#[none]` resets colours too; `fg=1` sets nothing and `fg=Red` becomes RGB
   rather than palette red (not compared: no command shows a style as drawn).
-- `--import-tmux-conf` joins a line ending `\\` to the next and imports both
-  sides of `%if` / `%else`.
-- X11 `cmyk:` colour parsing is quadratic in its input (160K characters took 5.9
-  s for the reviewer; whether vt1k caps an OSC's length was not checked).
 
 ### Behaviour that is tmux's, though it surprises
 
@@ -396,10 +386,6 @@ plan 18 sections here.
   protocol has no "unsupported" answer, so this needs tmxr's own signal (say,
   the inner client trusting `kitty-keys` from `TMXR`), and helps only tmxr's own
   client. Found by reading; not tested.
-- **`docs/plan/03-protocol.md`'s `TerminalInfo` is stale**: it lists
-  `{ cols, rows, term, job_control }`, without `tty` or `colour_answers`, and
-  its `ClientMsg` list lacks `Keyboard`, and its `ServerMsg` list
-  `KeyboardFlags` and `ExtendedKeys`.
 - **Unix client tests run on Linux only so far; their macOS run is CI's first.**
   The panic-restore tests in `tmxr-client`'s `terminal/guard/tests.rs`:
   `a_panic_gives_the_terminal_back_once`, whose pty fixture is made the
@@ -698,13 +684,6 @@ plan 18 sections here.
   toolchain). Kept: if cargo is ever missing, every check job is skipped and
   `tag-release-status` turns red, so it cannot pass silently. Running the
   workspace case only on pull requests would remove the dependency on tags.
-- **A `-S` socket's mode depends on the umask until `chmod`** (found reviewing
-  the holder proof of concept; `tmxr-proto` `socket.rs`, not changed by it).
-  `Endpoint::bind` sets `0600` after binding, and `listen` checks the directory
-  only for label sockets, so a `-S` path in a shared directory is briefly open
-  to whatever the umask allows. Holder endpoints (plan 19) live in the private
-  `tmxr-<uid>` directory, which covers them; a `-S` server socket is not.
-  Unverified by a probe.
 - **Windows: the owner-only pipe DACL's `OW` may not be the user** (same review,
   `socket.rs`). `OW` is Owner Rights; with no owner in the descriptor the pipe's
   owner is the token's default owner, which for an elevated administrator is

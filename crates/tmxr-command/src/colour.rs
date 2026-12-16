@@ -200,13 +200,53 @@ fn float_fields<const N: usize>(s: &str) -> Option<[f64; N]> {
         if i > 0 {
             rest = rest.strip_prefix('/')?;
         }
-        let end = (1..=rest.len())
-            .rev()
-            .find(|&n| rest.is_char_boundary(n) && rest[..n].trim_start().parse::<f64>().is_ok())?;
-        *field = rest[..end].trim_start().parse().ok()?;
+        rest = rest.trim_start();
+        let end = scan_float(rest)?;
+        *field = rest[..end].parse().ok()?;
         rest = &rest[end..];
     }
     Some(out)
+}
+
+/// Byte length of the longest finite decimal floating-point prefix of `s`
+/// (`[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?`), in one O(n) pass.
+fn scan_float(s: &str) -> Option<usize> {
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    if matches!(bytes.get(i), Some(b'+' | b'-')) {
+        i += 1;
+    }
+    let int_start = i;
+    while matches!(bytes.get(i), Some(b'0'..=b'9')) {
+        i += 1;
+    }
+    let has_int = i > int_start;
+    let mut has_frac = false;
+    if bytes.get(i) == Some(&b'.') {
+        i += 1;
+        let frac_start = i;
+        while matches!(bytes.get(i), Some(b'0'..=b'9')) {
+            i += 1;
+        }
+        has_frac = i > frac_start;
+    }
+    if !has_int && !has_frac {
+        return None;
+    }
+    if matches!(bytes.get(i), Some(b'e' | b'E')) {
+        let mut j = i + 1;
+        if matches!(bytes.get(j), Some(b'+' | b'-')) {
+            j += 1;
+        }
+        let exp_start = j;
+        while matches!(bytes.get(j), Some(b'0'..=b'9')) {
+            j += 1;
+        }
+        if j > exp_start {
+            i = j;
+        }
+    }
+    Some(i)
 }
 
 #[cfg(test)]
@@ -272,5 +312,24 @@ mod tests {
         assert_eq!(rgb("default"), None);
         assert_eq!(rgb("terminal"), None);
         assert_eq!(rgb("8"), None);
+    }
+
+    #[test]
+    fn long_cmyk_input_is_linear_and_rejected() {
+        let started = std::time::Instant::now();
+        let bad_letters = format!("cmyk:{}", "a".repeat(160_000));
+        assert_eq!(parse_x11(&bad_letters), None);
+        let bad_tail = format!("cmyk:0/0/0/{}", "x".repeat(160_000));
+        assert_eq!(parse_x11(&bad_tail), None);
+        let many_zeros = format!("cmyk:{}", "0".repeat(160_000));
+        assert_eq!(parse_x11(&many_zeros), None);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(1),
+            "parse_x11 took {:?}",
+            started.elapsed()
+        );
+        // Valid edge forms still parse.
+        assert_eq!(parse_x11("cmy:.5/0./1e-0"), Some(0x7fff00));
+        assert_eq!(parse_x11("cmy:0/0/1ex"), Some(0xffff00));
     }
 }

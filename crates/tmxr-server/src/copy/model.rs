@@ -19,7 +19,7 @@ pub struct Cell {
 /// The lines a cell is drawn with that its style cannot say: its
 /// underline's style and colour beyond the style's `UNDERLINED` (which any
 /// underline sets), and an overline, as vt1k keeps them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Underline {
     pub style: vt1k::UnderlineStyle,
     pub colour: vt1k::Color,

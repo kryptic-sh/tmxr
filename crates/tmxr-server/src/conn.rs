@@ -82,87 +82,123 @@ pub fn accept_loop(
         };
         next_id += 1;
         let id = next_id;
-        // Read and written by a thread each, as `&Stream` reads and writes.
-        let recv = Arc::new(stream);
-        let send = Arc::clone(&recv);
-        let (tx, rx): (SyncSender<ServerMsg>, Receiver<ServerMsg>) = sync_channel(CLIENT_QUEUE);
-        let connected = Event::Connected {
-            id,
-            tx,
-            user,
-            read_only,
+        let spawn = |name: String, f: Box<dyn FnOnce() + Send>| {
+            std::thread::Builder::new().name(name).spawn(f)
         };
-        if events.send(connected).is_err() {
+        if !start_connection(id, stream, &events, user, read_only, writers, spawn, spawn) {
             return;
         }
-        let ev = events.clone();
-        let spawned = std::thread::Builder::new()
-            .name(format!("tmxr-client-{id}-read"))
-            .spawn(move || {
-                loop {
-                    wait_readable(&recv);
-                    match read_msg::<_, ClientMsg>(&mut &*recv) {
-                        Ok(Some(msg)) => {
-                            if ev.send(Event::Msg(id, msg)).is_err() {
-                                break;
-                            }
-                        }
-                        Ok(None) => break,
-                        Err(e) => {
-                            debug!(client = id, error = %e, "client read ended");
+    }
+}
+
+/// Start the writer and reader threads for one accepted connection, announcing
+/// it to the server. Returns `false` if the server's event channel has closed.
+///
+/// The writer is started before `Event::Connected` and before the reader so
+/// that if either thread cannot be spawned, the stream is closed and no
+/// orphaned thread keeps the client connection open.
+#[allow(clippy::too_many_arguments)]
+fn start_connection(
+    id: ClientId,
+    stream: interprocess::local_socket::Stream,
+    events: &Sender<Event>,
+    user: String,
+    read_only: bool,
+    writers: &Writers,
+    spawn_writer: impl FnOnce(String, Box<dyn FnOnce() + Send>) -> std::io::Result<JoinHandle<()>>,
+    spawn_reader: impl FnOnce(String, Box<dyn FnOnce() + Send>) -> std::io::Result<JoinHandle<()>>,
+) -> bool {
+    // Read and written by a thread each, as `&Stream` reads and writes.
+    let stream = Arc::new(stream);
+    let send = Arc::clone(&stream);
+    let (tx, rx): (SyncSender<ServerMsg>, Receiver<ServerMsg>) = sync_channel(CLIENT_QUEUE);
+    let writer = match spawn_writer(
+        format!("tmxr-client-{id}-write"),
+        Box::new(move || {
+            for msg in rx {
+                match write_msg(&mut &*send, &msg) {
+                    Ok(()) => {}
+                    // Nothing of a message too large was sent, so the
+                    // connection still works: a reply's output goes ahead of
+                    // it in pieces, and anything else is dropped.
+                    Err(ProtoError::TooLarge(n)) => {
+                        if let ServerMsg::CommandResult {
+                            status,
+                            stdout,
+                            stderr,
+                        } = msg
+                            && write_in_pieces(&mut &*send, status, &stdout, stderr, n).is_err()
+                        {
                             break;
                         }
                     }
+                    Err(_) => break,
                 }
-                let _ = ev.send(Event::Disconnected(id));
-            })
-            .and_then(|_| {
-                std::thread::Builder::new()
-                    .name(format!("tmxr-client-{id}-write"))
-                    .spawn(move || {
-                        for msg in rx {
-                            match write_msg(&mut &*send, &msg) {
-                                Ok(()) => {}
-                                // Nothing of a message too large was sent,
-                                // so the connection still works: a reply's
-                                // output goes ahead of it in pieces, and
-                                // anything else is dropped.
-                                Err(ProtoError::TooLarge(n)) => {
-                                    if let ServerMsg::CommandResult {
-                                        status,
-                                        stdout,
-                                        stderr,
-                                    } = msg
-                                        && write_in_pieces(&mut &*send, status, &stdout, stderr, n)
-                                            .is_err()
-                                    {
-                                        break;
-                                    }
-                                }
-                                Err(_) => break,
-                            }
-                        }
-                        // The server forgot the client, or the client is
-                        // gone. The reader thread still holds the stream,
-                        // blocked reading it, so the connection stays open
-                        // until it is hung up here.
-                        if let Err(e) = hang_up(&send) {
-                            debug!(client = id, error = %e, "could not hang up");
-                        }
-                    })
-            });
-        match spawned {
-            Ok(writer) => {
-                let mut all = writers.lock().unwrap_or_else(PoisonError::into_inner);
-                all.retain(|w| !w.is_finished());
-                all.push(writer);
             }
-            Err(e) => {
-                warn!(error = %e, "could not start client threads");
-                let _ = events.send(Event::Disconnected(id));
+            // The server forgot the client, or the client is gone. The reader
+            // thread still holds the stream, blocked reading it, so the
+            // connection stays open until it is hung up here.
+            if let Err(e) = hang_up(&send) {
+                debug!(client = id, error = %e, "could not hang up");
             }
+        }),
+    ) {
+        Ok(writer) => writer,
+        Err(e) => {
+            warn!(error = %e, "could not start client writer thread");
+            return true;
         }
+    };
+
+    let connected = Event::Connected {
+        id,
+        tx,
+        user,
+        read_only,
+    };
+    if events.send(connected).is_err() {
+        // `tx` was dropped with `connected`, so the writer exits and hangs up.
+        return false;
     }
+
+    let recv = Arc::clone(&stream);
+    let ev = events.clone();
+    let reader = spawn_reader(
+        format!("tmxr-client-{id}-read"),
+        Box::new(move || {
+            loop {
+                wait_readable(&recv);
+                match read_msg::<_, ClientMsg>(&mut &*recv) {
+                    Ok(Some(msg)) => {
+                        if ev.send(Event::Msg(id, msg)).is_err() {
+                            break;
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(e) => {
+                        debug!(client = id, error = %e, "client read ended");
+                        break;
+                    }
+                }
+            }
+            let _ = ev.send(Event::Disconnected(id));
+        }),
+    );
+
+    {
+        let mut all = writers.lock().unwrap_or_else(PoisonError::into_inner);
+        all.retain(|w| !w.is_finished());
+        all.push(writer);
+    }
+
+    if let Err(e) = reader {
+        warn!(error = %e, "could not start client reader thread");
+        if let Err(e) = hang_up(&stream) {
+            debug!(client = id, error = %e, "could not hang up");
+        }
+        let _ = events.send(Event::Disconnected(id));
+    }
+    true
 }
 
 /// Wait until the client has sent something, or the connection ended, so
@@ -340,5 +376,113 @@ mod tests {
             Ok(Event::Disconnected(gone)) => assert_eq!(gone, id),
             _ => panic!("the reader thread did not end"),
         }
+    }
+
+    fn connected_pair(
+        name: &str,
+    ) -> (
+        tempfile::TempDir,
+        interprocess::local_socket::Stream,
+        interprocess::local_socket::Stream,
+    ) {
+        use interprocess::local_socket::traits::Listener as _;
+        let tmp = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        let path = tmp.path().join(name);
+        #[cfg(windows)]
+        let path =
+            std::path::PathBuf::from(format!(r"\\.\pipe\tmxr-test-{name}-{}", std::process::id()));
+        let endpoint = Endpoint::resolve(Some(&path), None).unwrap();
+        let listener = endpoint.listen(Access::Owner).unwrap();
+        let client_ep = endpoint.clone();
+        let connector = std::thread::spawn(move || client_ep.connect().unwrap());
+        let server_stream = listener.accept().unwrap();
+        let client_stream = connector.join().unwrap();
+        (tmp, server_stream, client_stream)
+    }
+
+    #[test]
+    fn connection_closes_when_writer_thread_cannot_start() {
+        let (_tmp, server_stream, client_stream) = connected_pair("writer-fail");
+        let (events_tx, events) = channel();
+        let writers = Writers::default();
+
+        let fail = |_: String, _: Box<dyn FnOnce() + Send>| {
+            Err(std::io::Error::other("simulated thread spawn failure"))
+        };
+        let real = |name: String, f: Box<dyn FnOnce() + Send>| {
+            std::thread::Builder::new().name(name).spawn(f)
+        };
+
+        assert!(start_connection(
+            1,
+            server_stream,
+            &events_tx,
+            "user".into(),
+            false,
+            &writers,
+            fail,
+            real,
+        ));
+        assert!(events.try_recv().is_err(), "server should not see a client");
+
+        let (read_tx, read) = channel();
+        std::thread::spawn(move || {
+            let res = read_msg::<_, ServerMsg>(&mut &client_stream).map_err(|e| e.to_string());
+            let _ = read_tx.send(res);
+        });
+        assert_eq!(
+            read.recv_timeout(WAIT)
+                .expect("client was left open after writer spawn failure"),
+            Ok(None)
+        );
+    }
+
+    #[test]
+    fn connection_closes_when_reader_thread_cannot_start() {
+        let (_tmp, server_stream, client_stream) = connected_pair("reader-fail");
+        let (events_tx, events) = channel();
+        let writers = Writers::default();
+
+        let real = |name: String, f: Box<dyn FnOnce() + Send>| {
+            std::thread::Builder::new().name(name).spawn(f)
+        };
+        let fail = |_: String, _: Box<dyn FnOnce() + Send>| {
+            Err(std::io::Error::other("simulated thread spawn failure"))
+        };
+
+        assert!(start_connection(
+            2,
+            server_stream,
+            &events_tx,
+            "user".into(),
+            false,
+            &writers,
+            real,
+            fail,
+        ));
+
+        let Ok(Event::Connected { id, tx, .. }) = events.recv_timeout(WAIT) else {
+            panic!("expected Connected before Disconnected");
+        };
+        assert_eq!(id, 2);
+        match events.recv_timeout(WAIT) {
+            Ok(Event::Disconnected(gone)) => assert_eq!(gone, 2),
+            _ => panic!("expected Disconnected after reader spawn failure"),
+        }
+        // Server forgets the client: writer thread exits cleanly.
+        drop(tx);
+
+        let (read_tx, read) = channel();
+        std::thread::spawn(move || {
+            let res = read_msg::<_, ServerMsg>(&mut &client_stream).map_err(|e| e.to_string());
+            let _ = read_tx.send(res);
+        });
+        assert_eq!(
+            read.recv_timeout(WAIT)
+                .expect("client was left open after reader spawn failure"),
+            Ok(None)
+        );
+        flush(&writers);
     }
 }

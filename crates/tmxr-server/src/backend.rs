@@ -10,6 +10,7 @@
 
 use std::borrow::Cow;
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::io;
@@ -40,18 +41,36 @@ pub struct AnsiBackend {
     underline_styles: bool,
 }
 
+/// Largest 24-bit carrier ID representable in `Color::Rgb` (IDs start at 1).
+const MAX_LINK_ID: u32 = 0x00ff_ffff;
+
 /// What a client is sent beside a cell's style, each distinct one numbered
-/// once for good: its OSC 8 hyperlink and how it is underlined beyond a
+/// with a 24-bit ID: its OSC 8 hyperlink and how it is underlined beyond a
 /// plain underline. A cell carries the number in ratatui's
 /// `underline_color`, which nothing else uses: so the frame diff redraws a
 /// cell whose decoration changed, and [`AnsiBackend`] writes it as OSC 8 and
 /// SGR, never as that colour.
+///
+/// Entries not used in the latest completed frame are pruned by
+/// [`Links::prune`] after ratatui swaps its buffers, while monotonically
+/// advancing IDs ensure a newly added decoration never collides with one
+/// still in the previous frame's buffer.
 #[derive(Debug, Default)]
 pub struct Links {
-    table: Vec<Decoration>,
+    by_id: HashMap<u32, LinkEntry>,
+    by_dec: HashMap<Decoration, u32>,
+    next_id: u32,
+    frame: u64,
+    used_this_frame: usize,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug)]
+struct LinkEntry {
+    decoration: Decoration,
+    last_frame: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct Decoration {
     /// The link as OSC 8 writes it: its parameters (`id=…`) and URI.
     link: Option<(String, String)>,
@@ -59,6 +78,29 @@ struct Decoration {
 }
 
 impl Links {
+    /// Mark the start of a new frame before cells are populated with
+    /// [`Links::carrier`].
+    pub fn begin_frame(&mut self) {
+        self.frame = self.frame.wrapping_add(1);
+        self.used_this_frame = 0;
+    }
+
+    /// Drop decorations that were not used in the frame that just finished
+    /// drawing (and therefore no longer appear in ratatui's previous buffer).
+    pub fn prune(&mut self) {
+        if self.used_this_frame < self.by_id.len() {
+            let frame = self.frame;
+            self.by_id.retain(|_, entry| {
+                if entry.last_frame == frame {
+                    true
+                } else {
+                    self.by_dec.remove(&entry.decoration);
+                    false
+                }
+            });
+        }
+    }
+
     /// The `underline_color` that carries `link` and `underline`; the
     /// default colour, carrying nothing, for neither.
     pub fn carrier(&mut self, link: Option<&vt1k::Hyperlink>, underline: Underline) -> Color {
@@ -78,17 +120,47 @@ impl Links {
             (params, link.uri.clone())
         });
         let entry = Decoration { link, underline };
-        let index = self
-            .table
-            .iter()
-            .position(|e| *e == entry)
-            .unwrap_or_else(|| {
-                self.table.push(entry);
-                self.table.len() - 1
-            });
-        // Numbered from 1, so the default colour carries none.
-        let [_, r, g, b] = u32::try_from(index + 1).unwrap_or(0).to_be_bytes();
+        let id = if let Some(&id) = self.by_dec.get(&entry) {
+            if let Some(slot) = self.by_id.get_mut(&id)
+                && slot.last_frame != self.frame
+            {
+                slot.last_frame = self.frame;
+                self.used_this_frame += 1;
+            }
+            id
+        } else {
+            let Some(id) = self.alloc_id() else {
+                return Color::Reset;
+            };
+            self.by_dec.insert(entry.clone(), id);
+            self.by_id.insert(
+                id,
+                LinkEntry {
+                    decoration: entry,
+                    last_frame: self.frame,
+                },
+            );
+            self.used_this_frame += 1;
+            id
+        };
+        let [_, r, g, b] = id.to_be_bytes();
         Color::Rgb(r, g, b)
+    }
+
+    fn alloc_id(&mut self) -> Option<u32> {
+        if self.by_id.len() >= MAX_LINK_ID as usize {
+            return None;
+        }
+        loop {
+            self.next_id = if self.next_id >= MAX_LINK_ID {
+                1
+            } else {
+                self.next_id + 1
+            };
+            if !self.by_id.contains_key(&self.next_id) {
+                return Some(self.next_id);
+            }
+        }
     }
 
     /// What a cell's `underline_color` carries, if anything.
@@ -97,7 +169,7 @@ impl Links {
             return None;
         };
         let n = u32::from_be_bytes([0, r, g, b]);
-        self.table.get(usize::try_from(n).ok()?.checked_sub(1)?)
+        self.by_id.get(&n).map(|e| &e.decoration)
     }
 }
 
@@ -575,6 +647,48 @@ mod tests {
             ..Underline::NONE
         };
         assert_eq!(links.carrier(None, single), Color::Reset);
+    }
+
+    #[test]
+    fn links_prunes_stale_entries_and_avoids_id_collision_across_frames() {
+        let mut links = Links::default();
+        let link = |u: &str| vt1k::Hyperlink {
+            uri: u.into(),
+            id: None,
+        };
+        // Frame 1: A and B are on screen.
+        links.begin_frame();
+        let ca = links.carrier(Some(&link("https://a.example")), Underline::NONE);
+        let cb = links.carrier(Some(&link("https://b.example")), Underline::NONE);
+        assert_eq!(links.by_id.len(), 2);
+        links.prune();
+        assert_eq!(links.by_id.len(), 2);
+
+        // Frame 2: only B remains, C appears. A is pruned after the frame.
+        links.begin_frame();
+        assert_eq!(
+            links.carrier(Some(&link("https://b.example")), Underline::NONE),
+            cb,
+            "surviving link keeps its carrier ID"
+        );
+        let cc = links.carrier(Some(&link("https://c.example")), Underline::NONE);
+        assert_ne!(
+            cc, ca,
+            "new link does not reuse A's ID while A is in the previous buffer"
+        );
+        assert_ne!(cc, cb);
+        links.prune();
+        assert_eq!(links.by_id.len(), 2);
+        assert_eq!(links.by_dec.len(), 2);
+        assert_eq!(links.of(ca), None);
+        assert!(links.of(cb).is_some());
+        assert!(links.of(cc).is_some());
+
+        // Frame 3: no links at all — table empties completely.
+        links.begin_frame();
+        links.prune();
+        assert_eq!(links.by_id.len(), 0);
+        assert_eq!(links.by_dec.len(), 0);
     }
 
     /// A curly red underline reaches a terminal that takes underline

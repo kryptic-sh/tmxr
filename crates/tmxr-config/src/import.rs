@@ -27,7 +27,109 @@ pub fn from_tmux_conf(text: &str, env: &dyn Fn(&str) -> Option<String>) -> Impor
         file: Table::new(),
         skipped: Vec::new(),
     };
+    let mut stack: Vec<IfFrame> = Vec::new();
     for line in logical_lines(text) {
+        let active = stack.last().is_none_or(|f| f.active);
+        if let Some(dir) = parse_directive(&line) {
+            match dir {
+                Directive::If(cond) => {
+                    if !active {
+                        stack.push(IfFrame {
+                            parent_active: false,
+                            taken: true,
+                            active: false,
+                            seen_else: false,
+                        });
+                    } else {
+                        match eval_condition(cond, env) {
+                            Ok(Cond::Known(b)) => stack.push(IfFrame {
+                                parent_active: true,
+                                taken: b,
+                                active: b,
+                                seen_else: false,
+                            }),
+                            Ok(Cond::Unknown) => {
+                                out.skip(
+                                    &line,
+                                    "conditional cannot be evaluated offline: imported %if branch only",
+                                );
+                                stack.push(IfFrame {
+                                    parent_active: true,
+                                    taken: true,
+                                    active: true,
+                                    seen_else: false,
+                                });
+                            }
+                            Err(why) => {
+                                out.skip(&line, &why);
+                                stack.push(IfFrame {
+                                    parent_active: true,
+                                    taken: false,
+                                    active: false,
+                                    seen_else: false,
+                                });
+                            }
+                        }
+                    }
+                }
+                Directive::Elif(cond) => {
+                    let Some(top) = stack.last_mut() else {
+                        out.skip(&line, "%elif without %if");
+                        continue;
+                    };
+                    if top.seen_else {
+                        out.skip(&line, "%elif after %else");
+                        top.active = false;
+                        continue;
+                    }
+                    if !top.parent_active || top.taken {
+                        top.active = false;
+                        continue;
+                    }
+                    match eval_condition(cond, env) {
+                        Ok(Cond::Known(b)) => {
+                            top.taken = b;
+                            top.active = b;
+                        }
+                        Ok(Cond::Unknown) => {
+                            out.skip(
+                                &line,
+                                "conditional cannot be evaluated offline: imported %elif branch only",
+                            );
+                            top.taken = true;
+                            top.active = true;
+                        }
+                        Err(why) => {
+                            out.skip(&line, &why);
+                            top.active = false;
+                        }
+                    }
+                }
+                Directive::Else => {
+                    let Some(top) = stack.last_mut() else {
+                        out.skip(&line, "%else without %if");
+                        continue;
+                    };
+                    if top.seen_else {
+                        out.skip(&line, "duplicate %else");
+                        top.active = false;
+                        continue;
+                    }
+                    top.seen_else = true;
+                    top.active = top.parent_active && !top.taken;
+                    top.taken = true;
+                }
+                Directive::Endif => {
+                    if stack.pop().is_none() {
+                        out.skip(&line, "%endif without %if");
+                    }
+                }
+            }
+            continue;
+        }
+        if !active {
+            continue;
+        }
         let commands = match tokenize(&line, env) {
             Ok(c) => c,
             Err(e) => {
@@ -45,14 +147,62 @@ pub fn from_tmux_conf(text: &str, env: &dyn Fn(&str) -> Option<String>) -> Impor
     }
 }
 
-/// The file's lines as tmux reads them: a `\` at a line's end joins the
-/// next line to it, and a `{ … }` block may run over several.
+struct IfFrame {
+    parent_active: bool,
+    taken: bool,
+    active: bool,
+    seen_else: bool,
+}
+
+enum Directive<'a> {
+    If(&'a str),
+    Elif(&'a str),
+    Else,
+    Endif,
+}
+
+fn parse_directive(line: &str) -> Option<Directive<'_>> {
+    let trimmed = line.trim_start();
+    let (head, rest) = match trimmed.find(char::is_whitespace) {
+        Some(i) => (&trimmed[..i], trimmed[i..].trim_start()),
+        None => (trimmed, ""),
+    };
+    match head {
+        "%if" => Some(Directive::If(rest)),
+        "%elif" => Some(Directive::Elif(rest)),
+        "%else" => Some(Directive::Else),
+        "%endif" => Some(Directive::Endif),
+        _ => None,
+    }
+}
+
+enum Cond {
+    Known(bool),
+    Unknown,
+}
+
+fn eval_condition(cond: &str, env: &dyn Fn(&str) -> Option<String>) -> Result<Cond, String> {
+    let commands = tokenize(cond, env).map_err(|e| e.to_string())?;
+    let Some(val) = commands.first().and_then(|w| w.first()) else {
+        return Err("missing condition".into());
+    };
+    if val.contains("#{") {
+        Ok(Cond::Unknown)
+    } else {
+        Ok(Cond::Known(!val.is_empty() && val != "0"))
+    }
+}
+
+/// The file's lines as tmux reads them: an odd run of `\` at a line's end
+/// joins the next line to it (an even run such as `\\` is an escaped
+/// backslash, not a continuation), and a `{ … }` block may run over several.
 fn logical_lines(text: &str) -> Vec<String> {
     let mut lines = Vec::new();
     let mut pending = String::new();
     for raw in text.lines() {
-        if let Some(head) = raw.strip_suffix('\\') {
-            pending.push_str(head);
+        let trailing_backslashes = raw.bytes().rev().take_while(|&b| b == b'\\').count();
+        if trailing_backslashes % 2 == 1 {
+            pending.push_str(&raw[..raw.len() - 1]);
             continue;
         }
         pending.push_str(raw);
@@ -442,5 +592,62 @@ mod tests {
         let (cfg, skipped) = import("set -g status-right \\\n  'joined'\n");
         assert!(skipped.is_empty(), "{skipped:?}");
         assert_eq!(cfg.session.status_right, "joined");
+    }
+
+    #[test]
+    fn a_trailing_double_backslash_does_not_join_lines() {
+        let (cfg, skipped) = import(
+            "set -g @slash \\\\\n\
+             set -g prefix C-a\n\
+             set -g @joined a\\\\\\\n\
+             b\n",
+        );
+        assert!(skipped.is_empty(), "{skipped:?}");
+        assert_eq!(cfg.options["@slash"], "\\");
+        assert_eq!(&*cfg.session.prefix, "C-a");
+        assert_eq!(cfg.options["@joined"], "a\\b");
+    }
+
+    #[test]
+    fn if_else_endif_does_not_import_both_sides() {
+        // Known false/true, %elif, and nested %if inside an inactive branch.
+        let (cfg, skipped) = import(
+            "%if 0\n\
+             set -g prefix C-x\n\
+             %if 1\n\
+             set -g mouse off\n\
+             %else\n\
+             set -g history-limit 123\n\
+             %endif\n\
+             %elif 1\n\
+             set -g prefix C-a\n\
+             %else\n\
+             set -g prefix C-y\n\
+             %endif\n\
+             %if \"$HOME\"\n\
+             set -g status-left 'from-env'\n\
+             %else\n\
+             set -g status-left 'from-else'\n\
+             %endif\n",
+        );
+        assert!(skipped.is_empty(), "{skipped:?}");
+        assert_eq!(&*cfg.session.prefix, "C-a");
+        assert!(
+            cfg.session.mouse,
+            "inner %if in inactive branch was skipped"
+        );
+        assert_eq!(cfg.session.status_left, "from-env");
+
+        // Runtime format condition: imports %if branch only and notes the skip.
+        let (cfg, skipped) = import(
+            "%if \"#{==:#{host},work}\"\n\
+             set -g prefix C-a\n\
+             %else\n\
+             set -g prefix C-z\n\
+             %endif\n",
+        );
+        assert_eq!(&*cfg.session.prefix, "C-a");
+        assert_eq!(skipped.len(), 1, "{skipped:#?}");
+        assert!(skipped[0].contains("conditional cannot be evaluated"));
     }
 }

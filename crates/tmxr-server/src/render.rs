@@ -300,55 +300,61 @@ pub fn draw(
     let window = session.and_then(|s| s.current_window());
     let links = term.backend().links();
     let links = &*links;
-    let _ = term.draw(|f| {
-        let buf = f.buffer_mut();
-        let pane_rows = rows.saturating_sub(srv.status_rows(shown));
-        let top = srv.window_top(shown);
-        let mut cursor = None;
-        if let Some(wid) = window {
-            cursor = match srv.windows.get(&wid) {
-                // Larger than the client, or below a status line at the
-                // top: drawn whole, then the part in view copied out.
-                Some(win) if win.cols > cols || win.rows > pane_rows || top > 0 => {
-                    let (ox, oy) = window_offset_in(srv, att, shown);
-                    let (w, h) = (win.cols.max(cols), win.rows.max(pane_rows));
-                    let mut whole = Buffer::empty(Rect::new(0, 0, w, h));
-                    let at = draw_window(srv, id, wid, &mut whole, w, h, links);
-                    for y in 0..pane_rows.min(h.saturating_sub(oy)) {
-                        for x in 0..cols.min(w.saturating_sub(ox)) {
-                            if let (Some(cell), Some(out)) =
-                                (whole.cell((x + ox, y + oy)), buf.cell_mut((x, y + top)))
-                            {
-                                *out = cell.clone();
+    links.borrow_mut().begin_frame();
+    let drawn_ok = term
+        .draw(|f| {
+            let buf = f.buffer_mut();
+            let pane_rows = rows.saturating_sub(srv.status_rows(shown));
+            let top = srv.window_top(shown);
+            let mut cursor = None;
+            if let Some(wid) = window {
+                cursor = match srv.windows.get(&wid) {
+                    // Larger than the client, or below a status line at the
+                    // top: drawn whole, then the part in view copied out.
+                    Some(win) if win.cols > cols || win.rows > pane_rows || top > 0 => {
+                        let (ox, oy) = window_offset_in(srv, att, shown);
+                        let (w, h) = (win.cols.max(cols), win.rows.max(pane_rows));
+                        let mut whole = Buffer::empty(Rect::new(0, 0, w, h));
+                        let at = draw_window(srv, id, wid, &mut whole, w, h, links);
+                        for y in 0..pane_rows.min(h.saturating_sub(oy)) {
+                            for x in 0..cols.min(w.saturating_sub(ox)) {
+                                if let (Some(cell), Some(out)) =
+                                    (whole.cell((x + ox, y + oy)), buf.cell_mut((x, y + top)))
+                                {
+                                    *out = cell.clone();
+                                }
                             }
                         }
+                        at.and_then(|c| {
+                            let (x, y) = (c.x.checked_sub(ox)?, c.y.checked_sub(oy)?);
+                            (x < cols && y < pane_rows).then_some(Position::new(x, y + top))
+                        })
                     }
-                    at.and_then(|c| {
-                        let (x, y) = (c.x.checked_sub(ox)?, c.y.checked_sub(oy)?);
-                        (x < cols && y < pane_rows).then_some(Position::new(x, y + top))
-                    })
+                    _ => draw_window(srv, id, wid, buf, cols, pane_rows, links),
+                };
+            }
+            (ranges, drawn) = match status.filter(|s| still_fits(srv, att, s, cols, rows)) {
+                Some(cache) => {
+                    put_status(buf, &cache);
+                    (cache.ranges.clone(), Some(cache))
                 }
-                _ => draw_window(srv, id, wid, buf, cols, pane_rows, links),
+                None => {
+                    let ranges = draw_status(srv, id, buf, cols, rows);
+                    let cache = take_status(srv, att, buf, cols, rows, &ranges);
+                    (ranges, cache)
+                }
             };
-        }
-        (ranges, drawn) = match status.filter(|s| still_fits(srv, att, s, cols, rows)) {
-            Some(cache) => {
-                put_status(buf, &cache);
-                (cache.ranges.clone(), Some(cache))
+            if let Some(c) = draw_overlay(srv, id, buf, cols, rows, links) {
+                cursor = Some(c);
             }
-            None => {
-                let ranges = draw_status(srv, id, buf, cols, rows);
-                let cache = take_status(srv, att, buf, cols, rows, &ranges);
-                (ranges, cache)
+            if let Some(c) = cursor {
+                f.set_cursor_position(c);
             }
-        };
-        if let Some(c) = draw_overlay(srv, id, buf, cols, rows, links) {
-            cursor = Some(c);
-        }
-        if let Some(c) = cursor {
-            f.set_cursor_position(c);
-        }
-    });
+        })
+        .is_ok();
+    if drawn_ok {
+        links.borrow_mut().prune();
+    }
     (ranges, drawn)
 }
 

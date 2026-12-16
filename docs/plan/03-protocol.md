@@ -56,8 +56,9 @@ ClientMsg::Hello(Hello {
     protocol: u32,                  // PROTOCOL_VERSION, bumped on any wire change
     version: String,                // CARGO_PKG_VERSION, for messages
     cwd: String,                    // default -c for new sessions
+    pid: u32,                       // client pid (#{client_pid})
     env: Vec<(String, String)>,     // the client's whole environment
-    terminal: Option<TerminalInfo>, // { cols, rows, term, job_control }; None = cannot attach
+    terminal: Option<TerminalInfo>, // { cols, rows, term, job_control, tty, colour_answers }; None = cannot attach
 })
 ServerMsg::Hello { protocol: u32, version: String, pid: u32 }
 ```
@@ -68,15 +69,32 @@ A protocol mismatch is reported to the user with both versions and a hint
 ## Messages
 
 ```rust
+struct TerminalInfo {
+    cols: u16,
+    rows: u16,
+    term: String,         // $TERM of the outer terminal
+    job_control: bool,    // client can suspend itself (Unix job control)
+    tty: String,          // terminal device (#{client_tty}), empty if none
+    colour_answers: bool, // client reads OSC 4/10/11 answers while attached
+}
+
+struct KeyboardReport {
+    kitty: bool,             // terminal answered the kitty keyboard query before DA1
+    version: Option<String>, // XTVERSION reply, e.g. XTerm(390)
+    secondary: Option<u16>,  // first parameter of DA2 (e.g. 77 for mintty)
+    modify_other_keys: bool, // client can toggle xterm modifyOtherKeys
+}
+
 enum ClientMsg {
     Hello(Hello),
-    Command(Vec<String>),           // argv after `tmxr`; empty = default command
-        Input(Vec<crossterm::event::Event>), // key, mouse, paste, focus, resize: one read's
+    Command(Vec<String>),                   // argv after `tmxr`; empty = default command
+    Input(Vec<ttyr::event::Event>),         // key, mouse, paste, focus, resize, colour reports: one read's
     TerminalColours { fg: Option<u32>, bg: Option<u32> }, // its terminal's, asked at attach
-    Detach,                         // terminal hangup
-    Resumed,                        // back from suspend-client: redraw everything
-    LockFailed(String),             // the lock command failed: why
-    Stdin(Vec<u8>),                 // all of stdin, ahead of a `load-buffer -` command
+    Keyboard(KeyboardReport),               // terminal's keyboard probe reply
+    Detach,                                 // terminal hangup
+    Resumed,                                // back from suspend-client or lock: redraw everything
+    LockFailed(String),                     // the lock command failed: why
+    Stdin(Vec<u8>),                         // stdin piece, ahead of a `load-buffer -` command
 }
 
 enum ServerMsg {
@@ -84,9 +102,13 @@ enum ServerMsg {
     Attached,                       // the command attached; Output follows
     Output(Vec<u8>),                // bytes for the client's terminal (frame diff, OSC 52, bell)
     CommandResult { status: i32, stdout: String, stderr: String },
-    Detached { reason: String },    // detach, session killed, server exit
+    Detached { reason: String, hangup: bool, exec: Option<Vec<String>> }, // detach, session killed, server exit
     Mouse(bool),                    // capture the mouse or not (`mouse` option)
+    FocusEvents(bool),              // request focus reports or not (`focus-events` option)
+    KeyboardFlags(u8),              // kitty keyboard protocol flags to request
+    ExtendedKeys(bool),             // enable or disable xterm modifyOtherKeys level 2
     Suspend,                        // stop the client (suspend-client)
+    Lock { command: String },       // lock the client with `lock-command`
 }
 ```
 
@@ -95,17 +117,18 @@ Notes:
 - An attaching command (`attach`, `new` without `-d`) turns the connection into
   an attached client, answered with `Attached`; any other command gets one
   `CommandResult` and the connection closes.
-- `crossterm` events go over the wire as-is (crossterm's `serde` feature), so
-  key decoding happens once, in the client, with crossterm's per-platform
-  backends. The server never parses terminal input bytes. The events the client
-  reads together go in one `Input`, as tmux takes one read of its terminal: a
-  menu, popup or `display-panes` open when they arrive takes them, and one that
-  an event among them opens does not see the rest (`Server::inputs`).
-- `Output` is opaque to the client. Terminal features are not negotiated: the
-  colours sent follow the `rgb-colour` option (by default `auto`, read from the
-  client's environment, not asked of the terminal), and OSC 52, OSC 8 hyperlinks
-  and the cursor's shape (DECSCUSR) and colour (OSC 12 / 112) go to every
-  terminal, where tmux asks terminfo and `terminal-features`.
+- `ttyr` events go over the wire as-is (`ttyr`'s `serde` feature), so key
+  decoding happens once, in the client, with `ttyr`'s per-platform backends. The
+  server never parses terminal input bytes. The events the client reads together
+  go in one `Input`, as tmux takes one read of its terminal: a menu, popup or
+  `display-panes` open when they arrive takes them, and one that an event among
+  them opens does not see the rest (`Server::inputs`).
+- `Output` is opaque to the client. Keyboard protocol support is reported via
+  `Keyboard(KeyboardReport)` and controlled via `KeyboardFlags` /
+  `ExtendedKeys`, and colour-query support via `TerminalInfo::colour_answers`;
+  other terminal output features are not negotiated (colours follow
+  `rgb-colour`, and OSC 52, OSC 8 hyperlinks and DECSCUSR / OSC 12 / 112 go to
+  every terminal).
 - `suspend-client` sends `Suspend`: the client restores its terminal, stops
   itself with `SIGTSTP`, and once the shell continues it re-enters raw mode and
   sends `Resumed`, on which the server repaints. Only a client whose hello says
