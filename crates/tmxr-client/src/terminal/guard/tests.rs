@@ -77,7 +77,7 @@ fn panic_fixture() {
         ask(&mut guard, &mut keys, TMXR_KITTY_FLAGS);
         assert!(keys.kitty_keyboard, "off after the push");
         guard.set_extended_keys(true).unwrap();
-        guard.set_mouse(true).unwrap();
+        guard.set_mouse(MouseMode::Any).unwrap();
         for _ in 0..HAND_OVERS {
             guard
                 .hand_over(&mut keys, Some(TMXR_KITTY_FLAGS), || ())
@@ -93,7 +93,7 @@ fn panic_fixture() {
         assert!(!keys.kitty_keyboard, "on after the pop");
         ask(&mut guard, &mut keys, TMXR_KITTY_FLAGS);
         assert!(keys.kitty_keyboard, "off after the last push");
-        guard.set_mouse(true).unwrap();
+        guard.set_mouse(MouseMode::Any).unwrap();
         panic!("the fixture panics on purpose");
     });
     assert!(panicked.is_err());

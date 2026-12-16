@@ -68,11 +68,6 @@ means as the reviewer said, not checked.
   pane's view mode; tmxr's `Server::report` shows one line in the status line
   and more in a text overlay. `run-shell -t` / `-b` use view mode
   (`copy::add_to_view`) since 2026-11-08.
-- **View mode's edges** (_read_ 2026-11-08, `copy::add_to_view`): it replaces a
-  copy mode the pane was in, where tmux stacks the view over it and returns to
-  the copy mode on leaving; its screen (`Pane::view`) is not resized with the
-  pane, so output added after a resize wraps at the old width;
-  `refresh-from-pane` in a view reads the pane, not the view.
 - **A `split-window` whose program cannot start fails** (_reproduced_
   2026-11-04; kept 2026-11-08): `split-window -t o no-such-program arg` makes
   tmux fork a pane whose exec fails, so the command succeeds and the pane dies
@@ -270,19 +265,9 @@ named were checked by reading; the runs were not repeated.
   / `cursor_colour` / `window_offset` go back to the live screen. (Windows'
   built-in ConPTY forwards `?2026h`, build 26300, 2026-11-04:
   `a_synchronized_redraw_reaches_the_terminal_whole` runs there too.)
-- **With `mouse off` the terminal reports every motion** (_read_, slice-2
-  review): `mouse::capture` is one bool, so the client's capture turns on
-  1000/1002/1003/1006 whatever the program asked; tmux copies the program's own
-  mode (`tty_update_mode`). Programs get the same bytes (`encode_mouse` filters
-  by their mode), but each motion goes through `mouse::handle`, which sets
-  `key_at`, so a key typed within `assume-paste-time` of a mouse move counts
-  toward a paste. Fixing it means the protocol's `ServerMsg::Mouse` carrying the
-  mode.
 - **A drag into another pane with `mouse off`** (_read_): tmux places a drag at
   the previous event's cell (`lx` / `ly`) and drops it outside that pane, so the
   first motion into a new pane is lost; tmxr sends it.
-- **A popup's program gets no mouse**: tmxr's popups take none, with the mouse
-  on or off; tmux gives a popup's program its mouse.
 - **Not covered by a test**: with `mouse off`, the copy-mode check in
   `pass_through` for a pane other than the active one, read-only clients, a menu
   or another overlay, the `fire_double_clicks` guard, and a capture change on a

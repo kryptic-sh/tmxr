@@ -170,6 +170,45 @@ impl Popup {
         }
     }
 
+    /// Encode mouse event `m` (in client cells) for the popup's program if it
+    /// falls inside the popup's inner content area and the program asked for
+    /// mouse reporting; returns empty bytes otherwise.
+    pub fn encode_mouse(&self, m: &ttyr::event::MouseEvent) -> Vec<u8> {
+        if self.exited {
+            return Vec::new();
+        }
+        let inner = self.inner();
+        if m.column < inner.x
+            || m.column >= inner.x + inner.width
+            || m.row < inner.y
+            || m.row >= inner.y + inner.height
+        {
+            return Vec::new();
+        }
+        let col = m.column - inner.x;
+        let row = m.row - inner.y;
+        let s = self.emu.screen();
+        tmxr_term::encode::encode_mouse(
+            m,
+            col,
+            row,
+            s.mouse_protocol_mode(),
+            s.mouse_protocol_encoding(),
+        )
+    }
+
+    /// Forward mouse event `m` (in client cells) to the popup's program if it
+    /// falls inside the popup's inner content area and the program asked for
+    /// mouse reporting. Returns whether bytes were written to the PTY.
+    pub fn mouse(&mut self, m: &ttyr::event::MouseEvent) -> bool {
+        let bytes = self.encode_mouse(m);
+        if bytes.is_empty() {
+            return false;
+        }
+        let _ = self.pty.write(&bytes);
+        true
+    }
+
     /// Whether the popup closes now its command exited with `code`.
     fn closes_on(&self, code: Option<u32>) -> bool {
         match self.close_on_exit {

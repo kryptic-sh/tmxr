@@ -10,7 +10,7 @@ use std::io::{self, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, Once, PoisonError, TryLockError};
 
-use tmxr_proto::KeyboardReport;
+use tmxr_proto::{KeyboardReport, MouseMode};
 use ttyr::cursor::{ResetCursorColor, SetCursorStyle};
 use ttyr::event::{Event, KeyboardEnhancementFlags};
 use ttyr::style::{Attribute, SetAttribute};
@@ -37,11 +37,6 @@ pub struct Guard {
     /// ([`Keys::reads_vt`]), so it can read xterm's modifyOtherKeys keys.
     vt: bool,
 }
-
-/// Whether the mouse is captured. On Unix it is written apart from
-/// `ttyr`'s guard, whose mouse mode turns on one level of reports where
-/// tmxr asks for every one (1000, 1002 and 1003), so turned off here.
-static MOUSE: AtomicBool = AtomicBool::new(false);
 
 /// Whether the screen is taken, so [`write_resets`] is owed on the way out.
 static TAKEN: AtomicBool = AtomicBool::new(false);
@@ -71,11 +66,7 @@ fn restore_on_panic() {
 /// Skipped if the panicking thread holds [`TERMINAL`] (a panic while it was
 /// taken); a failure has nowhere to be reported.
 fn give_back_after_panic() {
-    let (mouse, taken) = (
-        MOUSE.swap(false, Ordering::AcqRel),
-        TAKEN.swap(false, Ordering::AcqRel),
-    );
-    if !mouse && !taken {
+    if !TAKEN.swap(false, Ordering::AcqRel) {
         return;
     }
     let mut terminal = match TERMINAL.try_lock() {
@@ -84,15 +75,12 @@ fn give_back_after_panic() {
         Err(TryLockError::WouldBlock) => return,
     };
     if let Some(tty) = terminal.as_mut() {
-        let _ = give_back(tty, mouse, taken);
+        let _ = give_back(tty, true);
     }
 }
 
-/// Turn the mouse off where `mouse`, and write the resets where `taken`.
-fn give_back(out: &mut impl Write, mouse: bool, taken: bool) -> io::Result<()> {
-    if mouse {
-        ttyr::queue!(out, tty::DisableMouseCapture)?;
-    }
+/// Write the resets where `taken`.
+fn give_back(out: &mut impl Write, taken: bool) -> io::Result<()> {
     if taken {
         write_resets(out)?;
     }
@@ -230,9 +218,9 @@ impl Guard {
         let mut out = io::stdout();
         // Off for good: the server tells the client both again once it is
         // back (`Resumed`), from what it wants then.
-        self.set_mouse(false)?;
+        self.set_mouse(MouseMode::Off)?;
         tty::disable(&mut out, Mode::FocusChange)?;
-        give_back(&mut out, false, TAKEN.swap(false, Ordering::AcqRel))?;
+        give_back(&mut out, TAKEN.swap(false, Ordering::AcqRel))?;
         let back = tty::suspend_with(&mut out, run)?;
         // Raw mode and every recorded mode are on again, the kitty flags
         // among them; the resets are owed again.
@@ -308,36 +296,35 @@ impl Guard {
         out.flush()
     }
 
-    /// Capture the mouse (every button, drag and motion, in SGR's form), or
-    /// hand it back to the terminal.
-    #[cfg(unix)]
-    pub fn set_mouse(&self, on: bool) -> io::Result<()> {
+    /// Capture the mouse at `mode`'s level (in SGR's form), or hand it back
+    /// to the terminal, through `ttyr`'s guard (which on Windows also turns
+    /// console mouse records on and Quick Edit's selection off, and restores
+    /// on exit, panic, or suspend).
+    pub fn set_mouse(&self, mode: MouseMode) -> io::Result<()> {
         let mut out = io::stdout();
-        // Recorded first, so that a write that fails part way is still
-        // turned off on the way out.
-        MOUSE.store(on, Ordering::Release);
-        if on {
-            ttyr::execute!(out, tty::EnableMouseCapture)
-        } else {
-            ttyr::execute!(out, tty::DisableMouseCapture)
-        }
-    }
-
-    /// Capture the mouse, or hand it back to the console, through `ttyr`'s
-    /// guard: its mouse mode also turns the console's mouse records on and
-    /// Quick Edit's selection off, and puts both back after. Every motion
-    /// (mode 1003), which carries every button and drag too, in SGR's form.
-    #[cfg(windows)]
-    pub fn set_mouse(&self, on: bool) -> io::Result<()> {
-        let mut out = io::stdout();
-        let mode = Mode::Mouse {
-            tracking: tty::MouseTracking::Any,
-            sgr: true,
-        };
-        if on {
-            tty::enable(&mut out, mode)?;
-        } else {
-            tty::disable(&mut out, mode)?;
+        match mode {
+            MouseMode::Off => tty::disable(
+                &mut out,
+                Mode::Mouse {
+                    tracking: tty::MouseTracking::Any,
+                    sgr: true,
+                },
+            )?,
+            MouseMode::Normal | MouseMode::Button | MouseMode::Any => {
+                let tracking = match mode {
+                    MouseMode::Normal => tty::MouseTracking::Normal,
+                    MouseMode::Button => tty::MouseTracking::Button,
+                    MouseMode::Any => tty::MouseTracking::Any,
+                    MouseMode::Off => unreachable!(),
+                };
+                tty::enable(
+                    &mut out,
+                    Mode::Mouse {
+                        tracking,
+                        sgr: true,
+                    },
+                )?;
+            }
         }
         out.flush()
     }
@@ -358,11 +345,7 @@ impl Drop for Guard {
     fn drop(&mut self) {
         let mut out = io::stdout();
         // Nowhere to report a failure: the terminal is likely gone.
-        let _ = give_back(
-            &mut out,
-            MOUSE.swap(false, Ordering::AcqRel),
-            TAKEN.swap(false, Ordering::AcqRel),
-        );
+        let _ = give_back(&mut out, TAKEN.swap(false, Ordering::AcqRel));
         let _ = tty::restore(&mut out);
         // Not held until exit: the next `Guard::enter` stores its own.
         TERMINAL

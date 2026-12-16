@@ -32,6 +32,8 @@ pub(super) fn run(
             if a.has('q') {
                 if let Some(p) = srv.panes.get_mut(&pid) {
                     p.copy = None;
+                    p.saved_copy = None;
+                    p.view = None;
                     p.clock = false;
                     let window = p.window;
                     srv.mark_window_dirty(window);

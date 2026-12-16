@@ -27,6 +27,9 @@ pub struct Pane {
     /// `pane_current_path` when the process cannot be inspected.
     pub start_cwd: PathBuf,
     pub copy: Option<crate::copy::CopyMode>,
+    /// Copy mode stacked beneath an open view mode: restored when leaving
+    /// the view, as tmux's pane mode list pops back to the mode below.
+    pub saved_copy: Option<crate::copy::CopyMode>,
     /// The last search copy mode made here, kept after it ends, as tmux's
     /// `wp->searchstr` (`#{pane_search_string}`).
     pub last_search: Option<crate::copy::Search>,

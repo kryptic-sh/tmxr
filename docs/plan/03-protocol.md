@@ -97,13 +97,20 @@ enum ClientMsg {
     Stdin(Vec<u8>),                         // stdin piece, ahead of a `load-buffer -` command
 }
 
+enum MouseMode {
+    Off,    // capture off: terminal keeps its own selection
+    Normal, // presses, releases and wheel (mode 1000 + SGR 1006)
+    Button, // plus motion while a button is held (mode 1002 + SGR 1006)
+    Any,    // plus all motion (mode 1003 + SGR 1006)
+}
+
 enum ServerMsg {
     Hello { protocol: u32, version: String, pid: u32 },
     Attached,                       // the command attached; Output follows
     Output(Vec<u8>),                // bytes for the client's terminal (frame diff, OSC 52, bell)
     CommandResult { status: i32, stdout: String, stderr: String },
     Detached { reason: String, hangup: bool, exec: Option<Vec<String>> }, // detach, session killed, server exit
-    Mouse(bool),                    // capture the mouse or not (`mouse` option)
+    Mouse(MouseMode),               // mouse capture level (`mouse` option or focused program's mode)
     FocusEvents(bool),              // request focus reports or not (`focus-events` option)
     KeyboardFlags(u8),              // kitty keyboard protocol flags to request
     ExtendedKeys(bool),             // enable or disable xterm modifyOtherKeys level 2
@@ -133,9 +140,12 @@ Notes:
   itself with `SIGTSTP`, and once the shell continues it re-enters raw mode and
   sends `Resumed`, on which the server repaints. Only a client whose hello says
   `job_control` (Unix) is asked; on Windows the command fails.
-- The client captures the mouse only when told: the server sends `Mouse` with
-  the client's first frame and again whenever the `mouse` option changes, so
-  with `mouse off` the terminal's own selection works without Shift.
+- The client captures the mouse only when told: the server sends
+  `Mouse(MouseMode)` with the client's first frame and again whenever the
+  required capture level changes (`Any` with `mouse on`, or the focused
+  pane/popup/menu's requested mode with `mouse off`), so with `mouse off` the
+  terminal's own selection works without Shift when no program asked for the
+  mouse, and otherwise reports only the tracking level the program asked for.
 - `Hello.env` carries the client's whole environment. The server keeps the names
   listed in `update-environment` on the session it creates, and updates them
   when a client attaches or switches to it (`attach-session`, `new-session -A`,

@@ -61,7 +61,9 @@ pub fn read_msg<R: Read, T: DeserializeOwned>(r: &mut R) -> Result<Option<T>, Pr
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ClientMsg, Hello, KeyboardReport, PROTOCOL_VERSION, ServerMsg, TerminalInfo};
+    use crate::{
+        ClientMsg, Hello, KeyboardReport, MouseMode, PROTOCOL_VERSION, ServerMsg, TerminalInfo,
+    };
     use ttyr::event::{
         ColorScheme, ColorSlot, Event, KeyCode, KeyEvent, KeyModifiers, Report, TerminalColor,
     };
@@ -133,7 +135,7 @@ mod tests {
                 hangup: false,
                 exec: Some(vec!["/bin/sh".into(), "-c".into(), "true".into()]),
             },
-            ServerMsg::Mouse(true),
+            ServerMsg::Mouse(MouseMode::Button),
             ServerMsg::FocusEvents(true),
             ServerMsg::KeyboardFlags(5),
             ServerMsg::ExtendedKeys(true),
@@ -179,7 +181,7 @@ mod tests {
         for m in sample_server() {
             write_msg(&mut buf, &m).unwrap();
         }
-        assert_eq!(PROTOCOL_VERSION, 15, "update the golden digest below too");
+        assert_eq!(PROTOCOL_VERSION, 16, "update the golden digest below too");
         assert_eq!(
             fnv1a(&buf),
             GOLDEN,
@@ -187,7 +189,7 @@ mod tests {
         );
     }
 
-    const GOLDEN: u64 = 12_443_463_168_571_447_361;
+    const GOLDEN: u64 = 6_759_625_832_210_990_860;
 
     /// FNV-1a 64-bit (http://www.isthe.com/chongo/tech/comp/fnv/), used only to
     /// pin the golden bytes in a readable constant.

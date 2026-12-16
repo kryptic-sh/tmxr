@@ -48,6 +48,9 @@ pub fn add_to_view(srv: &mut Server, pane: PaneId, text: &str) {
     match p.copy.as_mut().filter(|cm| cm.view) {
         Some(cm) => cm.lines = super::snapshot(view.screen()),
         None => {
+            if let Some(existing) = p.copy.take() {
+                p.saved_copy = Some(existing);
+            }
             let mut cm = CopyMode::new(view.screen_mut());
             (cm.view, cm.top, cm.cy, cm.cx) = (true, 0, 0, 0);
             p.copy = Some(cm);
@@ -109,10 +112,20 @@ pub fn enter_from(srv: &mut Server, pane: PaneId, source: PaneId, page_up: bool)
     }
 }
 
-fn leave(srv: &mut Server, pane: PaneId) {
+pub fn leave(srv: &mut Server, pane: PaneId) {
     if let Some(p) = srv.panes.get_mut(&pane) {
-        p.copy = None;
+        let restored = if p.copy.as_ref().is_some_and(|cm| cm.view) {
+            p.view = None;
+            p.copy = p.saved_copy.take();
+            p.copy.is_some()
+        } else {
+            p.copy = None;
+            false
+        };
         let w = p.window;
+        if restored {
+            take_options(srv, pane);
+        }
         srv.mark_window_dirty(w);
         srv.refit_scrollbar(pane);
     }
@@ -230,17 +243,34 @@ fn run_command(
     args: &[String],
 ) -> Result<(), String> {
     if name == "refresh-from-pane" {
-        // A fresh snapshot of the live pane (or the one `copy-mode -s`
-        // showed, while it lasts), keeping where the user was.
+        // A fresh snapshot of the view screen (in view mode) or of the live
+        // pane (or the one `copy-mode -s` showed, while it lasts), keeping
+        // where the user was.
+        let is_view = srv
+            .panes
+            .get(&pane)
+            .and_then(|p| p.copy.as_ref())
+            .ok_or("not in a mode")?
+            .view;
+        let mut fresh = if is_view {
+            let p = srv.panes.get_mut(&pane).ok_or("no such pane")?;
+            let view = p.view.as_mut().ok_or("no view screen")?;
+            let mut cm = CopyMode::new(view.screen_mut());
+            cm.view = true;
+            cm
+        } else {
+            let source = srv
+                .panes
+                .get(&pane)
+                .and_then(|p| p.copy.as_ref())
+                .and_then(|cm| cm.source)
+                .filter(|s| srv.panes.contains_key(s))
+                .unwrap_or(pane);
+            snapshot_for(srv, pane, source).ok_or("no such pane")?
+        };
         let p = srv.panes.get_mut(&pane).ok_or("no such pane")?;
         let old = p.copy.take().ok_or("not in a mode")?;
-        let source = old
-            .source
-            .filter(|s| srv.panes.contains_key(s))
-            .unwrap_or(pane);
-        let mut fresh = snapshot_for(srv, pane, source).ok_or("no such pane")?;
         fresh.carry_over(&old);
-        let p = srv.panes.get_mut(&pane).ok_or("no such pane")?;
         p.copy = Some(fresh);
         let window = p.window;
         take_options(srv, pane);
@@ -404,4 +434,126 @@ fn run_command(
         srv.mark_window_dirty(w);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Environment;
+
+    fn server_with_pane(cols: u16, rows: u16) -> (Server, PaneId) {
+        let (mut srv, _rx) = crate::server::testing::with_client(None);
+        let sid = srv
+            .new_session(
+                Some("s".into()),
+                std::path::PathBuf::from("/"),
+                Environment::default(),
+                None,
+                None,
+                (cols, rows),
+            )
+            .unwrap();
+        let pid = srv.active_pane_of_session(sid).unwrap();
+        (srv, pid)
+    }
+
+    #[test]
+    fn view_mode_stacks_over_copy_mode_and_restores_on_leave() {
+        let (mut srv, pid) = server_with_pane(40, 10);
+        srv.panes
+            .get_mut(&pid)
+            .unwrap()
+            .emu
+            .process(b"line one\r\nline two\r\nline three");
+        enter(&mut srv, pid, false);
+        command(&mut srv, &Ctx::default(), pid, "cursor-up", &[]).unwrap();
+        let saved_cy = srv.panes[&pid].copy.as_ref().unwrap().cy;
+        assert!(!srv.panes[&pid].copy.as_ref().unwrap().view);
+
+        add_to_view(&mut srv, pid, "view output");
+        assert!(srv.panes[&pid].copy.as_ref().unwrap().view);
+        assert!(srv.panes[&pid].saved_copy.is_some());
+        assert_eq!(
+            srv.panes[&pid].copy.as_ref().unwrap().cursor_line().trim(),
+            "view output"
+        );
+
+        // Leaving view mode pops back to the underlying copy mode.
+        command(&mut srv, &Ctx::default(), pid, "cancel", &[]).unwrap();
+        let cm = srv.panes[&pid]
+            .copy
+            .as_ref()
+            .expect("copy mode should be restored");
+        assert!(!cm.view);
+        assert_eq!(cm.cy, saved_cy);
+        assert!(srv.panes[&pid].saved_copy.is_none());
+        assert!(srv.panes[&pid].view.is_none());
+
+        // Leaving again exits copy mode completely.
+        command(&mut srv, &Ctx::default(), pid, "cancel", &[]).unwrap();
+        assert!(srv.panes[&pid].copy.is_none());
+    }
+
+    #[test]
+    fn view_mode_resizes_view_screen_with_pane() {
+        let (mut srv, pid) = server_with_pane(20, 6);
+        add_to_view(&mut srv, pid, "first");
+        let wid = srv.panes[&pid].window;
+        {
+            let w = srv.windows.get_mut(&wid).unwrap();
+            w.cols = 10;
+            w.rows = 6;
+        }
+        srv.relayout(wid);
+        assert_eq!(
+            tmxr_term::screen_size(srv.panes[&pid].view.as_ref().unwrap().screen()),
+            (6, 10)
+        );
+        // Output added after the resize wraps at the new 10-column width.
+        add_to_view(&mut srv, pid, "0123456789abcde");
+        let cm = srv.panes[&pid].copy.as_ref().unwrap();
+        let texts: Vec<String> = cm
+            .lines
+            .iter()
+            .map(|l| l.text(0, l.width()).trim_end().to_owned())
+            .collect();
+        assert!(
+            texts.iter().any(|t| t == "0123456789") && texts.iter().any(|t| t == "abcde"),
+            "expected wrapped lines at width 10, got {texts:?}"
+        );
+    }
+
+    #[test]
+    fn refresh_from_pane_in_view_mode_reads_view_screen() {
+        let (mut srv, pid) = server_with_pane(40, 6);
+        srv.panes
+            .get_mut(&pid)
+            .unwrap()
+            .emu
+            .process(b"pane content");
+        add_to_view(&mut srv, pid, "view line one\nview line two");
+        // Underlying pane changes while view mode is open.
+        srv.panes
+            .get_mut(&pid)
+            .unwrap()
+            .emu
+            .process(b"\r\nmore pane output");
+
+        command(&mut srv, &Ctx::default(), pid, "refresh-from-pane", &[]).unwrap();
+        let cm = srv.panes[&pid].copy.as_ref().unwrap();
+        assert!(cm.view);
+        let all: Vec<String> = cm
+            .lines
+            .iter()
+            .map(|l| l.text(0, l.width()).trim_end().to_owned())
+            .collect();
+        assert!(
+            all.iter().any(|l| l == "view line one"),
+            "expected view content, got {all:?}"
+        );
+        assert!(
+            !all.iter().any(|l| l.contains("pane")),
+            "refresh-from-pane in view mode must not read the underlying pane: {all:?}"
+        );
+    }
 }

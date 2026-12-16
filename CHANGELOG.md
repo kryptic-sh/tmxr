@@ -8,6 +8,24 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **View mode stacks over copy mode, resizes with its pane, and refreshes from
+  its own screen.** Opening view mode (`copy::add_to_view`) while a pane is
+  already in copy mode now saves the copy mode (`Pane::saved_copy`) and restores
+  it on leaving; pane resizes (`Server::relayout`) resize `Pane::view` and any
+  saved copy mode so subsequent output wraps at the new width; and
+  `refresh-from-pane` in view mode snapshots `Pane::view` instead of the
+  underlying pane.
+- **Popups forward mouse events to their program.** `mouse::capture` now
+  includes an open popup's emulator mouse protocol mode under `mouse off`, and
+  `mouse::handle` translates events inside the popup's inner content area to
+  popup-local coordinates and encodes them to the popup's PTY with both
+  `mouse on` and `mouse off`.
+- **With `mouse off`, the client enables only the program's requested mouse
+  tracking mode.** `ServerMsg::Mouse` now carries `MouseMode` (`Off`, `Normal`,
+  `Button`, `Any`; protocol version 16) so `Guard::set_mouse` enables only 1000,
+  1002, or 1003 + 1006 instead of always turning on 1003, and dropped or ignored
+  mouse events in `mouse::handle` no longer update `key_at`
+  (`assume-paste-time`).
 - **Long `command-prompt` input scrolls horizontally instead of running off the
   screen edge.** `draw_ask` and `draw_overlay` now keep the prompt prefix
   visible and scroll the input window so the cursor stays on screen, handling

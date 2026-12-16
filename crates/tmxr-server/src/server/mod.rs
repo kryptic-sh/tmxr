@@ -155,8 +155,9 @@ pub struct Attached {
     /// The last button press, to count double and triple clicks.
     pub click: Option<crate::mouse::Click>,
     pub status_ranges: crate::render::StatusRanges,
-    /// Whether this client was last told to capture the mouse.
-    pub mouse: bool,
+    /// The mouse capture mode last sent to this client (`None` if the last
+    /// send was dropped on a full queue, so the next frame resends it).
+    pub mouse: Option<tmxr_proto::MouseMode>,
     /// Whether this client was last told to ask for focus reports.
     pub focus_events: bool,
     /// The kitty keyboard flags this client was last told to ask for
@@ -785,7 +786,7 @@ impl Server {
                     // A mode the client was not told stays to be told: the
                     // next frame sees it differ and sends it again.
                     match msg {
-                        ServerMsg::Mouse(on) => a.mouse = !on,
+                        ServerMsg::Mouse(_) => a.mouse = None,
                         ServerMsg::FocusEvents(on) => a.focus_events = !on,
                         ServerMsg::KeyboardFlags(_) => a.keyboard_flags = None,
                         ServerMsg::ExtendedKeys(on) => a.extended_keys = !on,
@@ -893,7 +894,7 @@ impl Server {
                 // the client its mouse mode again.
                 if let Some(a) = self.clients.get_mut(&id).and_then(|c| c.att.as_mut()) {
                     a.full_redraw = true;
-                    a.mouse = false;
+                    a.mouse = Some(tmxr_proto::MouseMode::Off);
                     a.focus_events = false;
                     a.dirty = true;
                     a.locked = false;
@@ -1445,7 +1446,7 @@ impl Server {
             };
             att.dirty = false;
             att.content_dirty = false;
-            let tell_mouse = std::mem::replace(&mut att.mouse, mouse) != mouse;
+            let tell_mouse = att.mouse.replace(mouse) != Some(mouse);
             let tell_focus = std::mem::replace(&mut att.focus_events, focus) != focus;
             let tell_keyboard = keyboard.filter(|&k| att.keyboard_flags.replace(k) != Some(k));
             let tell_extended_keys =

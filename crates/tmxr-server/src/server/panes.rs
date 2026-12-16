@@ -84,6 +84,7 @@ impl Server {
                 rect: hjkl_layout::LayoutRect::new(0, 0, cols, rows),
                 start_cwd: started.cwd,
                 copy: None,
+                saved_copy: None,
                 last_search: None,
                 spawn: started.spawn,
                 argv: argv.to_vec(),
@@ -725,6 +726,9 @@ impl Server {
                 // Output copy mode does not show, as tmux's
                 // PANE_UNSEENCHANGES.
                 if let Some(cm) = p.copy.as_mut() {
+                    cm.unseen_changes = true;
+                }
+                if let Some(cm) = p.saved_copy.as_mut() {
                     cm.unseen_changes = true;
                 }
                 // A new title redraws the status line, as tmux's.

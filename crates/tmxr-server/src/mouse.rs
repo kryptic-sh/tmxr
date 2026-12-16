@@ -120,18 +120,38 @@ pub fn handle(srv: &mut Server, id: ClientId, m: MouseEvent) {
         srv.picker_mouse(id, m);
         return;
     }
-    let press = att.press;
-    // A mouse event is input as a key is, for assume-paste-time's gap, as
-    // tmux's server_client_key_callback times both.
-    let session = att.session;
-    if let Some(s) = srv.sessions.get_mut(&session) {
-        s.key_at = Some(std::time::Instant::now());
+    // An open popup takes every mouse event: events inside its inner content
+    // area go to its program when it asked for the mouse, and nothing reaches
+    // the panes beneath it.
+    if matches!(att.overlay, Some(crate::overlay::Overlay::Popup(_))) {
+        let session = att.session;
+        if matches!(m.kind, MouseEventKind::Down(_))
+            && let Some(att) = srv.clients.get_mut(&id).and_then(|c| c.att.as_mut())
+        {
+            att.click = None;
+        }
+        if !srv.client_read_only(id)
+            && let Some(crate::overlay::Overlay::Popup(p)) = srv
+                .clients
+                .get_mut(&id)
+                .and_then(|c| c.att.as_mut())
+                .and_then(|a| a.overlay.as_mut())
+            && p.mouse(&m)
+        {
+            touch_key_at(srv, session);
+        }
+        return;
     }
+    let press = att.press;
+    let session = att.session;
     if !srv.client_session_options(id).mouse {
-        pass_through(srv, id, m);
+        if pass_through(srv, id, m) {
+            touch_key_at(srv, session);
+        }
         return;
     }
     if follow_drag(srv, id, m) {
+        touch_key_at(srv, session);
         return;
     }
     let here = (m.column, m.row);
@@ -195,10 +215,19 @@ pub fn handle(srv: &mut Server, id: ClientId, m: MouseEvent) {
     {
         click.double = Some(target);
     }
-    dispatch(srv, id, action, target);
+    if dispatch(srv, id, action, target) {
+        touch_key_at(srv, session);
+    }
     // A drag a bind just started takes this event as its first motion.
     if matches!(action, MouseAction::Drag(_)) {
         follow_drag(srv, id, m);
+    }
+}
+
+/// Record that handled input arrived on `session` for `assume-paste-time`.
+fn touch_key_at(srv: &mut Server, session: SessionId) {
+    if let Some(s) = srv.sessions.get_mut(&session) {
+        s.key_at = Some(Instant::now());
     }
 }
 
@@ -208,22 +237,23 @@ pub fn handle(srv: &mut Server, id: ClientId, m: MouseEvent) {
 /// off every pane (on the status line, a border or a scrollbar), on a pane
 /// in copy mode, or for a program that did not ask for the mouse goes
 /// nowhere. On a pane showing the clock a press ends the clock, as any key
-/// does (tmux's window_clock_key), and goes no further.
-fn pass_through(srv: &mut Server, id: ClientId, m: MouseEvent) {
+/// does (tmux's window_clock_key), and goes no further. Returns whether the
+/// event was consumed.
+fn pass_through(srv: &mut Server, id: ClientId, m: MouseEvent) -> bool {
     if srv.client_read_only(id) {
-        return;
+        return false;
     }
     let Some(target) = locate(srv, id, m, (m.column, m.row)) else {
-        return;
+        return false;
     };
     if target.location != MouseLocation::Pane {
-        return;
+        return false;
     }
     // Copy mode takes no mouse key (tmux's has no `.key`); the clock's is
     // [`forward`]'s to give.
     let in_copy = |p: PaneId| srv.panes.get(&p).is_some_and(|p| p.copy.is_some());
     if target.pane.is_none_or(in_copy) {
-        return;
+        return false;
     }
     let ctx = Ctx {
         client: Some(id),
@@ -231,7 +261,7 @@ fn pass_through(srv: &mut Server, id: ClientId, m: MouseEvent) {
         mouse: Some(target),
         ..Ctx::default()
     };
-    let _ = forward(srv, &ctx);
+    forward_inner(srv, &ctx).unwrap_or(false)
 }
 
 /// Whether `pane` shows a mode (copy mode or the clock) over its program,
@@ -242,34 +272,45 @@ pub(crate) fn in_mode(srv: &Server, pane: PaneId) -> bool {
         .is_some_and(|p| p.copy.is_some() || p.clock)
 }
 
-/// Whether client `id`'s terminal should report the mouse, as tmux's
-/// server_client_reset_state sets its mouse modes on every loop: always
-/// with `mouse` on; with it off, the modes of what the client shows on
-/// top, an open menu (tmux's menu screen asks for every motion) or else
-/// its active pane, when the program there asked for the mouse and no mode
-/// covers it. Any other overlay asks for none: tmux's prompts, its modes in
-/// a pane and `display-panes` have screens with no mouse modes, and tmxr's
-/// popups take no mouse.
-///
-/// One bool, not the program's own modes: the terminal reports every
-/// motion and [`forward`] encodes each event in the mode and encoding the
-/// program asked for, which gives it the bytes tmux's narrower terminal
-/// modes would.
-pub fn capture(srv: &Server, id: ClientId) -> bool {
+/// Map a terminal emulator's mouse protocol mode to the client capture mode.
+fn protocol_to_capture(mode: vt1k::MouseProtocolMode) -> tmxr_proto::MouseMode {
+    match mode {
+        vt1k::MouseProtocolMode::None => tmxr_proto::MouseMode::Off,
+        vt1k::MouseProtocolMode::Press | vt1k::MouseProtocolMode::PressRelease => {
+            tmxr_proto::MouseMode::Normal
+        }
+        vt1k::MouseProtocolMode::ButtonMotion => tmxr_proto::MouseMode::Button,
+        vt1k::MouseProtocolMode::AnyMotion => tmxr_proto::MouseMode::Any,
+    }
+}
+
+/// Which mouse events client `id`'s terminal should report, as tmux's
+/// server_client_reset_state sets its mouse modes on every loop: every
+/// motion with `mouse` on; with it off, the modes of what the client shows
+/// on top — an open menu (tmux's menu screen asks for every motion), an open
+/// popup whose program asked for the mouse, or else its active pane when the
+/// program there asked for the mouse and no mode covers it. Any other overlay
+/// asks for none.
+pub fn capture(srv: &Server, id: ClientId) -> tmxr_proto::MouseMode {
     if srv.client_session_options(id).mouse {
-        return true;
+        return tmxr_proto::MouseMode::Any;
     }
     let Some(att) = srv.clients.get(&id).and_then(|c| c.att.as_ref()) else {
-        return false;
+        return tmxr_proto::MouseMode::Off;
     };
-    match att.overlay {
-        Some(crate::overlay::Overlay::Menu(_)) => true,
-        Some(_) => false,
+    match &att.overlay {
+        Some(crate::overlay::Overlay::Menu(_)) => tmxr_proto::MouseMode::Any,
+        Some(crate::overlay::Overlay::Popup(p)) if !p.exited => {
+            protocol_to_capture(p.emu.screen().mouse_protocol_mode())
+        }
+        Some(_) => tmxr_proto::MouseMode::Off,
         None => srv
             .active_pane_of_session(att.session)
             .filter(|&p| !in_mode(srv, p))
             .and_then(|p| srv.panes.get(&p))
-            .is_some_and(|p| p.emu.screen().mouse_protocol_mode() != vt1k::MouseProtocolMode::None),
+            .map_or(tmxr_proto::MouseMode::Off, |p| {
+                protocol_to_capture(p.emu.screen().mouse_protocol_mode())
+            }),
     }
 }
 
@@ -375,8 +416,8 @@ fn button(b: MouseButton) -> Option<u8> {
 }
 
 /// Run the bind for `action` at `target`, or pass a pane event nothing binds
-/// to the pane's program.
-fn dispatch(srv: &mut Server, id: ClientId, action: MouseAction, target: MouseTarget) {
+/// to the pane's program. Returns whether the event was handled.
+fn dispatch(srv: &mut Server, id: ClientId, action: MouseAction, target: MouseTarget) -> bool {
     let in_copy = target
         .pane
         .and_then(|p| srv.panes.get(&p))
@@ -408,11 +449,14 @@ fn dispatch(srv: &mut Server, id: ClientId, action: MouseAction, target: MouseTa
         .or_else(|| srv.keys.get("root", &key).filter(|_| table != "root"))
         .cloned();
     match bind {
-        Some(b) => srv.run_bind_ctx(id, &ctx, &b.cmd),
-        None if on_pane && !in_copy && !srv.client_read_only(id) => {
-            let _ = forward(srv, &ctx);
+        Some(b) => {
+            srv.run_bind_ctx(id, &ctx, &b.cmd);
+            true
         }
-        None => {}
+        None if on_pane && !in_copy && !srv.client_read_only(id) => {
+            forward_inner(srv, &ctx).unwrap_or(false)
+        }
+        None => false,
     }
 }
 
@@ -627,10 +671,14 @@ fn target_on(
 /// `send-keys -M`: pass the bind's mouse event to the program in the pane
 /// under it, in the encoding that program asked for (nothing if it did not).
 pub fn forward(srv: &mut Server, ctx: &Ctx) -> Result<(), String> {
+    forward_inner(srv, ctx).map(|_| ())
+}
+
+fn forward_inner(srv: &mut Server, ctx: &Ctx) -> Result<bool, String> {
     let t = ctx.mouse.ok_or("send-keys -M needs a mouse event")?;
     let pane = t.pane.ok_or("no pane under the mouse")?;
     if t.ignore {
-        return Ok(());
+        return Ok(false);
     }
     // A pane showing the clock takes the event for itself, and ends; no
     // mode takes the mouse moving (tmux's window_pane_key drops it).
@@ -638,8 +686,9 @@ pub fn forward(srv: &mut Server, ctx: &Ctx) -> Result<(), String> {
     if srv.panes.get(&pane).is_some_and(|p| p.clock) {
         if !motion {
             srv.clock_takes_key(pane, ctx.client.is_some());
+            return Ok(true);
         }
-        return Ok(());
+        return Ok(false);
     }
     // Where the event itself is, as tmux's input_key_mouse reports it: a
     // drag's key is located at its press, but its motion and release are
@@ -650,7 +699,7 @@ pub fn forward(srv: &mut Server, ctx: &Ctx) -> Result<(), String> {
     };
     let p = srv.panes.get_mut(&pane).ok_or("no pane under the mouse")?;
     if p.input_off {
-        return Ok(());
+        return Ok(false);
     }
     let r = p.rect;
     let col = col.saturating_sub(r.x).min(r.w.saturating_sub(1));
@@ -665,8 +714,9 @@ pub fn forward(srv: &mut Server, ctx: &Ctx) -> Result<(), String> {
     );
     if !bytes.is_empty() {
         let _ = p.pty.write(&bytes);
+        return Ok(true);
     }
-    Ok(())
+    Ok(false)
 }
 
 /// `copy-mode -M`: enter copy mode in the pane under the mouse and select
@@ -745,10 +795,7 @@ fn scroll_to_slider(srv: &mut Server, pane: PaneId, grab: u16, my: u16, exit: bo
     let window = p.window;
     srv.mark_window_dirty(window);
     if exit && at_bottom {
-        if let Some(p) = srv.panes.get_mut(&pane) {
-            p.copy = None;
-        }
-        srv.refit_scrollbar(pane);
+        crate::copy::leave(srv, pane);
     }
 }
 
@@ -847,4 +894,304 @@ fn border_at(rects: &[(PaneId, hjkl_layout::LayoutRect)], col: u16, row: u16) ->
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use ratatui::layout::Rect;
+    use tmxr_proto::MouseMode;
+    use tmxr_term::Pty;
+
+    use super::*;
+    use crate::model::Environment;
+    use crate::overlay::{BoxLook, Overlay};
+    use crate::popup::Popup;
+
+    fn attached_server() -> (Server, SessionId, PaneId) {
+        let (mut srv, _rx) = crate::server::testing::attached(false);
+        let sid = srv
+            .new_session(
+                Some("m".into()),
+                std::path::PathBuf::from("/"),
+                Environment::default(),
+                None,
+                None,
+                (80, 24),
+            )
+            .unwrap();
+        srv.attach(1, sid);
+        let pid = srv.active_pane_of_session(sid).unwrap();
+        (srv, sid, pid)
+    }
+
+    fn fake_popup(rect: Rect, border: bool) -> Popup {
+        let inner = Popup::inner_of(rect, border);
+        Popup {
+            id: 999,
+            spawn: 1,
+            pty: Pty::empty(),
+            emu: tmxr_term::Emulator::new(inner.height.max(1), inner.width.max(1), 0),
+            output: crate::output::OutputHandle::default(),
+            rect,
+            border,
+            title: String::new(),
+            look: BoxLook::default(),
+            close_on_exit: 0,
+            any_key: false,
+            exited: false,
+            extended_keys: tmxr_term::ExtendedKeys::Off,
+            extended_keys_format: tmxr_term::ExtendedKeysFormat::Xterm,
+            edit: None,
+        }
+    }
+
+    fn mouse_ev(kind: MouseEventKind, column: u16, row: u16) -> MouseEvent {
+        MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn capture_follows_program_mode_with_mouse_off() {
+        let (mut srv, _sid, pid) = attached_server();
+        // With `mouse on` (default), capture is always full Any.
+        assert_eq!(capture(&srv, 1), MouseMode::Any);
+
+        // With `mouse off`, capture tracks the active pane's protocol mode.
+        srv.cfg.session.mouse = false;
+        assert_eq!(capture(&srv, 1), MouseMode::Off);
+
+        // Protocol mapping covers Press as well as 1000/1002/1003.
+        assert_eq!(
+            protocol_to_capture(vt1k::MouseProtocolMode::Press),
+            MouseMode::Normal
+        );
+
+        srv.panes.get_mut(&pid).unwrap().emu.process(b"\x1b[?1000h");
+        assert_eq!(capture(&srv, 1), MouseMode::Normal);
+
+        srv.panes.get_mut(&pid).unwrap().emu.process(b"\x1b[?1002h");
+        assert_eq!(capture(&srv, 1), MouseMode::Button);
+
+        srv.panes.get_mut(&pid).unwrap().emu.process(b"\x1b[?1003h");
+        assert_eq!(capture(&srv, 1), MouseMode::Any);
+
+        // Copy mode or clock covers the pane, so capture turns off.
+        crate::copy::enter(&mut srv, pid, false);
+        assert_eq!(capture(&srv, 1), MouseMode::Off);
+        crate::copy::leave(&mut srv, pid);
+        assert_eq!(capture(&srv, 1), MouseMode::Any);
+
+        srv.panes.get_mut(&pid).unwrap().clock = true;
+        assert_eq!(capture(&srv, 1), MouseMode::Off);
+        srv.panes.get_mut(&pid).unwrap().clock = false;
+
+        // An open popup's own mouse protocol mode controls capture.
+        let popup = fake_popup(Rect::new(10, 5, 20, 10), true);
+        assert_eq!(
+            popup.emu.screen().mouse_protocol_mode(),
+            vt1k::MouseProtocolMode::None
+        );
+        srv.clients
+            .get_mut(&1)
+            .unwrap()
+            .att
+            .as_mut()
+            .unwrap()
+            .overlay = Some(Overlay::Popup(Box::new(popup)));
+        assert_eq!(capture(&srv, 1), MouseMode::Off);
+
+        if let Some(Overlay::Popup(p)) = srv
+            .clients
+            .get_mut(&1)
+            .unwrap()
+            .att
+            .as_mut()
+            .unwrap()
+            .overlay
+            .as_mut()
+        {
+            p.emu.process(b"\x1b[?1002h\x1b[?1006h");
+        }
+        assert_eq!(capture(&srv, 1), MouseMode::Button);
+
+        if let Some(Overlay::Popup(p)) = srv
+            .clients
+            .get_mut(&1)
+            .unwrap()
+            .att
+            .as_mut()
+            .unwrap()
+            .overlay
+            .as_mut()
+        {
+            p.exited = true;
+        }
+        assert_eq!(capture(&srv, 1), MouseMode::Off);
+
+        // With `mouse on`, capture stays Any even with a popup open.
+        srv.cfg.session.mouse = true;
+        assert_eq!(capture(&srv, 1), MouseMode::Any);
+    }
+
+    #[test]
+    fn ignored_mouse_motion_does_not_update_key_at() {
+        let (mut srv, sid, pid) = attached_server();
+        srv.cfg.session.mouse = false;
+        // Pane asked for PressRelease (1000) only: motion is ignored.
+        srv.panes
+            .get_mut(&pid)
+            .unwrap()
+            .emu
+            .process(b"\x1b[?1000h\x1b[?1006h");
+        srv.sessions.get_mut(&sid).unwrap().key_at = None;
+
+        handle(&mut srv, 1, mouse_ev(MouseEventKind::Moved, 5, 5));
+        assert!(
+            srv.sessions[&sid].key_at.is_none(),
+            "ignored motion with mouse off must not update key_at"
+        );
+
+        // An accepted press does update key_at.
+        handle(
+            &mut srv,
+            1,
+            mouse_ev(MouseEventKind::Down(MouseButton::Left), 5, 5),
+        );
+        assert!(
+            srv.sessions[&sid].key_at.is_some(),
+            "forwarded press should update key_at"
+        );
+
+        // With `mouse on`, an unbound motion over a pane not asking for AnyMotion
+        // must also leave key_at untouched.
+        srv.cfg.session.mouse = true;
+        srv.sessions.get_mut(&sid).unwrap().key_at = None;
+        handle(&mut srv, 1, mouse_ev(MouseEventKind::Moved, 6, 6));
+        assert!(
+            srv.sessions[&sid].key_at.is_none(),
+            "unbound ignored motion with mouse on must not update key_at"
+        );
+    }
+
+    #[test]
+    fn popup_translates_mouse_coordinates_with_mouse_on_and_off() {
+        let (mut srv, sid, _pid) = attached_server();
+        let mut popup = fake_popup(Rect::new(10, 5, 20, 10), true);
+        popup.emu.process(b"\x1b[?1002h\x1b[?1006h");
+        // Inner area is (11, 6, 18, 8): client (13, 7) -> local (2, 1) -> SGR (3, 2).
+        let down = mouse_ev(MouseEventKind::Down(MouseButton::Left), 13, 7);
+        assert_eq!(popup.encode_mouse(&down), b"\x1b[<0;3;2M");
+        let drag = mouse_ev(MouseEventKind::Drag(MouseButton::Left), 14, 8);
+        assert_eq!(popup.encode_mouse(&drag), b"\x1b[<32;4;3M");
+        // Border and outside events are dropped.
+        assert!(
+            popup
+                .encode_mouse(&mouse_ev(MouseEventKind::Down(MouseButton::Left), 10, 5))
+                .is_empty()
+        );
+        assert!(
+            popup
+                .encode_mouse(&mouse_ev(MouseEventKind::Down(MouseButton::Left), 2, 2))
+                .is_empty()
+        );
+        // Motion is dropped under ButtonMotion (1002).
+        assert!(
+            popup
+                .encode_mouse(&mouse_ev(MouseEventKind::Moved, 13, 7))
+                .is_empty()
+        );
+
+        srv.clients
+            .get_mut(&1)
+            .unwrap()
+            .att
+            .as_mut()
+            .unwrap()
+            .overlay = Some(Overlay::Popup(Box::new(popup)));
+
+        for mouse_opt in [true, false] {
+            srv.cfg.session.mouse = mouse_opt;
+            srv.sessions.get_mut(&sid).unwrap().key_at = None;
+            // Outside click does not update key_at.
+            handle(
+                &mut srv,
+                1,
+                mouse_ev(MouseEventKind::Down(MouseButton::Left), 2, 2),
+            );
+            assert!(srv.sessions[&sid].key_at.is_none(), "mouse={mouse_opt}");
+            // Inside click is forwarded and updates key_at.
+            handle(&mut srv, 1, down);
+            assert!(srv.sessions[&sid].key_at.is_some(), "mouse={mouse_opt}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn popup_program_receives_mouse_bytes_with_mouse_on_and_off() {
+        let (mut srv, sid, _pid) = attached_server();
+        let spec = crate::popup::PopupSpec {
+            rect: Rect::new(10, 5, 40, 10),
+            border: true,
+            title: String::new(),
+            look: BoxLook::default(),
+            close_on_exit: 0,
+            any_key: false,
+            session: sid,
+            argv: vec![
+                "/bin/sh".into(),
+                "-c".into(),
+                "stty raw -echo; printf '\\033[?1002h\\033[?1006hready'; exec cat -v".into(),
+            ],
+            cwd: std::path::PathBuf::from("/"),
+            env: Vec::new(),
+            edit: None,
+        };
+        srv.open_popup(1, spec).unwrap();
+        let (popup_id, spawn) = match srv.clients[&1].att.as_ref().unwrap().overlay.as_ref() {
+            Some(Overlay::Popup(p)) => (p.id, p.spawn),
+            _ => panic!("expected popup"),
+        };
+        let wait_popup = |srv: &mut Server, needle: &str| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                srv.popup_output(popup_id, spawn);
+                let text = match srv.clients[&1].att.as_ref().unwrap().overlay.as_ref() {
+                    Some(Overlay::Popup(p)) => p.emu.screen().contents(),
+                    _ => String::new(),
+                };
+                if text.contains(needle) {
+                    return;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "timed out waiting for {needle:?} in popup screen: {text:?}"
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+
+        wait_popup(&mut srv, "ready");
+        // With `mouse on`, click at (13, 7) -> popup-local (2, 1) -> SGR 0;3;2M.
+        srv.cfg.session.mouse = true;
+        handle(
+            &mut srv,
+            1,
+            mouse_ev(MouseEventKind::Down(MouseButton::Left), 13, 7),
+        );
+        wait_popup(&mut srv, "^[[<0;3;2M");
+
+        // With `mouse off`, capture reflects popup's ButtonMotion and click reaches it too.
+        srv.cfg.session.mouse = false;
+        assert_eq!(capture(&srv, 1), MouseMode::Button);
+        handle(
+            &mut srv,
+            1,
+            mouse_ev(MouseEventKind::Down(MouseButton::Left), 14, 8),
+        );
+        wait_popup(&mut srv, "^[[<0;4;3M");
+    }
 }

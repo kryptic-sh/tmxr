@@ -15,7 +15,7 @@ pub use codec::{ProtoError, read_msg, write_msg};
 
 /// Bumped on any change to a type in this module. Client and server refuse to
 /// talk across a mismatch rather than mis-decode each other.
-pub const PROTOCOL_VERSION: u32 = 15;
+pub const PROTOCOL_VERSION: u32 = 16;
 
 /// How long a client waits for a server it started to accept connections.
 pub const SPAWN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
@@ -116,6 +116,21 @@ pub enum ClientMsg {
     Stdin(Vec<u8>),
 }
 
+/// Which mouse events the attached client's terminal should report
+/// ([`ServerMsg::Mouse`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MouseMode {
+    /// Mouse capture off: the terminal keeps its own selection.
+    #[default]
+    Off,
+    /// Presses, releases and the wheel (xterm mode 1000 + SGR 1006).
+    Normal,
+    /// Those and motion while a button is held (xterm mode 1002 + SGR 1006).
+    Button,
+    /// Those and all motion (xterm mode 1003 + SGR 1006).
+    Any,
+}
+
 /// Messages from the server to a client.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ServerMsg {
@@ -144,9 +159,10 @@ pub enum ServerMsg {
         hangup: bool,
         exec: Option<Vec<String>>,
     },
-    /// Turn the attached client's mouse capture on or off (the `mouse`
-    /// option); with it off, the terminal's own selection works unshifted.
-    Mouse(bool),
+    /// Set the attached client's mouse capture level (all motion with
+    /// `mouse on`, or the focused program's own mode with `mouse off`);
+    /// [`MouseMode::Off`] hands selection back to the terminal.
+    Mouse(MouseMode),
     /// Ask the attached client's terminal for focus reports or stop (the
     /// `focus-events` option), as tmux's tty_start_tty asks.
     FocusEvents(bool),

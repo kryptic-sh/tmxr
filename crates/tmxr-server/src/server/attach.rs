@@ -61,7 +61,7 @@ impl Server {
             press: None,
             click: None,
             status_ranges: crate::render::StatusRanges::default(),
-            mouse: false,
+            mouse: Some(tmxr_proto::MouseMode::Off),
             focus_events: false,
             // Told none until it says its terminal speaks the protocol.
             keyboard_flags: None,
@@ -499,7 +499,13 @@ impl Server {
                     if let Err(e) = p.pty.resize(r.h, r.w) {
                         debug!(pane = pid, error = %e, "pty resize failed");
                     }
+                    if let Some(view) = p.view.as_mut() {
+                        view.resize(r.h, r.w);
+                    }
                     if let Some(cm) = p.copy.as_mut() {
+                        cm.resize(r.w, r.h);
+                    }
+                    if let Some(cm) = p.saved_copy.as_mut() {
                         cm.resize(r.w, r.h);
                     }
                 }

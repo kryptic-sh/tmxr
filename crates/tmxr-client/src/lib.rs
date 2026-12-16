@@ -304,9 +304,9 @@ fn session(stream: Stream, args: Vec<String>) -> io::Result<i32> {
                     },
                 )?;
             }
-            ServerMsg::Mouse(on) => {
+            ServerMsg::Mouse(mode) => {
                 if let Some(t) = &term {
-                    t.set_mouse(on)?;
+                    t.set_mouse(mode)?;
                 }
             }
             ServerMsg::FocusEvents(on) => {
