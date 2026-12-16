@@ -942,7 +942,7 @@ fn navigate(srv: &mut Server, ctx: &Ctx, a: &Args) -> Res {
         let cmd = srv
             .panes
             .get(&pid)
-            .and_then(|p| tmxr_term::process::foreground_command(&p.pty))
+            .and_then(|p| p.pty.foreground_command())
             .unwrap_or_default();
         let is_editor = srv.navigator.as_ref().is_some_and(|re| re.is_match(&cmd));
         if is_editor || (zoomed && srv.cfg.navigator.disable_when_zoomed) {

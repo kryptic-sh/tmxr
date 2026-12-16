@@ -31,6 +31,7 @@ pub mod moves;
 pub mod notify;
 pub mod output;
 pub mod overlay;
+pub mod pane_io;
 pub mod pipe;
 pub mod popup;
 pub mod render;

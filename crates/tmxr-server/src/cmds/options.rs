@@ -245,6 +245,16 @@ fn set_option(srv: &mut Server, ctx: &Ctx, p: &Parsed) -> Res {
         "copy-command" => need()?.clone_into(&mut c.copy_command),
         "editor" => need()?.clone_into(&mut c.editor),
         "history-file" => need()?.clone_into(&mut c.history_file),
+        "pane-holders" => c.pane_holders = super::on_off(value, c.pane_holders)?,
+        "pane-holder-timeout" => {
+            let v = need()?;
+            if v.is_empty() {
+                c.pane_holder_timeout = None;
+            } else {
+                let secs = num(v)?;
+                c.pane_holder_timeout = (secs > 0).then_some(secs);
+            }
+        }
         "socket-access" => {
             return Err(
                 "socket-access is read when the server starts: set it in the config file".into(),
@@ -356,6 +366,8 @@ pub const SERVER_OPTIONS: &[&str] = &[
     "light-theme-white",
     "light-theme-yellow",
     "message-limit",
+    "pane-holder-timeout",
+    "pane-holders",
     "prefix-timeout",
     "prompt-history-limit",
     "rgb-colour",
@@ -487,6 +499,8 @@ fn config_option(c: &tmxr_config::Config, name: &str) -> Option<String> {
         "kitty-keys" => on_off(c.kitty_keys).to_owned(),
         "windows-proper-hostname" => on_off(c.windows_proper_hostname).to_owned(),
         "message-limit" => c.message_limit.to_string(),
+        "pane-holder-timeout" => c.pane_holder_timeout.unwrap_or(0).to_string(),
+        "pane-holders" => on_off(c.pane_holders).to_owned(),
         "prefix-timeout" => c.prefix_timeout.to_string(),
         "prompt-history-limit" => c.prompt_history_limit.to_string(),
         "glyphs" => c.glyphs.clone(),
@@ -739,5 +753,47 @@ mod tests {
             run(&mut srv, "show -sv light-theme-light-grey").unwrap(),
             "grey80\n"
         );
+    }
+
+    #[test]
+    fn pane_holder_options_set_show_and_unset() {
+        let (mut srv, _) = crate::server::testing::with_client(None);
+        assert!(SERVER_OPTIONS.contains(&"pane-holders"));
+        assert!(SERVER_OPTIONS.contains(&"pane-holder-timeout"));
+        assert_eq!(
+            run(&mut srv, "show -s pane-holders").unwrap(),
+            "pane-holders off\n"
+        );
+        assert_eq!(
+            run(&mut srv, "show -s pane-holder-timeout").unwrap(),
+            "pane-holder-timeout 0\n"
+        );
+
+        run(&mut srv, "set -s pane-holders on").unwrap();
+        assert!(srv.cfg.pane_holders);
+        assert_eq!(run(&mut srv, "show -sv pane-holders").unwrap(), "on\n");
+
+        run(&mut srv, "set -s pane-holder-timeout 60").unwrap();
+        assert_eq!(srv.cfg.pane_holder_timeout, Some(60));
+        assert_eq!(
+            run(&mut srv, "show -sv pane-holder-timeout").unwrap(),
+            "60\n"
+        );
+
+        run(&mut srv, "set -s pane-holder-timeout ''").unwrap();
+        assert_eq!(srv.cfg.pane_holder_timeout, None);
+        assert_eq!(
+            run(&mut srv, "show -sv pane-holder-timeout").unwrap(),
+            "0\n"
+        );
+
+        run(&mut srv, "set -s pane-holder-timeout 15").unwrap();
+        run(&mut srv, "set -su pane-holder-timeout").unwrap();
+        assert_eq!(srv.cfg.pane_holder_timeout, None);
+
+        run(&mut srv, "set -su pane-holders").unwrap();
+        assert!(!srv.cfg.pane_holders);
+
+        assert!(run(&mut srv, "set -s pane-holder-timeout nope").is_err());
     }
 }

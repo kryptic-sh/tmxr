@@ -292,7 +292,7 @@ fn layout_panes<'w>(
 /// else where the pane started.
 pub fn pane_current_path(srv: &Server, pane: PaneId) -> Option<PathBuf> {
     let p = srv.panes.get(&pane)?;
-    let process = || tmxr_term::process::current_dir(&p.pty);
+    let process = || p.pty.current_dir();
     let reported = || p.emu.cwd().map(PathBuf::from);
     // On Unix a shell's `cd` changes its process's directory, the surest
     // source. On Windows PowerShell's `Set-Location` does not, so what the
@@ -923,7 +923,7 @@ impl<'a> Context for Vars<'a> {
             "pane_current_command" => {
                 let p = pane?;
                 let cached = srv.commands.get(&p.id).cloned();
-                let live = || tmxr_term::process::foreground_command(&p.pty);
+                let live = || p.pty.foreground_command();
                 // Read when asked, as tmux does, so a program just started is
                 // named at once: on Unix that is a system call and a read. On
                 // Windows a lookup snapshots every process, so the copy

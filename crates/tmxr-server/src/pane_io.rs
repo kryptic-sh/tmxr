@@ -1,0 +1,1087 @@
+//! A pane's terminal I/O backend: either a direct in-process [`Pty`] (default)
+//! or a detached `tmxr __holder` process ([`HolderClient`], when `pane-holders`
+//! is enabled).
+
+use std::ffi::OsString;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::mpsc::{Sender, SyncSender, TrySendError, sync_channel};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use interprocess::local_socket::Stream;
+use tmxr_proto::holder::{
+    FromHolder, HOLDER_PROTOCOL_VERSION, HolderCaps, HolderSignal, ModesRecord, SpawnRequest,
+    ToHolder, read_holder_msg, write_holder_msg,
+};
+use tmxr_proto::socket::{Endpoint, verify_peer_is_owner};
+use tmxr_term::{Emulator, Pty, PtyEvent};
+
+use crate::model::PaneId;
+use crate::output::OutputQueue;
+use crate::server::Event;
+
+/// Hidden subcommand a pane holder runs as: `tmxr __holder <ENDPOINT>`.
+const HOLDER_ARG: &str = "__holder";
+
+/// How long the server waits for a newly spawned holder to bind and accept.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Delay between connection retries while waiting for a new holder to listen.
+const CONNECT_RETRY: Duration = Duration::from_millis(10);
+
+/// Maximum outbound frames queued for a holder's writer thread before dropping
+/// a non-blocking send.
+const WRITE_QUEUE: usize = 256;
+
+/// How long [`HolderClient::close`] waits to enqueue and flush `ToHolder::Close`
+/// on the writer thread before giving up.
+const CLOSE_FLUSH_LIMIT: Duration = Duration::from_secs(1);
+
+/// Terminal backend for a pane.
+pub enum PaneIo {
+    /// Direct in-process PTY (zero overhead, default when `pane-holders` is off).
+    Direct(Pty),
+    /// Out-of-process pane holder (`tmxr __holder`).
+    Holder(HolderClient),
+}
+
+impl PaneIo {
+    /// An empty pane with no program (`split-window -I`, `display-message -I`).
+    pub fn empty() -> Self {
+        Self::Direct(Pty::empty())
+    }
+
+    /// True for an empty pane (no program).
+    pub fn is_empty(&self) -> bool {
+        match self {
+            Self::Direct(pty) => pty.is_empty(),
+            Self::Holder(_) => false,
+        }
+    }
+
+    /// True if this pane is backed by a `tmxr __holder` process.
+    pub const fn is_holder(&self) -> bool {
+        matches!(self, Self::Holder(_))
+    }
+
+    /// Write input bytes to the pane's terminal without blocking the server.
+    pub fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
+        match self {
+            Self::Direct(pty) => pty.write(bytes),
+            Self::Holder(holder) => holder.write(bytes),
+        }
+    }
+
+    /// Resize the pane's terminal (including pixel dimensions).
+    pub fn resize(
+        &self,
+        rows: u16,
+        cols: u16,
+        pixel_width: u16,
+        pixel_height: u16,
+    ) -> io::Result<()> {
+        match self {
+            Self::Direct(pty) => pty.resize(rows, cols, pixel_width, pixel_height),
+            Self::Holder(holder) => holder.resize(rows, cols, pixel_width, pixel_height),
+        }
+    }
+
+    /// End the pane's program (and close the holder when holder-backed).
+    pub fn kill(&mut self) -> io::Result<()> {
+        match self {
+            Self::Direct(pty) => pty.kill(),
+            Self::Holder(holder) => holder.close(),
+        }
+    }
+
+    /// Send a signal to a holder-backed pane's program (no-op for direct PTYs).
+    pub fn signal(&self, sig: HolderSignal) -> io::Result<()> {
+        match self {
+            Self::Direct(_) => Ok(()),
+            Self::Holder(holder) => holder.signal(sig),
+        }
+    }
+
+    /// Process id of the pane's root program.
+    pub fn pid(&self) -> Option<u32> {
+        match self {
+            Self::Direct(pty) => pty.pid(),
+            Self::Holder(holder) => holder.pid(),
+        }
+    }
+
+    /// Slave terminal device path (Unix), if known.
+    pub fn tty_name(&self) -> Option<PathBuf> {
+        match self {
+            Self::Direct(pty) => pty.tty_name(),
+            Self::Holder(holder) => holder.tty_name().map(PathBuf::from),
+        }
+    }
+
+    /// Whether the pane's terminal runs the bundled ConPTY on Windows (or
+    /// supports passthrough on Unix).
+    pub fn bundled_conpty(&self) -> bool {
+        match self {
+            Self::Direct(_) => tmxr_term::emulator::passthrough_supported(),
+            Self::Holder(holder) => holder.bundled_conpty(),
+        }
+    }
+
+    /// Foreground process name for this pane (`#{pane_current_command}`).
+    pub fn foreground_command(&self) -> Option<String> {
+        match self {
+            Self::Direct(pty) => tmxr_term::process::foreground_command(pty),
+            Self::Holder(holder) => holder
+                .pid()
+                .and_then(tmxr_term::process::foreground_command_by_pid),
+        }
+    }
+
+    /// Foreground process name using a shared [`tmxr_term::process::Processes`]
+    /// snapshot.
+    pub fn foreground_command_with(
+        &self,
+        processes: &tmxr_term::process::Processes,
+    ) -> Option<String> {
+        match self {
+            Self::Direct(pty) => processes.foreground_command(pty),
+            Self::Holder(holder) => holder
+                .pid()
+                .and_then(|pid| processes.foreground_command_by_pid(pid)),
+        }
+    }
+
+    /// Foreground process command-line arguments for this pane.
+    pub fn foreground_args(&self) -> Option<Vec<String>> {
+        match self {
+            Self::Direct(pty) => tmxr_term::process::foreground_args(pty),
+            Self::Holder(holder) => holder
+                .pid()
+                .and_then(tmxr_term::process::foreground_args_by_pid),
+        }
+    }
+
+    /// Working directory of this pane's foreground process.
+    pub fn current_dir(&self) -> Option<PathBuf> {
+        match self {
+            Self::Direct(pty) => tmxr_term::process::current_dir(pty),
+            Self::Holder(holder) => holder
+                .pid()
+                .and_then(tmxr_term::process::current_dir_by_pid),
+        }
+    }
+
+    /// Acknowledge replayed output up to `end_seq` (no-op for direct PTYs).
+    pub fn note_consumed_to(&mut self, end_seq: u64) {
+        if let Self::Holder(holder) = self {
+            holder.note_consumed_to(end_seq);
+        }
+    }
+
+    /// Acknowledge `len` bytes of live output and mirror any input-affecting
+    /// mode changes to the holder (no-op for direct PTYs).
+    pub fn note_live_consumed(&mut self, len: u64, emu: &Emulator) {
+        if let Self::Holder(holder) = self {
+            holder.note_live_consumed(len, emu);
+        }
+    }
+}
+
+/// Client connection to a detached `tmxr __holder` process for one pane.
+pub struct HolderClient {
+    pane_id: PaneId,
+    endpoint: Endpoint,
+    stream: Arc<Stream>,
+    tx: Option<SyncSender<ToHolder>>,
+    writer: Option<JoinHandle<()>>,
+    pid: Option<u32>,
+    tty: Option<String>,
+    bundled_conpty: bool,
+    consumed_seq: u64,
+    last_modes: ModesRecord,
+}
+
+impl HolderClient {
+    /// Spawn a detached `tmxr __holder` for `pane_id`, authenticate, spawn
+    /// `req` inside it, and start streaming its output into `output` / `events`.
+    pub fn spawn_new(
+        server_endpoint: &Endpoint,
+        pane_id: PaneId,
+        token: [u8; 16],
+        orphan_timeout_ms: Option<u64>,
+        req: SpawnRequest,
+        output: Arc<OutputQueue>,
+        events: Sender<Event>,
+    ) -> Result<Self, String> {
+        let holder_endpoint = Endpoint::holder(server_endpoint, pane_id)
+            .map_err(|e| format!("could not build holder endpoint: {e}"))?;
+        let exe = std::env::current_exe()
+            .map_err(|e| format!("could not locate tmxr executable: {e}"))?;
+        let args: Vec<OsString> = vec![HOLDER_ARG.into(), holder_endpoint.path().into()];
+        let mut child =
+            spawn_detached(&exe, &args).map_err(|e| format!("could not start pane holder: {e}"))?;
+
+        let stream = match connect_with_retry(&holder_endpoint, &mut child) {
+            Ok(stream) => stream,
+            Err(e) => {
+                child.terminate();
+                let _ = holder_endpoint.release();
+                return Err(e);
+            }
+        };
+
+        match Self::handshake_and_spawn(
+            pane_id,
+            holder_endpoint.clone(),
+            stream,
+            token,
+            orphan_timeout_ms,
+            req,
+            output,
+            events,
+        ) {
+            Ok(mut client) => {
+                reap_in_background(pane_id, child);
+                client.last_modes = ModesRecord::default();
+                Ok(client)
+            }
+            Err(e) => {
+                child.terminate();
+                let _ = holder_endpoint.release();
+                Err(e)
+            }
+        }
+    }
+
+    /// Respawn a new program inside this same holder process (`respawn-pane`).
+    ///
+    /// Connects a fresh stream to the existing holder endpoint, authenticates
+    /// with the same token, sends `ToHolder::Spawn`, starts streaming from the
+    /// new program's initial sequence number, and hangs up the previous
+    /// connection so its reader/writer threads exit cleanly.
+    pub fn respawn(
+        &mut self,
+        token: [u8; 16],
+        orphan_timeout_ms: Option<u64>,
+        req: SpawnRequest,
+        output: Arc<OutputQueue>,
+        events: Sender<Event>,
+    ) -> Result<(), String> {
+        let stream = connect_existing(&self.endpoint)?;
+        let replacement = Self::handshake_and_spawn(
+            self.pane_id,
+            self.endpoint.clone(),
+            stream,
+            token,
+            orphan_timeout_ms,
+            req,
+            output,
+            events,
+        )?;
+        let mut old = std::mem::replace(self, replacement);
+        // Drop the old writer channel and hang up the old stream so both the
+        // server-side and holder-side reader threads observe EOF and exit.
+        old.tx = None;
+        let _ = hang_up(&old.stream);
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn handshake_and_spawn(
+        pane_id: PaneId,
+        endpoint: Endpoint,
+        stream: Stream,
+        token: [u8; 16],
+        orphan_timeout_ms: Option<u64>,
+        req: SpawnRequest,
+        output: Arc<OutputQueue>,
+        events: Sender<Event>,
+    ) -> Result<Self, String> {
+        verify_peer_is_owner(&stream)
+            .map_err(|e| format!("holder peer verification failed: {e}"))?;
+
+        let stream = Arc::new(stream);
+        let spawn_id = req.spawn_id;
+        let hello = ToHolder::Hello {
+            version: HOLDER_PROTOCOL_VERSION,
+            caps: HolderCaps::NONE,
+            token,
+            orphan_timeout_ms,
+        };
+        write_holder_msg(&mut &*stream, &hello)
+            .map_err(|e| format!("holder Hello write failed: {e}"))?;
+        let _initial_hello = read_hello_or_error(&mut &*stream, "initial Hello")?;
+
+        // Once Hello succeeded, the holder has promoted this connection to
+        // `newest`: if any subsequent step fails, send a best-effort Close on
+        // this stream so the holder is not left orphaned.
+        let post_hello = (|| -> Result<Self, String> {
+            write_holder_msg(&mut &*stream, &ToHolder::Spawn(req))
+                .map_err(|e| format!("holder Spawn write failed: {e}"))?;
+            let after_spawn = read_hello_or_error(&mut &*stream, "Spawn")?;
+
+            let start_seq = after_spawn.ring_next;
+            write_holder_msg(&mut &*stream, &ToHolder::TakeFrom { seq: start_seq })
+                .map_err(|e| format!("holder TakeFrom write failed: {e}"))?;
+            let (oldest, _next) = read_take_from_reply(&mut &*stream)?;
+
+            // Everything produced after our synchronous Spawn is live output.
+            let live_from = start_seq;
+            let consumed_seq = oldest.max(live_from);
+            let (tx, writer) = start_io_threads(
+                pane_id,
+                spawn_id,
+                Arc::clone(&stream),
+                live_from,
+                output,
+                events,
+            )?;
+
+            Ok(Self {
+                pane_id,
+                endpoint,
+                stream: Arc::clone(&stream),
+                tx: Some(tx),
+                writer: Some(writer),
+                pid: after_spawn.pid,
+                tty: after_spawn.tty,
+                bundled_conpty: after_spawn.bundled_conpty,
+                consumed_seq,
+                last_modes: ModesRecord::default(),
+            })
+        })();
+
+        if post_hello.is_err() {
+            let _ = write_holder_msg(&mut &*stream, &ToHolder::Close);
+            let _ = hang_up(&stream);
+        }
+        post_hello
+    }
+
+    pub fn pid(&self) -> Option<u32> {
+        self.pid
+    }
+
+    pub fn tty_name(&self) -> Option<&str> {
+        self.tty.as_deref()
+    }
+
+    pub const fn bundled_conpty(&self) -> bool {
+        self.bundled_conpty
+    }
+
+    pub fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        self.send(ToHolder::Input(bytes.to_vec()))
+    }
+
+    pub fn resize(
+        &self,
+        rows: u16,
+        cols: u16,
+        pixel_width: u16,
+        pixel_height: u16,
+    ) -> io::Result<()> {
+        self.send(ToHolder::Resize {
+            cols,
+            rows,
+            pixel_width,
+            pixel_height,
+        })
+    }
+
+    pub fn signal(&self, sig: HolderSignal) -> io::Result<()> {
+        self.send(ToHolder::Signal(sig))
+    }
+
+    /// Ask the holder to terminate its program and exit, reliably enqueueing
+    /// `ToHolder::Close` and waiting up to [`CLOSE_FLUSH_LIMIT`] for the writer
+    /// thread to flush it before returning.
+    pub fn close(&mut self) -> io::Result<()> {
+        let deadline = Instant::now() + CLOSE_FLUSH_LIMIT;
+        let res = if let Some(tx) = self.tx.take() {
+            let mut msg = ToHolder::Close;
+            loop {
+                match tx.try_send(msg) {
+                    Ok(()) => break Ok(()),
+                    Err(TrySendError::Full(m)) => {
+                        if Instant::now() >= deadline {
+                            break Err(io::Error::new(
+                                io::ErrorKind::WouldBlock,
+                                "timed out queueing Close to holder",
+                            ));
+                        }
+                        msg = m;
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(TrySendError::Disconnected(_)) => {
+                        break Err(io::Error::new(
+                            io::ErrorKind::BrokenPipe,
+                            "holder writer exited",
+                        ));
+                    }
+                }
+            }
+        } else {
+            Ok(())
+        };
+
+        if let Some(handle) = self.writer.take() {
+            while !handle.is_finished() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            if handle.is_finished() {
+                let _ = handle.join();
+            } else {
+                let _ = hang_up(&self.stream);
+            }
+        }
+        res
+    }
+
+    pub fn note_consumed_to(&mut self, end_seq: u64) {
+        if end_seq > self.consumed_seq {
+            self.consumed_seq = end_seq;
+            let _ = self.send(ToHolder::Ack {
+                seq: self.consumed_seq,
+            });
+        }
+    }
+
+    pub fn note_live_consumed(&mut self, len: u64, emu: &Emulator) {
+        self.consumed_seq = self.consumed_seq.saturating_add(len);
+        let _ = self.send(ToHolder::Ack {
+            seq: self.consumed_seq,
+        });
+        let record = modes_record(emu);
+        if record != self.last_modes {
+            self.last_modes = record.clone();
+            let _ = self.send(ToHolder::Modes {
+                seq: self.consumed_seq,
+                record,
+            });
+        }
+    }
+
+    fn send(&self, msg: ToHolder) -> io::Result<()> {
+        let Some(tx) = &self.tx else {
+            return Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "holder connection closed",
+            ));
+        };
+        match tx.try_send(msg) {
+            Ok(()) => Ok(()),
+            Err(TrySendError::Full(_)) => Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "holder write queue full",
+            )),
+            Err(TrySendError::Disconnected(_)) => Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "holder writer exited",
+            )),
+        }
+    }
+}
+
+/// Snapshot the input-affecting modes from `emu` for [`ToHolder::Modes`].
+pub fn modes_record(emu: &Emulator) -> ModesRecord {
+    let s = emu.screen();
+    let (main, alt) = emu.kitty_flag_stacks();
+    ModesRecord {
+        bracketed_paste: s.bracketed_paste(),
+        app_cursor: s.application_cursor(),
+        app_keypad: s.application_keypad(),
+        focus_events: emu.focus_reports(),
+        mouse_mode: match s.mouse_protocol_mode() {
+            vt1k::MouseProtocolMode::None => 0,
+            vt1k::MouseProtocolMode::Press => 1,
+            vt1k::MouseProtocolMode::PressRelease => 2,
+            vt1k::MouseProtocolMode::ButtonMotion => 3,
+            vt1k::MouseProtocolMode::AnyMotion => 4,
+        },
+        mouse_encoding: match s.mouse_protocol_encoding() {
+            vt1k::MouseProtocolEncoding::Default => 0,
+            vt1k::MouseProtocolEncoding::Utf8 => 1,
+            vt1k::MouseProtocolEncoding::Sgr => 2,
+        },
+        alternate_screen: s.alternate_screen(),
+        modify_other_keys: emu.input_modes().modify_other_keys,
+        kitty_flags_main: main.to_vec(),
+        kitty_flags_alt: alt.to_vec(),
+    }
+}
+
+struct HelloInfo {
+    pid: Option<u32>,
+    tty: Option<String>,
+    bundled_conpty: bool,
+    ring_next: u64,
+}
+
+fn read_hello_or_error<R: io::Read>(stream: &mut R, stage: &str) -> Result<HelloInfo, String> {
+    loop {
+        match read_holder_msg::<_, FromHolder>(stream) {
+            Ok(Some(FromHolder::Hello {
+                bundled_conpty,
+                pid,
+                tty,
+                ring_next,
+                ..
+            })) => {
+                return Ok(HelloInfo {
+                    pid,
+                    tty,
+                    bundled_conpty,
+                    ring_next,
+                });
+            }
+            Ok(Some(FromHolder::Error(msg))) => return Err(msg),
+            Ok(Some(FromHolder::PipeEnded)) => {}
+            Ok(Some(other)) => {
+                return Err(format!(
+                    "unexpected holder message during {stage}: {other:?}"
+                ));
+            }
+            Ok(None) => return Err(format!("holder closed connection during {stage}")),
+            Err(e) => return Err(format!("holder read failed during {stage}: {e}")),
+        }
+    }
+}
+
+fn read_take_from_reply<R: io::Read>(stream: &mut R) -> Result<(u64, u64), String> {
+    loop {
+        match read_holder_msg::<_, FromHolder>(stream) {
+            Ok(Some(FromHolder::TakeFromReply { oldest, next })) => return Ok((oldest, next)),
+            Ok(Some(FromHolder::Error(msg))) => return Err(msg),
+            Ok(Some(FromHolder::PipeEnded)) => {}
+            Ok(Some(other)) => {
+                return Err(format!(
+                    "unexpected holder message after TakeFrom: {other:?}"
+                ));
+            }
+            Ok(None) => return Err("holder closed connection after TakeFrom".into()),
+            Err(e) => return Err(format!("holder read failed after TakeFrom: {e}")),
+        }
+    }
+}
+
+fn start_io_threads(
+    pane_id: PaneId,
+    spawn_id: u64,
+    stream: Arc<Stream>,
+    live_from: u64,
+    output: Arc<OutputQueue>,
+    events: Sender<Event>,
+) -> Result<(SyncSender<ToHolder>, JoinHandle<()>), String> {
+    let (tx, rx) = sync_channel::<ToHolder>(WRITE_QUEUE);
+
+    let write_stream = Arc::clone(&stream);
+    let writer = std::thread::Builder::new()
+        .name(format!("tmxr-hwrite-{pane_id}"))
+        .spawn(move || {
+            for msg in rx {
+                if write_holder_msg(&mut &*write_stream, &msg).is_err() {
+                    break;
+                }
+            }
+            // Hang up once nothing more will be written so the reader thread
+            // wakes and exits rather than holding the stream open.
+            let _ = hang_up(&write_stream);
+        })
+        .map_err(|e| format!("could not start holder writer thread: {e}"))?;
+
+    let read_stream = Arc::clone(&stream);
+    std::thread::Builder::new()
+        .name(format!("tmxr-hread-{pane_id}"))
+        .spawn(move || {
+            loop {
+                match read_holder_msg::<_, FromHolder>(&mut &*read_stream) {
+                    Ok(Some(FromHolder::Output { seq, bytes })) => {
+                        if bytes.is_empty() {
+                            continue;
+                        }
+                        let end = seq.saturating_add(bytes.len() as u64);
+                        if end <= live_from {
+                            if events
+                                .send(Event::HolderReplay {
+                                    pane: pane_id,
+                                    spawn: spawn_id,
+                                    bytes,
+                                    end_seq: end,
+                                })
+                                .is_err()
+                            {
+                                return;
+                            }
+                        } else if seq < live_from {
+                            let split = usize::try_from(live_from - seq).unwrap_or(bytes.len());
+                            let replay = bytes[..split].to_vec();
+                            let live = &bytes[split..];
+                            if events
+                                .send(Event::HolderReplay {
+                                    pane: pane_id,
+                                    spawn: spawn_id,
+                                    bytes: replay,
+                                    end_seq: live_from,
+                                })
+                                .is_err()
+                            {
+                                return;
+                            }
+                            if !live.is_empty()
+                                && output.push(live)
+                                && events.send(Event::PtyOutput(pane_id, spawn_id)).is_err()
+                            {
+                                return;
+                            }
+                        } else if output.push(&bytes)
+                            && events.send(Event::PtyOutput(pane_id, spawn_id)).is_err()
+                        {
+                            return;
+                        }
+                    }
+                    Ok(Some(FromHolder::Eof)) => {
+                        if events
+                            .send(Event::Pty(pane_id, spawn_id, PtyEvent::Eof))
+                            .is_err()
+                        {
+                            return;
+                        }
+                    }
+                    Ok(Some(FromHolder::Exited { code, signal })) => {
+                        if events
+                            .send(Event::Pty(
+                                pane_id,
+                                spawn_id,
+                                PtyEvent::Exited { code, signal },
+                            ))
+                            .is_err()
+                        {
+                            return;
+                        }
+                    }
+                    Ok(Some(FromHolder::PipeEnded)) => {
+                        if events
+                            .send(Event::HolderPipeEnded {
+                                pane: pane_id,
+                                spawn: spawn_id,
+                            })
+                            .is_err()
+                        {
+                            return;
+                        }
+                    }
+                    Ok(Some(FromHolder::Error(msg))) => {
+                        tracing::warn!(pane = pane_id, "holder error: {msg}");
+                    }
+                    Ok(Some(FromHolder::Hello { .. } | FromHolder::TakeFromReply { .. })) => {}
+                    Ok(None) => break,
+                    Err(e) => {
+                        tracing::debug!(pane = pane_id, "holder reader ended: {e}");
+                        break;
+                    }
+                }
+            }
+        })
+        .map_err(|e| format!("could not start holder reader thread: {e}"))?;
+
+    Ok((tx, writer))
+}
+
+/// Wake any thread blocked reading `stream` and close both directions on Unix.
+#[cfg(unix)]
+fn hang_up(stream: &Stream) -> io::Result<()> {
+    use std::os::fd::{AsFd as _, AsRawFd as _};
+    let Stream::UdSocket(socket) = stream;
+    // SAFETY: shutdown takes no pointers and names the socket `stream` keeps
+    // open for the call.
+    if unsafe { libc::shutdown(socket.as_fd().as_raw_fd(), libc::SHUT_RDWR) } == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+/// Cancel pending synchronous I/O on the client end of a Windows named pipe so
+/// the reader thread wakes and exits.
+#[cfg(windows)]
+fn hang_up(stream: &Stream) -> io::Result<()> {
+    use std::os::windows::io::{AsHandle as _, AsRawHandle as _};
+    use windows_sys::Win32::System::IO::CancelIoEx;
+    let Stream::NamedPipe(pipe) = stream;
+    // SAFETY: `pipe` keeps the handle open for the call; null overlapped cancels
+    // all pending I/O on the handle.
+    if unsafe { CancelIoEx(pipe.as_handle().as_raw_handle(), std::ptr::null()) } != 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+fn connect_existing(endpoint: &Endpoint) -> Result<Stream, String> {
+    let deadline = Instant::now() + CONNECT_TIMEOUT;
+    loop {
+        match endpoint.connect() {
+            Ok(stream) => return Ok(stream),
+            Err(e) if Instant::now() >= deadline => {
+                return Err(format!("could not reconnect to pane holder: {e}"));
+            }
+            Err(_) => std::thread::sleep(CONNECT_RETRY),
+        }
+    }
+}
+
+fn connect_with_retry(endpoint: &Endpoint, child: &mut DetachedChild) -> Result<Stream, String> {
+    let deadline = Instant::now() + CONNECT_TIMEOUT;
+    loop {
+        match endpoint.connect() {
+            Ok(stream) => return Ok(stream),
+            Err(e) => {
+                if let Some(status) = child.try_exited() {
+                    return Err(format!("pane holder exited before listening ({status})"));
+                }
+                if Instant::now() >= deadline {
+                    return Err(format!("timed out waiting for pane holder: {e}"));
+                }
+                std::thread::sleep(CONNECT_RETRY);
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+struct DetachedChild(std::process::Child);
+
+#[cfg(unix)]
+impl DetachedChild {
+    fn try_exited(&mut self) -> Option<String> {
+        self.0.try_wait().ok().flatten().map(|s| s.to_string())
+    }
+
+    fn terminate(mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[cfg(unix)]
+fn reap_in_background(pane_id: PaneId, mut child: DetachedChild) {
+    let _ = std::thread::Builder::new()
+        .name(format!("tmxr-hreap-{pane_id}"))
+        .spawn(move || {
+            let _ = child.0.wait();
+        });
+}
+
+#[cfg(unix)]
+fn spawn_detached(exe: &Path, args: &[OsString]) -> io::Result<DetachedChild> {
+    use std::os::unix::process::CommandExt;
+    use std::process::Stdio;
+    let mut cmd = tmxr_term::child::command(exe);
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    // SAFETY: setsid is async-signal-safe and touches no memory, which is all
+    // a pre_exec hook may do between fork and exec.
+    unsafe {
+        cmd.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    cmd.spawn().map(DetachedChild)
+}
+
+#[cfg(windows)]
+struct DetachedChild(std::os::windows::io::OwnedHandle);
+
+#[cfg(windows)]
+impl DetachedChild {
+    fn try_exited(&mut self) -> Option<String> {
+        use std::os::windows::io::AsRawHandle as _;
+        use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+        use windows_sys::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
+        // SAFETY: self.0 is a live process handle.
+        let waited = unsafe { WaitForSingleObject(self.0.as_raw_handle(), 0) };
+        if waited != WAIT_OBJECT_0 {
+            return None;
+        }
+        let mut code = 0u32;
+        // SAFETY: self.0 is a live process handle and code is a live u32.
+        let ok = unsafe { GetExitCodeProcess(self.0.as_raw_handle(), &raw mut code) };
+        Some(if ok != 0 {
+            format!("exit code {code}")
+        } else {
+            "exited".into()
+        })
+    }
+
+    fn terminate(self) {
+        use std::os::windows::io::AsRawHandle as _;
+        use windows_sys::Win32::System::Threading::TerminateProcess;
+        // SAFETY: self.0 is a live process handle owned by us.
+        unsafe {
+            TerminateProcess(self.0.as_raw_handle(), 1);
+        }
+    }
+}
+
+#[cfg(windows)]
+fn reap_in_background(_pane_id: PaneId, child: DetachedChild) {
+    // Windows has no zombie processes; closing the process handle lets the
+    // holder outlive the server cleanly.
+    drop(child);
+}
+
+#[cfg(windows)]
+fn spawn_detached(exe: &Path, args: &[OsString]) -> io::Result<DetachedChild> {
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::io::{FromRawHandle as _, OwnedHandle};
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{
+        CREATE_NEW_PROCESS_GROUP, CreateProcessW, DETACHED_PROCESS, PROCESS_INFORMATION,
+        STARTF_USESTDHANDLES, STARTUPINFOW,
+    };
+    let program: Vec<u16> = exe.as_os_str().encode_wide().chain(Some(0)).collect();
+    let mut line = Vec::new();
+    line.push(u16::from(b'"'));
+    line.extend(exe.as_os_str().encode_wide());
+    line.push(u16::from(b'"'));
+    for a in args {
+        line.push(u16::from(b' '));
+        quote_arg(&a.encode_wide().collect::<Vec<_>>(), &mut line);
+    }
+    line.push(0);
+    // SAFETY: STARTUPINFOW is integers, pointers and handles; all-zero is valid.
+    let mut si: STARTUPINFOW = unsafe { std::mem::zeroed() };
+    si.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+    si.dwFlags = STARTF_USESTDHANDLES;
+    // SAFETY: as above.
+    let mut pi: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: `program` and `line` are NUL-terminated and live through the
+    // call; `si` and `pi` are valid structs of the sizes CreateProcessW expects.
+    let ok = unsafe {
+        CreateProcessW(
+            program.as_ptr(),
+            line.as_mut_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+            DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP,
+            std::ptr::null(),
+            std::ptr::null(),
+            &si,
+            &mut pi,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: hThread and hProcess were created by CreateProcessW; we close
+    // hThread immediately and wrap hProcess in an OwnedHandle.
+    let process = unsafe {
+        CloseHandle(pi.hThread);
+        OwnedHandle::from_raw_handle(pi.hProcess)
+    };
+    Ok(DetachedChild(process))
+}
+
+#[cfg(windows)]
+fn quote_arg(arg: &[u16], out: &mut Vec<u16>) {
+    let (quote, backslash) = (u16::from(b'"'), u16::from(b'\\'));
+    let plain = !arg.is_empty()
+        && !arg
+            .iter()
+            .any(|&c| c == quote || c == u16::from(b' ') || c == u16::from(b'\t'));
+    if plain {
+        out.extend_from_slice(arg);
+        return;
+    }
+    out.push(quote);
+    let mut backslashes = 0;
+    for &c in arg {
+        if c == backslash {
+            backslashes += 1;
+        } else {
+            if c == quote {
+                out.extend(std::iter::repeat_n(backslash, backslashes + 1));
+            }
+            backslashes = 0;
+        }
+        out.push(c);
+    }
+    out.extend(std::iter::repeat_n(backslash, backslashes));
+    out.push(quote);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{Pane, Session, Window};
+
+    #[test]
+    fn holder_modes_record_reflects_emulator_state() {
+        let mut emu = Emulator::new(24, 80, 100);
+        emu.set_kitty_keys(true);
+        let initial = modes_record(&emu);
+        assert!(!initial.bracketed_paste);
+        assert!(!initial.app_cursor);
+        assert!(!initial.focus_events);
+        assert!(!initial.alternate_screen);
+        assert_eq!(initial.mouse_mode, 0);
+        assert!(initial.kitty_flags_main.is_empty());
+
+        // Enable bracketed paste (?2004h), app cursor (?1h), focus (?1004h),
+        // button-motion mouse (?1002h) + SGR (?1006h), kitty flags (>5u), and
+        // alternate screen (?1049h) with its own kitty flags (>1u).
+        emu.process(
+            b"\x1b[?2004h\x1b[?1h\x1b[?1004h\x1b[?1002h\x1b[?1006h\x1b[>5u\x1b[?1049h\x1b[>1u",
+        );
+        let after = modes_record(&emu);
+        assert!(after.bracketed_paste);
+        assert!(after.app_cursor);
+        assert!(after.focus_events);
+        assert_eq!(after.mouse_mode, 3);
+        assert_eq!(after.mouse_encoding, 2);
+        assert!(after.alternate_screen);
+        assert_eq!(after.kitty_flags_main, vec![5]);
+        assert_eq!(after.kitty_flags_alt, vec![1]);
+    }
+
+    #[test]
+    fn holder_replay_mode_discards_side_effects() {
+        let (mut srv, _rx) = crate::server::testing::with_client(None);
+        srv.cfg.window.allow_rename = true;
+        srv.cfg.window.monitor_bell = true;
+        srv.cfg.window.monitor_activity = true;
+        srv.cfg.set_clipboard = "on".into();
+
+        // Install a minimal session, window, and empty pane (no real PTY).
+        let sid = 0;
+        let wid = 0;
+        let pid = 0;
+        let mut windows = std::collections::BTreeMap::new();
+        windows.insert(0, wid);
+        srv.sessions.insert(
+            sid,
+            Session {
+                id: sid,
+                name: "s".into(),
+                windows,
+                current: 0,
+                stack: Vec::new(),
+                cwd: PathBuf::from("/"),
+                env: crate::model::Environment::default(),
+                hooks: crate::hooks::HookTable::new(),
+                options: tmxr_config::OwnSessionOptions::default(),
+                created: std::time::SystemTime::now(),
+                last_used: Instant::now(),
+                activity: std::time::SystemTime::now(),
+                last_attached: None,
+                key_at: None,
+                pasting: false,
+                seen: Instant::now(),
+            },
+        );
+        srv.windows.insert(
+            wid,
+            Window {
+                id: wid,
+                name: "orig".into(),
+                layout: hjkl_layout::LayoutTree::Leaf(pid as usize),
+                order: Vec::new(),
+                active: pid,
+                last_panes: Vec::new(),
+                latest: None,
+                zoomed: false,
+                bell: std::collections::BTreeSet::new(),
+                cols: 80,
+                rows: 24,
+                xpixel: 0,
+                ypixel: 0,
+                preset: 0,
+                old_layout: None,
+                options: tmxr_config::OwnOptions::default(),
+                activity: std::collections::BTreeSet::new(),
+                silence: std::collections::BTreeSet::new(),
+                silence_raised: false,
+                last_output: Instant::now(),
+                hooks: crate::hooks::HookTable::new(),
+            },
+        );
+        srv.panes.insert(
+            pid,
+            Pane {
+                id: pid,
+                window: wid,
+                pty: PaneIo::empty(),
+                emu: Emulator::new(24, 80, 100),
+                rect: hjkl_layout::LayoutRect::new(0, 0, 80, 24),
+                start_cwd: PathBuf::from("/"),
+                copy: None,
+                saved_copy: None,
+                last_search: None,
+                spawn: 0,
+                argv: Vec::new(),
+                dead: None,
+                dead_time: None,
+                dead_signal: None,
+                dead_line_at: None,
+                clock: false,
+                view: None,
+                input_off: false,
+                focused: false,
+                output: crate::output::OutputHandle::default(),
+                pipe: None,
+                hooks: crate::hooks::HookTable::new(),
+                options: tmxr_config::OwnOptions::default(),
+                scrollbar_shown_until: None,
+            },
+        );
+
+        // Replay bytes containing DA1 query, OSC 10 colour query, BEL, OSC 52
+        // clipboard write ("hi"), ESC k window rename, OSC 133 prompt mark, and
+        // visible screen text.
+        let replay =
+            b"replayed-ok\x1b[c\x1b]10;?\x07\x07\x1b]52;c;aGk=\x07\x1bknewname\x1b\\\x1b]133;A\x07";
+        srv.replay_pane_output(pid, replay);
+
+        let pane = srv.panes.get_mut(&pid).unwrap();
+        let screen_text = pane.emu.screen().contents();
+        assert!(
+            screen_text.contains("replayed-ok"),
+            "replayed text should appear on screen: {screen_text:?}"
+        );
+        // No side effects left queued in the emulator.
+        assert!(pane.emu.take_queries().is_empty());
+        assert!(!pane.emu.take_bell());
+        assert!(pane.emu.take_clipboard().is_empty());
+        assert!(pane.emu.take_passthrough().is_empty());
+        assert!(pane.emu.take_rename().is_none());
+        assert!(pane.emu.take_shell_marks().is_empty());
+
+        // No server-side side effects were triggered.
+        assert!(srv.pending_hooks.is_empty(), "replay must not fire hooks");
+        assert!(srv.buffers.is_empty(), "replay must not write clipboard");
+        assert_eq!(
+            srv.windows[&wid].name, "orig",
+            "replay must not rename the window"
+        );
+        assert!(
+            srv.windows[&wid].bell.is_empty(),
+            "replay must not raise bell alerts"
+        );
+        assert!(
+            srv.windows[&wid].activity.is_empty(),
+            "replay must not raise activity alerts"
+        );
+    }
+}

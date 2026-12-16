@@ -99,6 +99,12 @@ pub struct Config {
     /// `owner` or `users`: who may open the server's endpoint, read when
     /// the server starts (`server-access` admits users by name).
     pub socket_access: String,
+    /// `pane-holders`: run each pane in a detached `tmxr __holder` process so
+    /// panes can outlive the server across restarts (off by default).
+    pub pane_holders: bool,
+    /// `pane-holder-timeout`: seconds an orphaned pane holder waits before
+    /// ending its program; `None` (0 or unset) waits forever.
+    pub pane_holder_timeout: Option<u64>,
     pub navigator: Navigator,
     pub resurrect: Resurrect,
     /// `@name` user options: tmux's global session ones (`set -g`).
@@ -229,6 +235,9 @@ struct File {
     lock_command: String,
     lock_after_time: u64,
     socket_access: String,
+    pane_holders: bool,
+    #[serde(deserialize_with = "deserialize_holder_timeout")]
+    pane_holder_timeout: Option<u64>,
     update_environment: Vec<String>,
     navigator: Navigator,
     status: StatusFile,
@@ -421,6 +430,8 @@ impl From<File> for Config {
             },
             history_file: f.history_file,
             socket_access: f.socket_access,
+            pane_holders: f.pane_holders,
+            pane_holder_timeout: f.pane_holder_timeout,
             navigator: f.navigator,
             resurrect: f.resurrect,
             options: f.options,
@@ -1059,6 +1070,8 @@ impl Config {
             "editor" => self.editor.clone_from(&from.editor),
             "history-file" => self.history_file.clone_from(&from.history_file),
             "socket-access" => self.socket_access.clone_from(&from.socket_access),
+            "pane-holders" => self.pane_holders = from.pane_holders,
+            "pane-holder-timeout" => self.pane_holder_timeout = from.pane_holder_timeout,
             _ => {
                 if let Some(suffix) = name.strip_prefix("dark-theme-")
                     && let (Some(dst), Some(src)) =
@@ -1379,6 +1392,28 @@ fn default_editor() -> String {
         .find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty()))
         .unwrap_or_else(|| fallback.to_owned())
 }
+/// Deserialize `pane-holder-timeout`: `0` or `""` means unset (`None`, wait
+/// forever); a positive integer (or numeric string) is seconds.
+fn deserialize_holder_timeout<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<u64>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Raw {
+        Seconds(u64),
+        Text(String),
+    }
+    match Raw::deserialize(d)? {
+        Raw::Seconds(0) => Ok(None),
+        Raw::Seconds(n) => Ok(Some(n)),
+        Raw::Text(s) if s.is_empty() || s == "0" => Ok(None),
+        Raw::Text(s) => s
+            .parse::<u64>()
+            .map(|n| (n > 0).then_some(n))
+            .map_err(|_| serde::de::Error::custom(format!("pane-holder-timeout: bad number {s}"))),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1800,5 +1835,36 @@ light-theme-blue = "steelblue"
         assert_eq!(merged.theme, Theme::Light);
         assert_eq!(merged.dark_theme.red, "#ff0000");
         assert_eq!(merged.light_theme.blue, "steelblue");
+    }
+
+    #[test]
+    fn pane_holder_options_default_and_override() {
+        let cfg = defaults();
+        assert!(!cfg.pane_holders);
+        assert_eq!(cfg.pane_holder_timeout, None);
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "pane-holders = true\npane-holder-timeout = 45\n").unwrap();
+        let (over, sets, _) = load_file(&path).unwrap();
+        assert!(over.pane_holders);
+        assert_eq!(over.pane_holder_timeout, Some(45));
+        assert!(sets.options.contains(&"pane-holders".to_owned()));
+        assert!(sets.options.contains(&"pane-holder-timeout".to_owned()));
+
+        let mut merged = defaults();
+        assert!(merged.copy_option(&over, "pane-holders"));
+        assert!(merged.copy_option(&over, "pane-holder-timeout"));
+        assert!(merged.pane_holders);
+        assert_eq!(merged.pane_holder_timeout, Some(45));
+
+        // 0 and "" both unset the timeout (wait forever).
+        std::fs::write(&path, "pane-holder-timeout = \"\"\n").unwrap();
+        let (empty, _, _) = load_file(&path).unwrap();
+        assert_eq!(empty.pane_holder_timeout, None);
+
+        std::fs::write(&path, "pane-holder-timeout = 0\n").unwrap();
+        let (zero, _, _) = load_file(&path).unwrap();
+        assert_eq!(zero.pane_holder_timeout, None);
     }
 }

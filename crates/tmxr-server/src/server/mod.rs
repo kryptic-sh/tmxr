@@ -64,6 +64,19 @@ pub enum Event {
         pipe: u64,
         bytes: Vec<u8>,
     },
+    /// Replayed output bytes from a pane holder (`seq < live_from`): updates
+    /// the emulator screen without triggering side effects.
+    HolderReplay {
+        pane: PaneId,
+        spawn: u64,
+        bytes: Vec<u8>,
+        end_seq: u64,
+    },
+    /// A `pipe-pane` child managed by a pane holder exited.
+    HolderPipeEnded {
+        pane: PaneId,
+        spawn: u64,
+    },
 }
 
 pub struct Client {
@@ -373,6 +386,8 @@ pub struct Server {
     /// The time clock-mode panes last showed, to redraw them when it
     /// changes (each second, for a clock that shows seconds).
     clock_shown: Option<(u8, u8, u8)>,
+    /// Ownership token presented to `tmxr __holder` processes in `Hello`.
+    pub holder_token: [u8; 16],
 }
 
 /// The navigator pattern, anchored to the whole process name. An invalid
@@ -427,6 +442,19 @@ fn refresh_deadline(last: Instant, every: Duration, status_due: &[Instant]) -> O
     let near = |&s: &Instant| s + every / 2 >= refresh && s <= refresh + every / 2;
     (!status_due.iter().any(near)).then_some(refresh)
 }
+/// Generate a 16-byte per-server ownership token for pane holders using two
+/// independent `RandomState` hashers seeded by the OS.
+fn generate_holder_token() -> [u8; 16] {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher as _, Hasher as _};
+    let a = RandomState::new().build_hasher().finish();
+    let b = RandomState::new().build_hasher().finish();
+    let mut token = [0u8; 16];
+    token[..8].copy_from_slice(&a.to_le_bytes());
+    token[8..].copy_from_slice(&b.to_le_bytes());
+    token
+}
+
 impl Server {
     pub fn new(
         endpoint: Endpoint,
@@ -501,6 +529,7 @@ impl Server {
             last_save: Instant::now(),
             last_saved: None,
             clock_shown: None,
+            holder_token: generate_holder_token(),
         };
         for e in key_errors {
             srv.log_message(e);
@@ -766,7 +795,35 @@ impl Server {
                     .map(|p| p.output.0.take())
                     .unwrap_or_default();
                 if !bytes.is_empty() {
+                    let len = bytes.len() as u64;
                     self.pty_event(pane, PtyEvent::Output(bytes));
+                    if let Some(p) = self.panes.get_mut(&pane)
+                        && p.spawn == spawn
+                    {
+                        p.pty.note_live_consumed(len, &p.emu);
+                    }
+                }
+            }
+            Event::HolderReplay {
+                pane,
+                spawn,
+                bytes,
+                end_seq,
+            } => {
+                if self.panes.get(&pane).is_some_and(|p| p.spawn == spawn) {
+                    self.replay_pane_output(pane, &bytes);
+                    if let Some(p) = self.panes.get_mut(&pane)
+                        && p.spawn == spawn
+                    {
+                        p.pty.note_consumed_to(end_seq);
+                    }
+                }
+            }
+            Event::HolderPipeEnded { pane, spawn } => {
+                if let Some(p) = self.panes.get_mut(&pane)
+                    && p.spawn == spawn
+                {
+                    p.pipe = None;
                 }
             }
             Event::JobDone(done) => self.job_done(*done),

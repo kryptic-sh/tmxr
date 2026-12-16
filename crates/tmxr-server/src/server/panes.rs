@@ -15,6 +15,7 @@ use super::{ChildEnv, Event, Server, SplitSize};
 /// sooner (ConPTY ends it only when the console closes).
 const DEAD_LINE_QUIET: Duration = Duration::from_millis(100);
 use crate::model::{Pane, PaneId, SessionId, WindowId};
+use crate::pane_io::{HolderClient, PaneIo};
 
 /// A program [`Server::start_pty`] started.
 pub struct Started {
@@ -24,6 +25,14 @@ pub struct Started {
     pub spawn: u64,
     /// The directory it started in.
     pub cwd: PathBuf,
+}
+
+/// A pane backend ([`PaneIo::Direct`] or [`PaneIo::Holder`]) started for a pane.
+struct StartedPaneIo {
+    pty: PaneIo,
+    output: crate::output::OutputHandle,
+    spawn: u64,
+    cwd: PathBuf,
 }
 
 impl Server {
@@ -62,14 +71,14 @@ impl Server {
             .map_or((0, 0), |w| (w.xpixel, w.ypixel));
         let started = match argv {
             Some(argv) => {
-                self.start_pty(pid, session, argv, true, cwd, env, cols, rows, cell_pixels)?
+                self.start_pane_io(pid, session, argv, true, cwd, env, cols, rows, cell_pixels)?
             }
             None => {
                 let spawn = self.next_spawn;
                 self.next_spawn += 1;
                 self.next_pane = self.next_pane.max(pid + 1);
-                Started {
-                    pty: Pty::empty(),
+                StartedPaneIo {
+                    pty: PaneIo::empty(),
                     output: crate::output::OutputHandle::default(),
                     spawn,
                     cwd,
@@ -164,14 +173,9 @@ impl Server {
         env
     }
 
-    /// Start `argv` (the default shell when empty, a shell command line when
-    /// one word with spaces) on a PTY whose events arrive as pane `pid`'s,
-    /// in `session`'s environment plus `extra_env`. With `login`, an empty
-    /// `argv` starts the shell as a login shell, as tmux starts a pane given
-    /// no command (a popup's shell is not one).
     #[allow(clippy::too_many_arguments)]
-    pub fn start_pty(
-        &mut self,
+    fn build_spawn_spec(
+        &self,
         pid: PaneId,
         session: SessionId,
         argv: &[String],
@@ -181,7 +185,7 @@ impl Server {
         cols: u16,
         rows: u16,
         cell_pixels: (u16, u16),
-    ) -> Result<Started, String> {
+    ) -> (SpawnSpec, PathBuf) {
         let ChildEnv {
             set: mut env,
             remove: env_remove,
@@ -208,7 +212,7 @@ impl Server {
             crate::util::home_dir()
         };
         let spec = SpawnSpec {
-            argv: argv.clone(),
+            argv,
             cwd: Some(cwd.clone()),
             env,
             env_remove,
@@ -218,6 +222,109 @@ impl Server {
             pixel_height: rows.saturating_mul(cell_pixels.1),
             login_shell,
         };
+        (spec, cwd)
+    }
+
+    fn holder_orphan_timeout_ms(&self) -> Option<u64> {
+        self.cfg
+            .pane_holder_timeout
+            .map(|secs| secs.saturating_mul(1000))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn start_pane_io(
+        &mut self,
+        pid: PaneId,
+        session: SessionId,
+        argv: &[String],
+        login: bool,
+        cwd: PathBuf,
+        extra_env: &[(String, String)],
+        cols: u16,
+        rows: u16,
+        cell_pixels: (u16, u16),
+    ) -> Result<StartedPaneIo, String> {
+        if !self.cfg.pane_holders {
+            let started = self.start_pty(
+                pid,
+                session,
+                argv,
+                login,
+                cwd,
+                extra_env,
+                cols,
+                rows,
+                cell_pixels,
+            )?;
+            return Ok(StartedPaneIo {
+                pty: PaneIo::Direct(started.pty),
+                output: started.output,
+                spawn: started.spawn,
+                cwd: started.cwd,
+            });
+        }
+        let (spec, cwd) = self.build_spawn_spec(
+            pid,
+            session,
+            argv,
+            login,
+            cwd,
+            extra_env,
+            cols,
+            rows,
+            cell_pixels,
+        );
+        let spawn = self.next_spawn;
+        self.next_spawn += 1;
+        let output = crate::output::OutputHandle::default();
+        let req = spawn_request_from_spec(spec, spawn, pid);
+        let holder = HolderClient::spawn_new(
+            &self.endpoint,
+            pid,
+            self.holder_token,
+            self.holder_orphan_timeout_ms(),
+            req,
+            Arc::clone(&output.0),
+            self.events.clone(),
+        )?;
+        self.next_pane = self.next_pane.max(pid + 1);
+        Ok(StartedPaneIo {
+            pty: PaneIo::Holder(holder),
+            output,
+            spawn,
+            cwd,
+        })
+    }
+
+    /// Start `argv` (the default shell when empty, a shell command line when
+    /// one word with spaces) on a PTY whose events arrive as pane `pid`'s,
+    /// in `session`'s environment plus `extra_env`. With `login`, an empty
+    /// `argv` starts the shell as a login shell, as tmux starts a pane given
+    /// no command (a popup's shell is not one).
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_pty(
+        &mut self,
+        pid: PaneId,
+        session: SessionId,
+        argv: &[String],
+        login: bool,
+        cwd: PathBuf,
+        extra_env: &[(String, String)],
+        cols: u16,
+        rows: u16,
+        cell_pixels: (u16, u16),
+    ) -> Result<Started, String> {
+        let (spec, cwd) = self.build_spawn_spec(
+            pid,
+            session,
+            argv,
+            login,
+            cwd,
+            extra_env,
+            cols,
+            rows,
+            cell_pixels,
+        );
         let events = self.events.clone();
         let spawn = self.next_spawn;
         self.next_spawn += 1;
@@ -294,17 +401,68 @@ impl Server {
         // keeps the same pane for the new program: its hooks and options,
         // its input turned off, its pipe, its last search and its screen,
         // made ready for the new program with the history kept.
-        let old = self.panes.remove(&pid).map(|mut old| {
-            let _ = old.pty.kill();
-            old
-        });
+        let mut old = self.panes.remove(&pid).ok_or("no such pane")?;
         self.commands.remove(&pid);
+
+        if self.cfg.pane_holders
+            && let PaneIo::Holder(mut holder) = old.pty
+        {
+            let cell_pixels = self
+                .windows
+                .get(&wid)
+                .map_or((0, 0), |w| (w.xpixel, w.ypixel));
+            let (spec, start_cwd) = self.build_spawn_spec(
+                pid,
+                session,
+                &argv,
+                true,
+                cwd,
+                env,
+                rect.w,
+                rect.h,
+                cell_pixels,
+            );
+            let spawn = self.next_spawn;
+            self.next_spawn += 1;
+            let output = crate::output::OutputHandle::default();
+            let req = spawn_request_from_spec(spec, spawn, pid);
+            if let Err(e) = holder.respawn(
+                self.holder_token,
+                self.holder_orphan_timeout_ms(),
+                req,
+                Arc::clone(&output.0),
+                self.events.clone(),
+            ) {
+                let _ = holder.close();
+                self.remove_pane_from_window(wid, pid);
+                return Err(e);
+            }
+            old.pty = PaneIo::Holder(holder);
+            old.spawn = spawn;
+            old.argv = argv;
+            old.start_cwd = start_cwd;
+            old.output = output;
+            old.dead = None;
+            old.dead_time = None;
+            old.dead_signal = None;
+            old.dead_line_at = None;
+            old.clock = false;
+            old.view = None;
+            old.copy = None;
+            old.saved_copy = None;
+            old.emu.reinit();
+            self.panes.insert(pid, old);
+            self.relayout(wid);
+            return Ok(());
+        }
+
+        let _ = old.pty.kill();
         if let Err(e) = self.spawn_pane(pid, wid, session, Some(&argv), cwd, env, rect.w, rect.h) {
             // The old program is gone: take its cell out of the layout too.
             self.remove_pane_from_window(wid, pid);
             return Err(e);
         }
-        if let (Some(old), Some(p)) = (old, self.panes.get_mut(&pid)) {
+        if let Some(p) = self.panes.get_mut(&pid) {
             p.hooks = old.hooks;
             p.options = old.options;
             p.input_off = old.input_off;
@@ -406,7 +564,7 @@ impl Server {
                 Pane {
                     id: new,
                     window: wid,
-                    pty: Pty::empty(),
+                    pty: PaneIo::empty(),
                     emu,
                     rect: r,
                     start_cwd: cwd,
@@ -1004,8 +1162,8 @@ impl Server {
                     let window = p.window;
                     self.commands.remove(&pid);
                     self.mark_window_dirty(window);
-                } else if self.panes.contains_key(&pid) {
-                    self.panes.remove(&pid);
+                } else if let Some(mut p) = self.panes.remove(&pid) {
+                    let _ = p.pty.kill();
                     self.commands.remove(&pid);
                     let wid = self
                         .windows
@@ -1028,5 +1186,71 @@ impl Server {
                 }
             }
         }
+    }
+
+    /// Feed replayed output bytes (`seq < live_from`) from a pane holder into
+    /// `pid`'s emulator without triggering any side effects: no query replies,
+    /// no clipboard writes, no passthrough, no window renames, no bells, no
+    /// `pipe-pane` writes, and no hooks or alerts.
+    pub(crate) fn replay_pane_output(&mut self, pid: PaneId, bytes: &[u8]) {
+        let options = self.pane_options(pid);
+        let (allow_title, alternate_ok, cursor_style) = (
+            options.allow_set_title,
+            options.alternate_screen,
+            options.cursor_style.ps(),
+        );
+        let extended_keys = self.extended_keys();
+        let Some(p) = self.panes.get_mut(&pid) else {
+            return;
+        };
+        p.emu.set_alternate_screen(alternate_ok);
+        p.emu.set_extended_keys(extended_keys);
+        p.emu.set_cursor_style_option(cursor_style);
+        let alternate = p.emu.screen().alternate_screen();
+        let title = p.emu.title().map(str::to_owned);
+        // Process into the screen and discard all replies and side effects.
+        drop(p.emu.process(bytes));
+        drop(p.emu.take_queries());
+        let _ = p.emu.take_bell();
+        drop(p.emu.take_clipboard());
+        drop(p.emu.take_passthrough());
+        drop(p.emu.take_rename());
+        drop(p.emu.take_shell_marks());
+        let retitled = allow_title && p.emu.title() != title.as_deref();
+        if !allow_title && p.emu.title() != title.as_deref() {
+            match title {
+                Some(t) => p.emu.set_title(t),
+                None => p.emu.clear_title(),
+            }
+        }
+        let wid = p.window;
+        if p.emu.screen().alternate_screen() != alternate {
+            self.refit_scrollbar(pid);
+        }
+        if retitled {
+            self.mark_window_dirty(wid);
+        } else {
+            self.mark_window_output(wid);
+        }
+    }
+}
+
+fn spawn_request_from_spec(
+    spec: SpawnSpec,
+    spawn_id: u64,
+    pane_id: PaneId,
+) -> tmxr_proto::holder::SpawnRequest {
+    tmxr_proto::holder::SpawnRequest {
+        argv: spec.argv,
+        cwd: spec.cwd,
+        env: spec.env,
+        unset_env: spec.env_remove,
+        cols: spec.cols,
+        rows: spec.rows,
+        pixel_width: spec.pixel_width,
+        pixel_height: spec.pixel_height,
+        login_shell: spec.login_shell,
+        spawn_id,
+        pane_id,
     }
 }

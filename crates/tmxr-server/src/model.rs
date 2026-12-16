@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use hjkl_layout::{LayoutRect, LayoutTree};
-use tmxr_term::{Emulator, Pty};
+use tmxr_term::Emulator;
 
 pub type SessionId = u32;
 pub type WindowId = u32;
@@ -19,7 +19,7 @@ pub type ClientId = u32;
 pub struct Pane {
     pub id: PaneId,
     pub window: WindowId,
-    pub pty: Pty,
+    pub pty: crate::pane_io::PaneIo,
     pub emu: Emulator,
     /// Where the pane sits inside its window's area (excluding borders).
     pub rect: LayoutRect,

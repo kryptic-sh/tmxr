@@ -1132,6 +1132,13 @@ impl Emulator {
         std::mem::take(&mut self.parser.callbacks_mut().shell_marks)
     }
 
+    /// The kitty keyboard protocol flag stacks for the main and alternate
+    /// screens (`(main, alt)`).
+    pub fn kitty_flag_stacks(&self) -> (&[u8], &[u8]) {
+        let h = self.parser.callbacks();
+        (&h.kitty_flags[0], &h.kitty_flags[1])
+    }
+
     /// The modes key encoding depends on.
     pub fn input_modes(&self) -> InputModes {
         let s = self.parser.screen();

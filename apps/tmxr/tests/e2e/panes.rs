@@ -1011,3 +1011,111 @@ fn a_synchronized_redraw_reaches_the_terminal_whole() {
         "a hold let go after {held:?}"
     );
 }
+
+/// With `pane-holders = true`, panes run inside detached `tmxr __holder`
+/// processes: commands, `#{pane_current_command}`, `resize-pane`,
+/// `respawn-pane`, and `kill-pane` all work, and holders exit cleanly with no
+/// leftover holder sockets when panes and the server close.
+#[test]
+fn pane_holders_run_commands_resize_and_close_cleanly() {
+    let t = Tmxr::new("holders");
+    let cfg = format!(
+        "pane-holders = true\npane-holder-timeout = 0\n{}",
+        std::fs::read_to_string(&t.config).unwrap()
+    );
+    std::fs::write(&t.config, cfg).unwrap();
+
+    t.run(&["new-session", "-d", "-s", "h"]);
+    assert_eq!(t.run(&["show-options", "-sv", "pane-holders"]).trim(), "on");
+    assert_eq!(
+        t.run(&["show-options", "-sv", "pane-holder-timeout"])
+            .trim(),
+        "0"
+    );
+
+    t.wait_prompt("h:0.0");
+    t.run(&["send-keys", "-t", "h:0.0", "echo holder-hello", "Enter"]);
+    t.wait_run(
+        &["capture-pane", "-p", "-t", "h:0.0"],
+        "holder-hello",
+        |o| o.lines().any(|l| l.trim() == "holder-hello"),
+    );
+
+    // PID-based process inspection works for holder-backed panes.
+    let cmd = t
+        .run(&[
+            "display-message",
+            "-p",
+            "-t",
+            "h:0.0",
+            "#{pane_current_command}",
+        ])
+        .trim()
+        .to_owned();
+    assert!(!cmd.is_empty(), "pane_current_command should be populated");
+    let pid: u32 = t
+        .run(&["display-message", "-p", "-t", "h:0.0", "#{pane_pid}"])
+        .trim()
+        .parse()
+        .expect("pane_pid should be a valid pid");
+    assert!(pid > 0);
+
+    // Split, resize, respawn in the same holder, and kill the split pane.
+    t.run(&["split-window", "-h", "-t", "h:0.0"]);
+    t.wait_prompt("h:0.1");
+    t.run(&["resize-pane", "-t", "h:0.0", "-x", "30"]);
+    let width: u16 = t
+        .run(&["display-message", "-p", "-t", "h:0.0", "#{pane_width}"])
+        .trim()
+        .parse()
+        .unwrap();
+    assert_eq!(width, 30);
+
+    #[cfg(unix)]
+    let respawn_cmd = ["/bin/sh", "-c", "echo holder-respawned; exec sleep 30"];
+    #[cfg(windows)]
+    let respawn_cmd = [
+        "cmd.exe",
+        "/d",
+        "/c",
+        "echo holder-respawned& ping -n 30 127.0.0.1 >NUL",
+    ];
+    let mut respawn = vec!["respawn-pane", "-k", "-t", "h:0.1"];
+    respawn.extend(respawn_cmd);
+    t.run(&respawn);
+    t.wait_run(
+        &["capture-pane", "-p", "-t", "h:0.1"],
+        "holder-respawned",
+        |o| o.lines().any(|l| l.trim() == "holder-respawned"),
+    );
+
+    t.run(&["kill-pane", "-t", "h:0.1"]);
+    let panes = t.run(&["list-panes", "-t", "h", "-F", "#{pane_id}"]);
+    assert_eq!(panes.lines().count(), 1, "expected 1 pane left:\n{panes}");
+
+    t.run(&["kill-server"]);
+
+    // Verify all holder sockets in this test's private directory are gone.
+    #[cfg(unix)]
+    {
+        let sock_root = t.dir.path().join("sock");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let leftover: Vec<_> = std::fs::read_dir(&sock_root)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .flat_map(|e| std::fs::read_dir(e.path()).into_iter().flatten().flatten())
+                .filter(|e| e.file_name().to_string_lossy().starts_with("h-"))
+                .collect();
+            if leftover.is_empty() {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "leftover holder sockets after kill-server: {leftover:?}"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}

@@ -173,7 +173,7 @@ pub fn refresh_commands(srv: &mut Server) {
         let Some(p) = srv.panes.get(&id) else {
             continue;
         };
-        if let Some(cmd) = processes.foreground_command(&p.pty) {
+        if let Some(cmd) = p.pty.foreground_command_with(&processes) {
             srv.commands.insert(id, cmd);
         }
     }

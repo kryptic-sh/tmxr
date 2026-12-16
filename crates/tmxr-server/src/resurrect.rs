@@ -149,7 +149,7 @@ pub fn dir(endpoint: &Endpoint) -> Result<PathBuf, String> {
 pub fn foreground(srv: &Server, pane: PaneId) -> Option<String> {
     srv.panes
         .get(&pane)
-        .and_then(|p| tmxr_term::process::foreground_command(&p.pty))
+        .and_then(|p| p.pty.foreground_command())
         .or_else(|| srv.commands.get(&pane).cloned())
 }
 
@@ -160,11 +160,7 @@ fn saved_args(srv: &Server, pane: PaneId, command: &str) -> Vec<String> {
     if !srv.cfg.resurrect.restore_args.iter().any(|c| c == command) {
         return Vec::new();
     }
-    let Some(argv) = srv
-        .panes
-        .get(&pane)
-        .and_then(|p| tmxr_term::process::foreground_args(&p.pty))
-    else {
+    let Some(argv) = srv.panes.get(&pane).and_then(|p| p.pty.foreground_args()) else {
         return Vec::new();
     };
     match argv.split_first() {
@@ -191,7 +187,7 @@ fn saved_program(srv: &Server, pane: PaneId) -> Option<(String, Vec<String>)> {
         argv.get_or_init(|| {
             srv.panes
                 .get(&pane)
-                .and_then(|p| tmxr_term::process::foreground_args(&p.pty))
+                .and_then(|p| p.pty.foreground_args())
                 .filter(|a| {
                     a.first()
                         .is_some_and(|p| program_name(p).eq_ignore_ascii_case(&name))

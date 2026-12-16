@@ -192,6 +192,12 @@ set-titles-string = "#{?#{!=:#{pane_title},#{host}},#{pane_title},#S:#W}"
 # Who may open the server's socket or pipe, read when it starts: "owner", or
 # "users" for every local user, of whom `server-access` admits those it names.
 socket-access = "owner"
+# tmxr's: run each pane in a detached holder process (`tmxr __holder`) so
+# panes can outlive the server across restarts (off by default).
+pane-holders = false
+# tmxr's: seconds an orphaned pane holder waits before ending its program;
+# 0 (or "") waits forever.
+pane-holder-timeout = 0
 update-environment = [
   "DISPLAY",
   "SSH_ASKPASS",
