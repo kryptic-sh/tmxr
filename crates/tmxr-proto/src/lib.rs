@@ -7,6 +7,7 @@
 //! with one [`ServerMsg::CommandResult`]. See `docs/plan/03-protocol.md`.
 
 pub mod codec;
+pub mod holder;
 pub mod socket;
 
 use serde::{Deserialize, Serialize};

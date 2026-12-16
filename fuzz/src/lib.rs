@@ -12,6 +12,9 @@ use std::path::PathBuf;
 use tmxr_command::format::{Context, LoopItem, LoopKind, NameKind, expand};
 use tmxr_command::tokenize::{join_args, tokenize, tokenize_lines};
 use tmxr_command::{BindKey, Key};
+use tmxr_proto::holder::{
+    FromHolder, HOLDER_MAGIC, HOLDER_PROTOCOL_VERSION, ToHolder, read_holder_msg,
+};
 use tmxr_proto::{ClientMsg, ServerMsg, read_msg};
 use tmxr_server::layout;
 use tmxr_term::dcs::DcsSplitter;
@@ -32,6 +35,7 @@ pub type Target = fn(&[u8]);
 /// Every target, by name, as `fuzz_targets/` and the replay test know them.
 pub const TARGETS: &[(&str, Target)] = &[
     ("proto_frame", proto_frame),
+    ("holder_frame", holder_frame),
     ("tmxr_env", tmxr_env),
     ("command_line", command_line),
     ("format_expand", format_expand),
@@ -100,6 +104,28 @@ pub fn proto_frame(data: &[u8]) {
     frame.extend_from_slice(data);
     let _ = read_msg::<_, ClientMsg>(&mut frame.as_slice());
     let _ = read_msg::<_, ServerMsg>(&mut frame.as_slice());
+}
+
+/// The holder frame codec, both directions: any bytes read as messages or
+/// an error, and reading stops (a message or an error each time, never a
+/// loop that consumes nothing). The bytes are also read as the body of one
+/// well-formed v1 frame, so the message decoder is reached without the
+/// fuzzer first having to find the magic, version and length that match.
+pub fn holder_frame(data: &[u8]) {
+    let mut r = data;
+    while let Ok(Some(_)) = read_holder_msg::<_, ToHolder>(&mut r) {}
+    let mut r = data;
+    while let Ok(Some(_)) = read_holder_msg::<_, FromHolder>(&mut r) {}
+    let Ok(len) = u32::try_from(data.len()) else {
+        return;
+    };
+    let mut frame = Vec::with_capacity(10 + data.len());
+    frame.extend_from_slice(&HOLDER_MAGIC);
+    frame.extend_from_slice(&HOLDER_PROTOCOL_VERSION.to_le_bytes());
+    frame.extend_from_slice(&len.to_le_bytes());
+    frame.extend_from_slice(data);
+    let _ = read_holder_msg::<_, ToHolder>(&mut frame.as_slice());
+    let _ = read_holder_msg::<_, FromHolder>(&mut frame.as_slice());
 }
 
 /// `$TMXR`: anything parses or is refused; what parses names a path that

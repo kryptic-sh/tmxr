@@ -34,6 +34,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "holder_frame"
+path = "fuzz_targets/holder_frame.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "tmxr_env"
 path = "fuzz_targets/tmxr_env.rs"
 test = false
