@@ -20,6 +20,7 @@ pub const NAMES: &[&str] = &[
     "buffer_sample",
     "buffer_size",
     "client_activity",
+    "client_colours",
     "client_created",
     "client_flags",
     "client_height",
@@ -83,6 +84,7 @@ pub const NAMES: &[&str] = &[
     "pane_dead_time",
     "pane_fg",
     "pane_flags",
+    "pane_floating_flag",
     "pane_format",
     "pane_height",
     "pane_id",
@@ -192,14 +194,15 @@ pub const NAMES: &[&str] = &[
     "wrap_flag",
 ];
 
-/// tmux 3.6's default `choose-buffer` format, as its `#{buffer_mode_format}`.
+/// tmux 3.8's default `choose-buffer` format, as its `#{buffer_mode_format}`.
 const BUFFER_MODE_FORMAT: &str = "#{t/p:buffer_created}: #{buffer_sample}";
 
-/// tmux 3.6's default `choose-client` format (`#{client_mode_format}`).
-const CLIENT_MODE_FORMAT: &str = "#{t/p:client_activity}: session #{session_name}";
+/// tmux 3.8's default `choose-client` format (`#{client_mode_format}`).
+const CLIENT_MODE_FORMAT: &str =
+    "#[fg=themelightgrey]#{t/p:client_activity}: session #[default]#{session_name}";
 
-/// tmux 3.6's default `choose-tree` format (`#{tree_mode_format}`).
-const TREE_MODE_FORMAT: &str = "#{?pane_format,#{?pane_marked,#[reverse],}#{pane_current_command}#{?pane_active,*,}#{?pane_marked,M,}#{?#{&&:#{pane_title},#{!=:#{pane_title},#{host_short}}},: \"#{pane_title}\",},window_format,#{?window_marked_flag,#[reverse],}#{window_name}#{window_flags}#{?#{&&:#{==:#{window_panes},1},#{&&:#{pane_title},#{!=:#{pane_title},#{host_short}}}},: \"#{pane_title}\",},#{session_windows} windows#{?session_grouped, (group #{session_group}: #{session_group_list}),}#{?session_attached, (attached),}}";
+/// tmux 3.8's default `choose-tree` format (`#{tree_mode_format}`).
+const TREE_MODE_FORMAT: &str = "#{?pane_format,#{?pane_marked,#[fg=thememagenta],}#{?pane_floating_flag,#[underscore],}#{pane_current_command}#[fg=themelightgrey]#{pane_flags}#{?#{&&:#{pane_title},#{!=:#{pane_title},#{host_short}}},: \"#{pane_title}\",},window_format,#{?window_marked_flag,#[fg=thememagenta],}#{window_name}#[fg=themelightgrey]#{window_flags}#{?#{&&:#{==:#{window_panes},1},#{&&:#{pane_title},#{!=:#{pane_title},#{host_short}}}},: \"#{pane_title}\",},#[fg=themelightgrey]#{session_windows} windows#{?session_grouped, (group #{session_group}: #{session_group_list}),}#{?session_attached, (attached),}}";
 
 /// tmux's cell width in pixels for a terminal that reports none.
 const CELL_WIDTH_PIXELS: u32 = 16;
@@ -630,6 +633,19 @@ impl<'a> Context for Vars<'a> {
             "client_flags" => client_flags(srv.clients.get(&self.client?)?),
             "client_readonly" => flag(srv.clients.get(&self.client?)?.read_only()),
             "client_width" => att?.cols.to_string(),
+            "client_colours" => {
+                use crate::backend::ColourDepth;
+                let depth = att?
+                    .term
+                    .as_ref()
+                    .map_or(ColourDepth::TrueColour, |t| t.backend().depth());
+                match depth {
+                    ColourDepth::TrueColour | ColourDepth::Colours256 => "256",
+                    ColourDepth::Colours16 => "16",
+                    ColourDepth::None => "0",
+                }
+                .to_owned()
+            }
             "client_created" => epoch(srv.clients.get(&self.client?)?.created),
             // The users the server and the client run as: a uid on Unix, a
             // SID on Windows, and that user's name.
@@ -955,6 +971,10 @@ impl<'a> Context for Vars<'a> {
             }
             .to_owned(),
             "pane_format" => flag(self.kind == Kind::Pane),
+            "pane_floating_flag" => {
+                pane?;
+                "0".to_owned()
+            }
             "window_format" => flag(self.kind == Kind::Window),
             "session_format" => flag(self.kind == Kind::Session),
             // The pane's default colours, as tmux's tty_default_colours.

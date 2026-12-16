@@ -80,7 +80,7 @@ const DEFAULT_KEY_FORMAT: &str =
 
 /// A picker over `items`, each row's key (if any) shown before it in
 /// brackets, the brackets padded to the longest, as tmux's mode tree.
-fn keyed(title: &'static str, items: Vec<(Item, Option<String>)>) -> PickerOverlay {
+fn keyed(title: &'static str, items: Vec<(Item, Option<String>)>, styled: bool) -> PickerOverlay {
     let width = items
         .iter()
         .filter_map(|(_, k)| k.as_ref())
@@ -102,7 +102,7 @@ fn keyed(title: &'static str, items: Vec<(Item, Option<String>)>) -> PickerOverl
             item
         })
         .collect();
-    let mut picker = PickerOverlay::new(title, items);
+    let mut picker = PickerOverlay::new(title, items, styled);
     picker.keys = keys;
     picker
 }
@@ -409,7 +409,7 @@ impl Overlay {
                 (item, choose.key(&vars, line))
             })
             .collect();
-        let mut picker = keyed("sessions", items);
+        let mut picker = keyed("sessions", items, choose.format.is_some());
         if choose.reorders() {
             picker.select(sessions.iter().position(|s| Some(s.id) == current));
         }
@@ -499,7 +499,7 @@ impl Overlay {
                 (item, choose.key(&vars, line))
             })
             .collect();
-        let mut picker = keyed("windows", items);
+        let mut picker = keyed("windows", items, choose.format.is_some());
         if choose.reorders() {
             picker.select(rows.iter().position(|(s, idx, _)| is_current(s, *idx)));
         }
@@ -565,7 +565,7 @@ impl Overlay {
                 Some((item, choose.key(&vars_of(c), line)))
             })
             .collect();
-        Self::Picker(Box::new(keyed("clients", items)))
+        Self::Picker(Box::new(keyed("clients", items, choose.format.is_some())))
     }
 
     /// The paste buffers, newest first; Enter pastes one into the pane.
@@ -621,7 +621,7 @@ impl Overlay {
                 (item, choose.key(&context(b), line))
             })
             .collect();
-        Self::Picker(Box::new(keyed("buffers", items)))
+        Self::Picker(Box::new(keyed("buffers", items, choose.format.is_some())))
     }
 
     /// `customize-mode`: every option and key bind, as the command that sets
@@ -656,6 +656,7 @@ impl Overlay {
             "customize",
             items,
             query,
+            false,
         )))
     }
 
@@ -742,6 +743,21 @@ impl Overlay {
             }
             _ => false,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_picker(labels: Vec<String>, styled: bool) -> Self {
+        let items = labels
+            .into_iter()
+            .enumerate()
+            .map(|(i, label)| picker::Item {
+                matches: label.clone(),
+                label,
+                target: picker::Target::Buffer(format!("b{i}")),
+                lead: 0,
+            })
+            .collect();
+        Self::Picker(Box::new(PickerOverlay::new("test", items, styled)))
     }
 }
 
@@ -899,7 +915,7 @@ mod tests {
         let mut mru = vec!["main", "work", "dots"];
         current_first(&mut mru, |s| *s == "main");
         assert_eq!(mru, ["main", "work", "dots"]);
-        let o = PickerOverlay::new("sessions", items(&mru));
+        let o = PickerOverlay::new("sessions", items(&mru), false);
         assert_eq!(mru[o.picker.selected], "work");
         // The current session is not always the most recent (another client
         // switched since); it still goes first and keeps the rest in order.
@@ -924,7 +940,7 @@ mod tests {
                 (item, Some(i.to_string()))
             })
             .collect();
-        let mut o = Overlay::Picker(Box::new(keyed("sessions", rows)));
+        let mut o = Overlay::Picker(Box::new(keyed("sessions", rows, false)));
         for c in ['i', 'w', 'k'] {
             o.key(&k(KeyCode::Char(c)));
         }
@@ -973,6 +989,7 @@ mod tests {
             Overlay::Picker(Box::new(PickerOverlay::new(
                 "sessions",
                 items(&["main", "work", "dots"]),
+                false,
             )))
         };
         let query = |o: &Overlay| {
@@ -1032,7 +1049,11 @@ mod tests {
 
     #[test]
     fn a_picker_query_takes_the_character_a_shifted_key_types() {
-        let mut o = Overlay::Picker(Box::new(PickerOverlay::new("sessions", items(&["main"]))));
+        let mut o = Overlay::Picker(Box::new(PickerOverlay::new(
+            "sessions",
+            items(&["main"]),
+            false,
+        )));
         o.key(&k(KeyCode::Char('i')));
         // Shift+a as a terminal reports it, and Shift+1 as the Windows
         // console does: the key on its base layout, the symbol shifted.

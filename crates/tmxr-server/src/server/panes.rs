@@ -789,8 +789,20 @@ impl Server {
     /// holding its window that said it (window_get_bg_client).
     fn pane_colour(&self, pid: PaneId, fg: bool) -> Option<u32> {
         let colours = crate::render::pane_default_colours(self, pid);
-        let own = match if fg { colours.fg } else { colours.bg } {
-            None | Some(tmxr_command::format::Colour::Default) => None,
+        let client = self.clients.iter().find_map(|(&id, c)| {
+            let window = self.panes.get(&pid)?.window;
+            let s = self.sessions.get(&c.att.as_ref()?.session)?;
+            s.index_of(window).map(|_| id)
+        });
+        let theme = crate::render::ThemeColours::resolve(
+            self,
+            &crate::vars::Vars::for_pane(self, Some(pid), client),
+        );
+        let resolved = if fg { colours.fg } else { colours.bg }.map(|c| theme.resolve_colour(c));
+        let own = match resolved {
+            None
+            | Some(tmxr_command::format::Colour::Default)
+            | Some(tmxr_command::format::Colour::Theme(_)) => None,
             Some(tmxr_command::format::Colour::Indexed(n)) => {
                 Some(tmxr_command::colour::indexed(n))
             }

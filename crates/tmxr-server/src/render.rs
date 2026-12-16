@@ -78,22 +78,98 @@ impl StatusRanges {
     }
 }
 
-fn colour(c: Colour) -> Color {
-    match c {
-        Colour::Default => Color::Reset,
+/// Resolved colours for tmux 3.8's ten theme names (`themeblack` …
+/// `thememagenta`) for one client/frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ThemeColours([Colour; 10]);
+
+impl ThemeColours {
+    /// The ANSI fallback palette used when `theme` is `terminal` or when no
+    /// server context is available.
+    pub(crate) const fn ansi() -> Self {
+        use format::ThemeColour as T;
+        Self([
+            T::Black.ansi_fallback(),
+            T::White.ansi_fallback(),
+            T::LightGrey.ansi_fallback(),
+            T::DarkGrey.ansi_fallback(),
+            T::Green.ansi_fallback(),
+            T::Yellow.ansi_fallback(),
+            T::Red.ansi_fallback(),
+            T::Blue.ansi_fallback(),
+            T::Cyan.ansi_fallback(),
+            T::Magenta.ansi_fallback(),
+        ])
+    }
+
+    /// Resolve all ten theme colours for `vars` from `srv.cfg.theme` and the
+    /// `dark-theme-*` / `light-theme-*` options.
+    pub(crate) fn resolve(srv: &Server, vars: &Vars<'_>) -> Self {
+        use tmxr_config::Theme;
+        let palette = match srv.cfg.theme {
+            Theme::Terminal => return Self::ansi(),
+            Theme::Light => &srv.cfg.light_theme,
+            Theme::Dark => &srv.cfg.dark_theme,
+            Theme::Detect => {
+                let is_light = vars
+                    .client
+                    .and_then(|id| srv.clients.get(&id))
+                    .and_then(|c| c.theme)
+                    == Some(ttyr::event::ColorScheme::Light);
+                if is_light {
+                    &srv.cfg.light_theme
+                } else {
+                    &srv.cfg.dark_theme
+                }
+            }
+        };
+        let mut out = Self::ansi().0;
+        for tc in format::ThemeColour::ALL {
+            if let Some(spec) = palette.get(tc.option_suffix()) {
+                let expanded = format::expand(spec, vars);
+                if let Some(c) = format::parse_colour(&expanded)
+                    && !matches!(c, Colour::Theme(_))
+                {
+                    out[tc.index()] = c;
+                }
+            }
+        }
+        Self(out)
+    }
+
+    /// Replace a [`Colour::Theme`] with its resolved concrete colour.
+    pub(crate) fn resolve_colour(&self, c: Colour) -> Colour {
+        match c {
+            Colour::Theme(tc) => self.0[tc.index()],
+            other => other,
+        }
+    }
+}
+
+fn colour(c: Colour, theme: &ThemeColours) -> Color {
+    match theme.resolve_colour(c) {
+        Colour::Default | Colour::Theme(_) => Color::Reset,
         Colour::Indexed(i) => Color::Indexed(i),
         Colour::Rgb(r, g, b) => Color::Rgb(r, g, b),
     }
 }
 
-/// Apply a parsed tmux style on top of `base`.
+/// Apply a parsed tmux style on top of `base`, using ANSI fallbacks for
+/// theme colours.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn apply(base: Style, s: &format::Style) -> Style {
+    apply_themed(base, s, &ThemeColours::ansi())
+}
+
+/// Apply a parsed tmux style on top of `base`, resolving theme colours
+/// against `theme`.
+pub(crate) fn apply_themed(base: Style, s: &format::Style, theme: &ThemeColours) -> Style {
     let mut out = base;
     if let Some(fg) = s.fg {
-        out = out.fg(colour(fg));
+        out = out.fg(colour(fg, theme));
     }
     if let Some(bg) = s.bg {
-        out = out.bg(colour(bg));
+        out = out.bg(colour(bg, theme));
     }
     for (flag, m) in [
         (s.bold, Modifier::BOLD),
@@ -118,7 +194,8 @@ pub(crate) fn apply(base: Style, s: &format::Style) -> Style {
 fn style_option(spec: &str, vars: &Vars<'_>) -> Style {
     let mut s = format::Style::default();
     s.apply(&format::expand(spec, vars));
-    apply(Style::default(), &s)
+    let theme = ThemeColours::resolve(vars.srv, vars);
+    apply_themed(Style::default(), &s, &theme)
 }
 
 /// Draw expanded, styled text at (`x`, `y`) without passing `max_x`.
@@ -131,12 +208,25 @@ pub(crate) fn draw_runs(
     base: Style,
     text: &str,
 ) -> u16 {
+    draw_runs_themed(buf, x, y, max_x, base, text, &ThemeColours::ansi())
+}
+
+/// [`draw_runs`] resolving `themeblack`…`thememagenta` against `theme`.
+pub(crate) fn draw_runs_themed(
+    buf: &mut Buffer,
+    x: u16,
+    y: u16,
+    max_x: u16,
+    base: Style,
+    text: &str,
+    theme: &ThemeColours,
+) -> u16 {
     let mut x = x;
     for (st, chunk) in format::styled(text) {
         if x >= max_x {
             break;
         }
-        let style = apply(base, &st);
+        let style = apply_themed(base, &st, theme);
         let (nx, _) = buf.set_stringn(x, y, &chunk, usize::from(max_x - x), style);
         x = nx;
     }
@@ -147,12 +237,13 @@ pub(crate) fn draw_runs(
 /// the border drawn with `lines` in `style`, and `title` on the top border
 /// from its third cell in the same style (its `#[…]` styles applied),
 /// centred there for `#[align=centre]`.
-pub(crate) fn draw_box(
+pub(crate) fn draw_box_themed(
     buf: &mut Buffer,
     area: Rect,
     lines: crate::overlay::Lines,
     style: Style,
     title: &str,
+    theme: &ThemeColours,
 ) {
     Block::default()
         .borders(Borders::ALL)
@@ -169,7 +260,7 @@ pub(crate) fn draw_box(
     } else {
         left
     };
-    draw_runs(buf, x, area.y, right, style, title);
+    draw_runs_themed(buf, x, area.y, right, style, title, theme);
 }
 
 /// Display width of expanded, styled text.
@@ -257,7 +348,18 @@ pub fn cursor_colour(srv: &Server, id: ClientId) -> Option<u32> {
         .emu
         .shown()
         .cursor_colour()
-        .or_else(|| tmxr_command::colour::rgb(&srv.pane_options(pane).cursor_colour))
+        .or_else(|| {
+            let spec = &srv.pane_options(pane).cursor_colour;
+            tmxr_command::colour::rgb(spec).or_else(|| {
+                let tc = format::ThemeColour::parse(spec)?;
+                let vars = Vars::for_pane(srv, Some(pane), Some(id));
+                match ThemeColours::resolve(srv, &vars).resolve_colour(Colour::Theme(tc)) {
+                    Colour::Rgb(r, g, b) => Some(u32::from_be_bytes([0, r, g, b])),
+                    Colour::Indexed(n) => Some(tmxr_command::colour::indexed(n)),
+                    Colour::Default | Colour::Theme(_) => None,
+                }
+            })
+        })
 }
 
 /// The cursor shape client `id` shows, as DECSCUSR's `Ps`: what the
@@ -432,6 +534,7 @@ fn draw_window(
     let options = srv.window_options(wid);
     let border = style_option(&options.pane_border_style, &vars);
     let active_border = style_option(&options.pane_active_border_style, &vars);
+    let theme = ThemeColours::resolve(srv, &vars);
     let copy = PaneStyles {
         selection: style_option(&options.copy_mode_selection_style, &vars),
         matched: style_option(&options.copy_mode_match_style, &vars),
@@ -441,6 +544,7 @@ fn draw_window(
         position_format: options.copy_mode_position_format.clone(),
         clock: style_option(&format!("fg={}", options.clock_mode_colour), &vars),
         clock_style: options.clock_mode_style,
+        theme,
     };
     let w = win.cols.min(cols);
     let h = win.rows.min(rows);
@@ -629,7 +733,15 @@ fn draw_window(
             let end = (cell.x + cell.w).min(w);
             if x < end {
                 // Laid out as tmux's format_draw, over the border line.
-                crate::format_draw::draw_at(buf, (x, y), end - x, style, &text, false);
+                crate::format_draw::draw_at_themed(
+                    buf,
+                    (x, y),
+                    end - x,
+                    style,
+                    &text,
+                    false,
+                    &theme,
+                );
             }
         }
     }
@@ -741,6 +853,7 @@ struct PaneStyles {
     position_format: String,
     clock: Style,
     clock_style: tmxr_config::ClockModeStyle,
+    theme: ThemeColours,
 }
 
 fn draw_pane(
@@ -755,7 +868,7 @@ fn draw_pane(
     let pane = srv.panes.get(&pid)?;
     let w = r.w.min(max.width.saturating_sub(r.x));
     let h = r.h.min(max.height.saturating_sub(r.y));
-    let base = pane_default_style(srv, pid);
+    let base = pane_default_style(srv, pid, &copy.theme);
     if pane.clock {
         draw_clock(buf, Rect::new(r.x, r.y, w, h), copy.clock, copy.clock_style);
         return None;
@@ -847,7 +960,15 @@ fn draw_pane(
             n => format!("#[align=right](repeat) {n}"),
         };
         if !text.is_empty() {
-            crate::format_draw::draw_at(buf, (r.x, r.y), w, copy.position, &text, false);
+            crate::format_draw::draw_at_themed(
+                buf,
+                (r.x, r.y),
+                w,
+                copy.position,
+                &text,
+                false,
+                &copy.theme,
+            );
         }
         return None;
     }
@@ -858,10 +979,10 @@ fn draw_pane(
 /// tmux's tty_default_colours: `window-active-style`'s for its window's
 /// active pane, where that sets a colour, else `window-style`'s. Only the
 /// foreground and background.
-fn pane_default_style(srv: &Server, pid: PaneId) -> Style {
+fn pane_default_style(srv: &Server, pid: PaneId, theme: &ThemeColours) -> Style {
     let colours = pane_default_colours(srv, pid);
-    let fg = colours.fg.map(colour);
-    let bg = colours.bg.map(colour);
+    let fg = colours.fg.map(|c| colour(c, theme));
+    let bg = colours.bg.map(|c| colour(c, theme));
     Style {
         fg,
         bg,
@@ -1020,6 +1141,7 @@ fn draw_status(srv: &Server, id: ClientId, buf: &mut Buffer, cols: u16, rows: u1
         }
     }
     let base = style_option(&spec, &vars);
+    let theme = ThemeColours::resolve(srv, &vars);
     // The lines after the first, each its status-format item expanded and
     // laid out as tmux's format_draw; they stay under a message or prompt.
     let item = |line: u16| {
@@ -1029,21 +1151,23 @@ fn draw_status(srv: &Server, id: ClientId, buf: &mut Buffer, cols: u16, rows: u1
     };
     for line in 1..lines {
         let text = format::expand_time(item(line), &vars);
-        crate::format_draw::draw(buf, y + line, cols, base, &text);
+        crate::format_draw::draw_themed(buf, y + line, cols, base, &text, &theme);
     }
     clear_row(buf, y, cols, base);
 
     // A message or prompt takes message-line's line (the last there is if
     // fewer), as tmux's: over the first, it is all that line shows.
     let ask_row = y + opts.message_line.line().min(lines.saturating_sub(1));
-    if draw_ask(buf, att, &opts, &vars, ask_row, cols) && ask_row == y {
+    if draw_ask(buf, att, &opts, &vars, &theme, ask_row, cols) && ask_row == y {
         return ranges;
     }
 
     // The first line drawn from its format, tmux's default unless set, its
     // clicks from its ranges.
     let text = format::expand_time(item(0), &vars);
-    status_ranges(&crate::format_draw::draw(buf, y, cols, base, &text))
+    status_ranges(&crate::format_draw::draw_themed(
+        buf, y, cols, base, &text, &theme,
+    ))
 }
 
 /// `row` cleared to blanks in `style`.
@@ -1111,6 +1235,7 @@ fn draw_ask(
     att: &crate::server::Attached,
     opts: &tmxr_config::SessionOptions,
     vars: &Vars<'_>,
+    theme: &ThemeColours,
     row: u16,
     cols: u16,
 ) -> bool {
@@ -1130,7 +1255,7 @@ fn draw_ask(
         _ => return false,
     };
     if styled {
-        crate::format_draw::draw(buf, row, cols, style, &text);
+        crate::format_draw::draw_themed(buf, row, cols, style, &text, theme);
     } else {
         clear_row(buf, row, cols, style);
         buf.set_stringn(0, row, &text, usize::from(cols), style);
@@ -1199,6 +1324,7 @@ fn draw_overlay(
     let att = srv.clients.get(&id)?.att.as_ref()?;
     let vars = Vars::for_pane(srv, None, Some(id));
     let opts = srv.client_window_options(id);
+    let theme = ThemeColours::resolve(srv, &vars);
     let mode_style = style_option(&opts.mode_style, &vars);
     let border = style_option(&opts.pane_active_border_style, &vars);
     let (top, y) = window_rows(srv, att, rows);
@@ -1232,7 +1358,7 @@ fn draw_overlay(
                     row.saturating_sub(h)
                 };
                 menu.at = Some((word_x.saturating_sub(2), top_row));
-                menu.draw(buf, cols, rows, menu_styles(&menu.look));
+                menu.draw_themed(buf, cols, rows, menu_styles(&menu.look), &theme);
             }
             let y = status_row(srv, att, rows);
             Some(Position::new(x, y))
@@ -1280,9 +1406,11 @@ fn draw_overlay(
             }
             None
         }
-        Overlay::Picker(p) => draw_picker(srv, p, buf, cols, (top, y), border, mode_style),
+        Overlay::Picker(p) => {
+            draw_picker(srv, p, buf, cols, (top, y), (border, mode_style), &theme)
+        }
         Overlay::Menu(m) => {
-            m.draw(buf, cols, rows, menu_styles(&m.look));
+            m.draw_themed(buf, cols, rows, menu_styles(&m.look), &theme);
             None
         }
         Overlay::Popup(p) => {
@@ -1292,7 +1420,7 @@ fn draw_overlay(
             if p.border {
                 let lines = p.look.lines.unwrap_or_default();
                 let style = look(&p.look.border_style, &opts.popup_border_style);
-                draw_box(buf, area, lines, style, &p.title);
+                draw_box_themed(buf, area, lines, style, &p.title, &theme);
             }
             let inner = p.inner().intersection(area);
             let cursor = draw_screen(&p.emu, buf, inner, Style::default(), links);
@@ -1470,8 +1598,8 @@ fn draw_picker(
     buf: &mut Buffer,
     cols: u16,
     window: (u16, u16),
-    border: Style,
-    mode_style: Style,
+    (border, mode_style): (Style, Style),
+    theme: &ThemeColours,
 ) -> Option<Position> {
     let picker = &p.picker;
     let layout = PickerLayout::new(srv, p, cols, window);
@@ -1512,20 +1640,55 @@ fn draw_picker(
             Style::default()
         };
         let news = p.news_at(&label);
-        let spans: Vec<Span> = label
-            .chars()
-            .enumerate()
-            .map(|(ci, ch)| {
-                let st = if hits.contains(&ci) {
-                    base.patch(highlight)
-                } else if news == Some(ci) {
-                    base.fg(Color::Green).add_modifier(Modifier::BOLD)
-                } else {
-                    base
-                };
-                Span::styled(ch.to_string(), st)
-            })
-            .collect();
+        let spans: Vec<Span> = if p.styled {
+            let mut current = base;
+            let mut ci = 0usize;
+            let mut out = Vec::new();
+            for piece in format::draw_pieces(&label) {
+                match piece {
+                    format::Piece::Style(spec) => {
+                        for item in spec.split([',', ' ']).filter(|s| !s.is_empty()) {
+                            if item == "default" || item == "none" {
+                                current = base;
+                            } else {
+                                let mut s = format::Style::default();
+                                s.apply(item);
+                                current = apply_themed(current, &s, theme);
+                            }
+                        }
+                    }
+                    format::Piece::Text(chunk) => {
+                        for ch in chunk.chars() {
+                            let st = if hits.contains(&ci) {
+                                base.patch(highlight)
+                            } else if news == Some(ci) {
+                                base.fg(Color::Green).add_modifier(Modifier::BOLD)
+                            } else {
+                                current
+                            };
+                            out.push(Span::styled(ch.to_string(), st));
+                            ci += 1;
+                        }
+                    }
+                }
+            }
+            out
+        } else {
+            label
+                .chars()
+                .enumerate()
+                .map(|(ci, ch)| {
+                    let st = if hits.contains(&ci) {
+                        base.patch(highlight)
+                    } else if news == Some(ci) {
+                        base.fg(Color::Green).add_modifier(Modifier::BOLD)
+                    } else {
+                        base
+                    };
+                    Span::styled(ch.to_string(), st)
+                })
+                .collect()
+        };
         if selected {
             buf.set_style(Rect::new(inner.x, row, inner.width, 1), mode_style);
         }
@@ -1754,5 +1917,173 @@ mod tests {
         // Available width of 1 column with a wide char under cursor: does not advance past cursor.
         let p = make_prompt(":", "あいう", 1);
         assert_eq!(prompt_view(&p, 2), (1, ":".into(), 1));
+    }
+
+    #[test]
+    fn theme_colours_resolve_detect_light_dark_and_terminal() {
+        let (mut srv, _rx) = crate::server::testing::attached(false);
+        let cid = 1;
+        let mut term = ratatui::Terminal::new(crate::backend::AnsiBackend::new(80, 24)).unwrap();
+        term.backend_mut()
+            .set_depth(crate::backend::ColourDepth::TrueColour);
+        srv.clients
+            .get_mut(&cid)
+            .unwrap()
+            .att
+            .as_mut()
+            .unwrap()
+            .term = Some(term);
+
+        let vars = Vars::for_pane(&srv, None, Some(cid));
+        // detect with unknown client theme defaults to dark-theme-* (256+ colours -> gray70).
+        let dark = ThemeColours::resolve(&srv, &vars);
+        assert_eq!(
+            dark.resolve_colour(Colour::Theme(format::ThemeColour::LightGrey)),
+            format::parse_colour("gray70").unwrap()
+        );
+
+        // detect with light client theme uses light-theme-* (256+ colours -> gray80).
+        srv.clients.get_mut(&cid).unwrap().theme = Some(ttyr::event::ColorScheme::Light);
+        let light = ThemeColours::resolve(&srv, &Vars::for_pane(&srv, None, Some(cid)));
+        assert_eq!(
+            light.resolve_colour(Colour::Theme(format::ThemeColour::LightGrey)),
+            format::parse_colour("gray80").unwrap()
+        );
+
+        // terminal mode uses ANSI fallbacks regardless of client theme.
+        srv.cfg.theme = tmxr_config::Theme::Terminal;
+        let ansi = ThemeColours::resolve(&srv, &Vars::for_pane(&srv, None, Some(cid)));
+        assert_eq!(
+            ansi.resolve_colour(Colour::Theme(format::ThemeColour::LightGrey)),
+            Colour::Indexed(7)
+        );
+        assert_eq!(
+            ansi.resolve_colour(Colour::Theme(format::ThemeColour::Red)),
+            Colour::Indexed(1)
+        );
+
+        // Forced dark mode overrides light client theme; 16-colour terminal falls back to `white`.
+        srv.cfg.theme = tmxr_config::Theme::Dark;
+        srv.clients
+            .get_mut(&cid)
+            .unwrap()
+            .att
+            .as_mut()
+            .unwrap()
+            .term
+            .as_mut()
+            .unwrap()
+            .backend_mut()
+            .set_depth(crate::backend::ColourDepth::Colours16);
+        let dark16 = ThemeColours::resolve(&srv, &Vars::for_pane(&srv, None, Some(cid)));
+        assert_eq!(
+            dark16.resolve_colour(Colour::Theme(format::ThemeColour::LightGrey)),
+            Colour::Indexed(7)
+        );
+    }
+
+    #[test]
+    fn picker_renders_inline_styles_with_theme_colours() {
+        let (srv, _rx) = crate::server::testing::with_client(None);
+        let picker = crate::overlay::Overlay::test_picker(
+            vec![
+                "#[fg=themelightgrey]first #[default]item".into(),
+                "#[fg=thememagenta]marked".into(),
+            ],
+            true,
+        );
+        let Overlay::Picker(p) = picker else {
+            unreachable!()
+        };
+        let mut buf = Buffer::empty(Rect::new(0, 0, 60, 12));
+        let mut theme_arr = ThemeColours::ansi().0;
+        theme_arr[format::ThemeColour::LightGrey.index()] = Colour::Rgb(0xb3, 0xb3, 0xb3);
+        theme_arr[format::ThemeColour::Magenta.index()] = Colour::Rgb(0x93, 0x70, 0xdb);
+        let theme = ThemeColours(theme_arr);
+        let mode_style = Style::default().fg(Color::Black).bg(Color::Yellow);
+        draw_picker(
+            &srv,
+            &p,
+            &mut buf,
+            60,
+            (0, 11),
+            (Style::default().fg(Color::Blue), mode_style),
+            &theme,
+        );
+
+        // Extract visible text from the buffer and verify no literal `#[` was drawn.
+        let mut lines = Vec::new();
+        for y in 0..12 {
+            let line: String = (0..60).map(|x| buf[(x, y)].symbol()).collect();
+            lines.push(line);
+        }
+        let all = lines.join("\n");
+        assert!(all.contains("first item"), "row 0 text missing:\n{all}");
+        assert!(all.contains("marked"), "row 1 text missing:\n{all}");
+        assert!(
+            !all.contains("#["),
+            "literal style directive leaked:\n{all}"
+        );
+
+        // Row 0 is selected: `first ` has fg=themelightgrey on mode_style bg,
+        // while `item` after `#[default]` returns to mode_style fg+bg.
+        let (y0, x0) = lines
+            .iter()
+            .enumerate()
+            .find_map(|(y, l)| l.find("first item").map(|x| (y as u16, x as u16)))
+            .unwrap();
+        assert_eq!(buf[(x0, y0)].fg, Color::Rgb(0xb3, 0xb3, 0xb3));
+        assert_eq!(buf[(x0, y0)].bg, Color::Yellow);
+        assert_eq!(buf[(x0 + 6, y0)].fg, Color::Black);
+        assert_eq!(buf[(x0 + 6, y0)].bg, Color::Yellow);
+
+        // Row 1 is unselected: `marked` has fg=thememagenta.
+        let (y1, x1) = lines
+            .iter()
+            .enumerate()
+            .find_map(|(y, l)| l.find("marked").map(|x| (y as u16, x as u16)))
+            .unwrap();
+        assert_eq!(buf[(x1, y1)].fg, Color::Rgb(0x93, 0x70, 0xdb));
+    }
+
+    #[test]
+    fn picker_preserves_literal_directives_when_unstyled() {
+        let (srv, _rx) = crate::server::testing::with_client(None);
+        let picker = crate::overlay::Overlay::test_picker(
+            vec![
+                "option pane-border-format #[reverse]##".into(),
+                "buf0: #[derive(Debug)] #[unclosed".into(),
+            ],
+            false,
+        );
+        let Overlay::Picker(p) = picker else {
+            unreachable!()
+        };
+        let mut buf = Buffer::empty(Rect::new(0, 0, 60, 12));
+        draw_picker(
+            &srv,
+            &p,
+            &mut buf,
+            60,
+            (0, 11),
+            (
+                Style::default().fg(Color::Blue),
+                Style::default().fg(Color::Black).bg(Color::Yellow),
+            ),
+            &ThemeColours::ansi(),
+        );
+
+        let all: String = (0..12)
+            .map(|y| (0..60).map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            all.contains("option pane-border-format #[reverse]##"),
+            "literal option line mangled:\n{all}"
+        );
+        assert!(
+            all.contains("buf0: #[derive(Debug)] #[unclosed"),
+            "literal buffer preview mangled:\n{all}"
+        );
     }
 }

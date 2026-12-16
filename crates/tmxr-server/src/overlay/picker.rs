@@ -53,6 +53,7 @@ pub(super) fn current_first<T>(sessions: &mut [T], is_current: impl Fn(&T) -> bo
 struct Source {
     title: &'static str,
     items: Vec<Item>,
+    styled: bool,
 }
 
 impl PickerLogic for Source {
@@ -73,10 +74,22 @@ impl PickerLogic for Source {
     }
 
     /// The query's matches in the label, past its lead: the picker's own
-    /// positions are in the match text, which is not the label.
+    /// positions are in the match text, which is not the label. When
+    /// `self.styled`, strip `#[…]` style directives so matches and indices
+    /// refer to visible text.
     fn label_match_positions(&self, idx: usize, query: &str, label: &str) -> Option<Vec<usize>> {
         let lead = self.items[idx].lead;
-        let shown: String = label.chars().skip(lead).collect();
+        let visible;
+        let text = if self.styled {
+            visible = tmxr_command::format::styled(label)
+                .into_iter()
+                .map(|(_, chunk)| chunk)
+                .collect::<String>();
+            visible.as_str()
+        } else {
+            label
+        };
+        let shown: String = text.chars().skip(lead).collect();
         Some(
             hjkl_picker::score(&shown, query).map_or_else(Vec::new, |(_, at)| {
                 at.into_iter().map(|i| i + lead).collect()
@@ -129,6 +142,9 @@ pub struct PickerOverlay {
     pub(super) keys: Vec<(String, Target)>,
     /// The command that opens this picker again, rows made afresh.
     pub reopen: Option<String>,
+    /// Whether row labels carry `#[…]` inline style directives (format-driven
+    /// pickers) rather than literal text (`customize-mode`, default buffers).
+    pub styled: bool,
 }
 
 /// What the highlighted picker row would show, for the preview.
@@ -141,18 +157,27 @@ pub enum Previewed {
 }
 
 impl PickerOverlay {
-    pub(super) fn new(title: &'static str, items: Vec<Item>) -> Self {
-        Self::with_query(title, items, "")
+    pub(super) fn new(title: &'static str, items: Vec<Item>, styled: bool) -> Self {
+        Self::with_query(title, items, "", styled)
     }
 
     /// A picker that opens already filtered by `query`.
-    pub(super) fn with_query(title: &'static str, items: Vec<Item>, query: &str) -> Self {
+    pub(super) fn with_query(
+        title: &'static str,
+        items: Vec<Item>,
+        query: &str,
+        styled: bool,
+    ) -> Self {
         let many = items.len() > 1 && title == "sessions";
         let rows = items
             .iter()
             .map(|i| (i.label.clone(), i.target.clone(), i.lead))
             .collect();
-        let mut picker = Picker::new(Box::new(Source { title, items }));
+        let mut picker = Picker::new(Box::new(Source {
+            title,
+            items,
+            styled,
+        }));
         if !query.is_empty() {
             picker.query.set_text(query);
             picker.query.enter_insert_at_end();
@@ -170,6 +195,7 @@ impl PickerOverlay {
             no_confirm: false,
             keys: Vec::new(),
             reopen: None,
+            styled,
         }
     }
 

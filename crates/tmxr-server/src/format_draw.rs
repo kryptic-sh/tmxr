@@ -137,7 +137,11 @@ enum ListState {
 
 /// `text` split into runs over `base`, the style `#[fill=…]` gives the rest
 /// of the line, and where the list goes, as tmux's format_draw sorts them.
-fn runs(text: &str, base: Style) -> (Vec<Run>, Option<Style>, ListLayout) {
+fn runs(
+    text: &str,
+    base: Style,
+    theme: &crate::render::ThemeColours,
+) -> (Vec<Run>, Option<Style>, ListLayout) {
     let mut runs = Vec::new();
     let (mut current, mut default) = (base, base);
     let mut align = Align::Default;
@@ -200,11 +204,11 @@ fn runs(text: &str, base: Style) -> (Vec<Run>, Option<Style>, ListLayout) {
                     } else if let Some(c) = item.strip_prefix("fill=") {
                         let mut s = format::Style::default();
                         s.apply(&format!("bg={c}"));
-                        fill = Some(crate::render::apply(base, &s));
+                        fill = Some(crate::render::apply_themed(base, &s, theme));
                     } else {
                         let mut s = format::Style::default();
                         s.apply(item);
-                        current = crate::render::apply(current, &s);
+                        current = crate::render::apply_themed(current, &s, theme);
                     }
                 }
             }
@@ -406,22 +410,64 @@ pub fn draw(
     base: Style,
     text: &str,
 ) -> Vec<(u16, u16, Range)> {
-    draw_at(buf, (0, y), cols, base, text, true)
+    draw_at_themed(
+        buf,
+        (0, y),
+        cols,
+        base,
+        text,
+        true,
+        &crate::render::ThemeColours::ansi(),
+    )
+}
+
+/// [`draw`] resolving `themeblack`…`thememagenta` against `theme`.
+pub(crate) fn draw_themed(
+    buf: &mut Buffer,
+    y: u16,
+    cols: u16,
+    base: Style,
+    text: &str,
+    theme: &crate::render::ThemeColours,
+) -> Vec<(u16, u16, Range)> {
+    draw_at_themed(buf, (0, y), cols, base, text, true, theme)
 }
 
 /// [`draw`] in `cols` cells from `(x, y)`. With `clear` the cells are
 /// blanked in `base` first, as tmux clears a status line; without it only
 /// the text is drawn, over what is there (a pane's border line), unless a
 /// `#[fill=…]` paints the rest, as tmux's format_draw does.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn draw_at(
+    buf: &mut Buffer,
+    pos: (u16, u16),
+    cols: u16,
+    base: Style,
+    text: &str,
+    clear: bool,
+) -> Vec<(u16, u16, Range)> {
+    draw_at_themed(
+        buf,
+        pos,
+        cols,
+        base,
+        text,
+        clear,
+        &crate::render::ThemeColours::ansi(),
+    )
+}
+
+/// [`draw_at`] resolving `themeblack`…`thememagenta` against `theme`.
+pub(crate) fn draw_at_themed(
     buf: &mut Buffer,
     (x0, y): (u16, u16),
     cols: u16,
     base: Style,
     text: &str,
     clear: bool,
+    theme: &crate::render::ThemeColours,
 ) -> Vec<(u16, u16, Range)> {
-    let (runs, fill, layout) = runs(text, base);
+    let (runs, fill, layout) = runs(text, base, theme);
     if clear || fill.is_some() {
         let line = fill.unwrap_or(base);
         buf.set_style(Rect::new(x0, y, cols, 1), line);
@@ -700,6 +746,7 @@ mod tests {
         let (runs, _, _) = runs(
             "#[fg=red]a#[push-default]#[fg=green]b#[default]c#[pop-default]#[default]d",
             base,
+            &crate::render::ThemeColours::ansi(),
         );
         let fg: Vec<_> = runs.iter().map(|r| r.style.fg).collect();
         assert_eq!(fg, [Some(RED), Some(GREEN), Some(RED), None]);

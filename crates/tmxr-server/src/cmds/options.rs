@@ -241,6 +241,7 @@ fn set_option(srv: &mut Server, ctx: &Ctx, p: &Parsed) -> Res {
                 ));
             }
         },
+        "theme" => c.theme = tmxr_config::Theme::parse(need()?)?,
         "copy-command" => need()?.clone_into(&mut c.copy_command),
         "editor" => need()?.clone_into(&mut c.editor),
         "history-file" => need()?.clone_into(&mut c.history_file),
@@ -249,7 +250,19 @@ fn set_option(srv: &mut Server, ctx: &Ctx, p: &Parsed) -> Res {
                 "socket-access is read when the server starts: set it in the config file".into(),
             );
         }
-        _ => return Err(format!("invalid option: {name}")),
+        _ => {
+            if let Some(suffix) = name.strip_prefix("dark-theme-")
+                && let Some(slot) = c.dark_theme.get_mut(suffix)
+            {
+                need()?.clone_into(slot);
+            } else if let Some(suffix) = name.strip_prefix("light-theme-")
+                && let Some(slot) = c.light_theme.get_mut(suffix)
+            {
+                need()?.clone_into(slot);
+            } else {
+                return Err(format!("invalid option: {name}"));
+            }
+        }
     }
     match name {
         "rgb-colour" | "glyphs" => srv.apply_client_terminals(),
@@ -311,6 +324,16 @@ pub const SERVER_OPTIONS: &[&str] = &[
     "buffer-limit",
     "client-away-time",
     "copy-command",
+    "dark-theme-black",
+    "dark-theme-blue",
+    "dark-theme-cyan",
+    "dark-theme-dark-grey",
+    "dark-theme-green",
+    "dark-theme-light-grey",
+    "dark-theme-magenta",
+    "dark-theme-red",
+    "dark-theme-white",
+    "dark-theme-yellow",
     "default-terminal",
     "editor",
     "escape-time",
@@ -322,6 +345,16 @@ pub const SERVER_OPTIONS: &[&str] = &[
     "glyphs",
     "history-file",
     "kitty-keys",
+    "light-theme-black",
+    "light-theme-blue",
+    "light-theme-cyan",
+    "light-theme-dark-grey",
+    "light-theme-green",
+    "light-theme-light-grey",
+    "light-theme-magenta",
+    "light-theme-red",
+    "light-theme-white",
+    "light-theme-yellow",
     "message-limit",
     "prefix-timeout",
     "prompt-history-limit",
@@ -329,6 +362,7 @@ pub const SERVER_OPTIONS: &[&str] = &[
     "set-clipboard",
     "socket-access",
     "terminal-features",
+    "theme",
     "windows-proper-hostname",
 ];
 
@@ -409,9 +443,29 @@ pub fn server_option(srv: &Server, name: &str) -> Option<String> {
 /// quotes them.
 const STRING_SERVER_OPTIONS: &[&str] = &[
     "copy-command",
+    "dark-theme-black",
+    "dark-theme-blue",
+    "dark-theme-cyan",
+    "dark-theme-dark-grey",
+    "dark-theme-green",
+    "dark-theme-light-grey",
+    "dark-theme-magenta",
+    "dark-theme-red",
+    "dark-theme-white",
+    "dark-theme-yellow",
     "default-terminal",
     "editor",
     "history-file",
+    "light-theme-black",
+    "light-theme-blue",
+    "light-theme-cyan",
+    "light-theme-dark-grey",
+    "light-theme-green",
+    "light-theme-light-grey",
+    "light-theme-magenta",
+    "light-theme-red",
+    "light-theme-white",
+    "light-theme-yellow",
     "terminal-features",
 ];
 
@@ -437,11 +491,19 @@ fn config_option(c: &tmxr_config::Config, name: &str) -> Option<String> {
         "prompt-history-limit" => c.prompt_history_limit.to_string(),
         "glyphs" => c.glyphs.clone(),
         "rgb-colour" => c.rgb_colour.clone(),
+        "theme" => c.theme.as_str().to_owned(),
         "set-clipboard" => c.set_clipboard.clone(),
         "socket-access" => c.socket_access.clone(),
         // The items joined by spaces, as tmux's `options_to_string`.
         "terminal-features" => c.terminal_features.show(),
-        _ => return None,
+        _ => {
+            if let Some(suffix) = name.strip_prefix("dark-theme-") {
+                c.dark_theme.get(suffix)?.to_owned()
+            } else {
+                let suffix = name.strip_prefix("light-theme-")?;
+                c.light_theme.get(suffix)?.to_owned()
+            }
+        }
     })
 }
 
@@ -642,5 +704,40 @@ mod tests {
         assert_eq!(run(&mut srv, "show -sv terminal-features").unwrap(), "");
         run(&mut srv, "set -su terminal-features").unwrap();
         assert_eq!(run(&mut srv, "show -s terminal-features").unwrap(), tmux);
+    }
+
+    #[test]
+    fn theme_and_palette_options_set_show_and_unset() {
+        let (mut srv, _) = crate::server::testing::with_client(None);
+        assert_eq!(run(&mut srv, "show -s theme").unwrap(), "theme detect\n");
+        assert_eq!(
+            run(&mut srv, "show -s dark-theme-black").unwrap(),
+            "dark-theme-black \"#{?#{e|>=:#{client_colours},256},gray5,black}\"\n"
+        );
+        for value in ["terminal", "light", "dark", "detect"] {
+            run(&mut srv, &format!("set -s theme {value}")).unwrap();
+            assert_eq!(
+                run(&mut srv, "show -sv theme").unwrap(),
+                format!("{value}\n")
+            );
+        }
+        assert!(run(&mut srv, "set -s theme ansi").is_err());
+
+        run(&mut srv, "set -s dark-theme-red '#ff1122'").unwrap();
+        assert_eq!(
+            run(&mut srv, "show -sv dark-theme-red").unwrap(),
+            "#ff1122\n"
+        );
+        run(&mut srv, "set -su dark-theme-red").unwrap();
+        assert_eq!(
+            run(&mut srv, "show -sv dark-theme-red").unwrap(),
+            "#{?#{e|>=:#{client_colours},256},indianred,red}\n"
+        );
+
+        run(&mut srv, "set -s light-theme-light-grey grey80").unwrap();
+        assert_eq!(
+            run(&mut srv, "show -sv light-theme-light-grey").unwrap(),
+            "grey80\n"
+        );
     }
 }

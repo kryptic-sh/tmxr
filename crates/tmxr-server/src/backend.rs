@@ -252,6 +252,10 @@ impl AnsiBackend {
         self.depth = depth;
     }
 
+    pub const fn depth(&self) -> ColourDepth {
+        self.depth
+    }
+
     /// The glyphs to send (`glyphs`).
     pub fn set_glyphs(&mut self, glyphs: Glyphs) {
         self.glyphs = glyphs;

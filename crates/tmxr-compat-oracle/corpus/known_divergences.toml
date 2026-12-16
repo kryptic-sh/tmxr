@@ -99,21 +99,6 @@ steps = [{ sleep = 0.5 }, { run = "send-keys -t o M-S-h S-a" }, { sleep = 0.5 }]
 checks = [{ command = "capture-pane -p -t o" }]
 
 [[cases]]
-name = "mode_formats_as_tmux"
-# tmux 3.8: theme colours in the defaults (from formats.toml)
-# 3.8's mode formats colour their text with theme colours (themelightgrey and
-# the rest), which tmxr does not have yet; its pickers would show the #[…]
-# as text. Kept until themes are (see the backlog).
-steps = [{ run = "new-window -d -t o:1 -n second" }]
-checks = [
-  { command = "display -p '#{buffer_mode_format}'" },
-  { command = "display -p '#{client_mode_format}'" },
-  { command = "display -p '#{tree_mode_format}'" },
-  { command = "display -p -t o '#{W:#{E:tree_mode_format}|}'" },
-  { command = "display -p '#{S:#{E:tree_mode_format}|}'" },
-]
-
-[[cases]]
 name = "command_prompt_tab_completes_as_tmux"
 # tmux 3.8: no Tab completion menu and no target prompt types (prompt.c); kept for now, the owner's call (from keys.toml)
 attach = true

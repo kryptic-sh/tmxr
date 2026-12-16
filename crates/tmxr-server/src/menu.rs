@@ -278,19 +278,32 @@ impl Menu {
 
     /// Draw the menu (see [`Menu::rect`]): items in `base`, the selected one
     /// in `selected`, the border in `border`.
-    pub fn draw(
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn draw(&self, buf: &mut Buffer, cols: u16, rows: u16, styles: (Style, Style, Style)) {
+        self.draw_themed(
+            buf,
+            cols,
+            rows,
+            styles,
+            &crate::render::ThemeColours::ansi(),
+        );
+    }
+
+    /// [`Self::draw`] resolving `themeblack`…`thememagenta` against `theme`.
+    pub(crate) fn draw_themed(
         &self,
         buf: &mut Buffer,
         cols: u16,
         rows: u16,
         (base, border, selected): (Style, Style, Style),
+        theme: &crate::render::ThemeColours,
     ) {
         let area = self.rect(cols, rows);
         Clear.render(area, buf);
         buf.set_style(area, base);
         // Without lines tmux still keeps the border's cells, and the title.
         let lines = self.look.lines.unwrap_or(Lines::Padded);
-        crate::render::draw_box(buf, area, lines, border, &self.title);
+        crate::render::draw_box_themed(buf, area, lines, border, &self.title, theme);
         let inner = Block::default().borders(Borders::ALL).inner(area);
         for (row, item) in self
             .items
@@ -316,7 +329,15 @@ impl Menu {
             buf.set_style(Rect::new(inner.x, y, inner.width, 1), style);
             // tmux applies an item's `#[…]` styles (its pane menu
             // underlines the word it offers).
-            crate::render::draw_runs(buf, inner.x + 1, y, inner.x + inner.width, style, &name);
+            crate::render::draw_runs_themed(
+                buf,
+                inner.x + 1,
+                y,
+                inner.x + inner.width,
+                style,
+                &name,
+                theme,
+            );
             let kw = u16::try_from(key.chars().count()).unwrap_or(0);
             if kw + 2 < inner.width {
                 buf.set_stringn(

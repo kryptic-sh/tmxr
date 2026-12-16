@@ -83,6 +83,12 @@ pub struct Config {
     /// ASCII ones of the same width, or what each client's `TERM` and locale
     /// say it can draw.
     pub glyphs: String,
+    /// `theme`: `detect`, `terminal`, `light` or `dark` (tmux 3.8).
+    pub theme: Theme,
+    /// `dark-theme-*`: colour formats for the dark theme palette.
+    pub dark_theme: ThemePalette,
+    /// `light-theme-*`: colour formats for the light theme palette.
+    pub light_theme: ThemePalette,
     /// Shell command `copy-pipe` sends the copied text to when it names none.
     pub copy_command: String,
     /// `editor`: what edits a paste buffer (`choose-buffer`'s `e`).
@@ -159,6 +165,27 @@ struct File {
     set_clipboard: String,
     rgb_colour: String,
     glyphs: String,
+    theme: Theme,
+    dark_theme_black: String,
+    dark_theme_white: String,
+    dark_theme_light_grey: String,
+    dark_theme_dark_grey: String,
+    dark_theme_green: String,
+    dark_theme_yellow: String,
+    dark_theme_red: String,
+    dark_theme_blue: String,
+    dark_theme_cyan: String,
+    dark_theme_magenta: String,
+    light_theme_black: String,
+    light_theme_white: String,
+    light_theme_light_grey: String,
+    light_theme_dark_grey: String,
+    light_theme_green: String,
+    light_theme_yellow: String,
+    light_theme_red: String,
+    light_theme_blue: String,
+    light_theme_cyan: String,
+    light_theme_magenta: String,
     allow_passthrough: bool,
     allow_rename: bool,
     allow_set_title: bool,
@@ -361,6 +388,31 @@ impl From<File> for Config {
             set_clipboard: f.set_clipboard,
             rgb_colour: f.rgb_colour,
             glyphs: f.glyphs,
+            theme: f.theme,
+            dark_theme: ThemePalette {
+                black: f.dark_theme_black,
+                white: f.dark_theme_white,
+                light_grey: f.dark_theme_light_grey,
+                dark_grey: f.dark_theme_dark_grey,
+                green: f.dark_theme_green,
+                yellow: f.dark_theme_yellow,
+                red: f.dark_theme_red,
+                blue: f.dark_theme_blue,
+                cyan: f.dark_theme_cyan,
+                magenta: f.dark_theme_magenta,
+            },
+            light_theme: ThemePalette {
+                black: f.light_theme_black,
+                white: f.light_theme_white,
+                light_grey: f.light_theme_light_grey,
+                dark_grey: f.light_theme_dark_grey,
+                green: f.light_theme_green,
+                yellow: f.light_theme_yellow,
+                red: f.light_theme_red,
+                blue: f.light_theme_blue,
+                cyan: f.light_theme_cyan,
+                magenta: f.light_theme_magenta,
+            },
             copy_command: f.copy_command,
             editor: if f.editor.is_empty() {
                 default_editor()
@@ -383,6 +435,91 @@ impl From<File> for Config {
                 })
                 .collect(),
         }
+    }
+}
+
+/// tmux 3.8's `theme` server option.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Theme {
+    Detect,
+    Terminal,
+    Light,
+    Dark,
+}
+
+impl Theme {
+    pub fn parse(s: &str) -> Result<Self, String> {
+        match s {
+            "detect" => Ok(Self::Detect),
+            "terminal" => Ok(Self::Terminal),
+            "light" => Ok(Self::Light),
+            "dark" => Ok(Self::Dark),
+            _ => Err(format!(
+                "theme: unknown value: {s} (detect, terminal, light or dark)"
+            )),
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Detect => "detect",
+            Self::Terminal => "terminal",
+            Self::Light => "light",
+            Self::Dark => "dark",
+        }
+    }
+}
+
+/// The ten colour formats for one theme (`dark-theme-*` or `light-theme-*`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThemePalette {
+    pub black: String,
+    pub white: String,
+    pub light_grey: String,
+    pub dark_grey: String,
+    pub green: String,
+    pub yellow: String,
+    pub red: String,
+    pub blue: String,
+    pub cyan: String,
+    pub magenta: String,
+}
+
+impl ThemePalette {
+    /// Look up one of the ten colours by its option suffix (`black`,
+    /// `light-grey`, …).
+    pub fn get(&self, suffix: &str) -> Option<&str> {
+        Some(match suffix {
+            "black" => &self.black,
+            "white" => &self.white,
+            "light-grey" => &self.light_grey,
+            "dark-grey" => &self.dark_grey,
+            "green" => &self.green,
+            "yellow" => &self.yellow,
+            "red" => &self.red,
+            "blue" => &self.blue,
+            "cyan" => &self.cyan,
+            "magenta" => &self.magenta,
+            _ => return None,
+        })
+    }
+
+    /// Mutable lookup by option suffix (`black`, `light-grey`, …).
+    pub fn get_mut(&mut self, suffix: &str) -> Option<&mut String> {
+        Some(match suffix {
+            "black" => &mut self.black,
+            "white" => &mut self.white,
+            "light-grey" => &mut self.light_grey,
+            "dark-grey" => &mut self.dark_grey,
+            "green" => &mut self.green,
+            "yellow" => &mut self.yellow,
+            "red" => &mut self.red,
+            "blue" => &mut self.blue,
+            "cyan" => &mut self.cyan,
+            "magenta" => &mut self.magenta,
+            _ => return None,
+        })
     }
 }
 
@@ -917,11 +1054,28 @@ impl Config {
             "set-clipboard" => self.set_clipboard.clone_from(&from.set_clipboard),
             "rgb-colour" => self.rgb_colour.clone_from(&from.rgb_colour),
             "glyphs" => self.glyphs.clone_from(&from.glyphs),
+            "theme" => self.theme = from.theme,
             "copy-command" => self.copy_command.clone_from(&from.copy_command),
             "editor" => self.editor.clone_from(&from.editor),
             "history-file" => self.history_file.clone_from(&from.history_file),
             "socket-access" => self.socket_access.clone_from(&from.socket_access),
             _ => {
+                if let Some(suffix) = name.strip_prefix("dark-theme-")
+                    && let (Some(dst), Some(src)) =
+                        (self.dark_theme.get_mut(suffix), from.dark_theme.get(suffix))
+                {
+                    src.clone_into(dst);
+                    return true;
+                }
+                if let Some(suffix) = name.strip_prefix("light-theme-")
+                    && let (Some(dst), Some(src)) = (
+                        self.light_theme.get_mut(suffix),
+                        from.light_theme.get(suffix),
+                    )
+                {
+                    src.clone_into(dst);
+                    return true;
+                }
                 return self.session.copy_from(&from.session, name)
                     || self.window.copy_from(&from.window, name);
             }
@@ -1605,5 +1759,46 @@ client-attached = "display-message hi"
         std::fs::write(&path, "nonsense = 1\n").unwrap();
         let err = load(Some(&path)).unwrap_err().to_string();
         assert!(err.contains("nonsense"), "{err}");
+    }
+
+    #[test]
+    fn theme_options_default_and_override() {
+        let cfg = defaults();
+        assert_eq!(cfg.theme, Theme::Detect);
+        assert_eq!(
+            cfg.dark_theme.black,
+            "#{?#{e|>=:#{client_colours},256},gray5,black}"
+        );
+        assert_eq!(
+            cfg.light_theme.magenta,
+            "#{?#{e|>=:#{client_colours},256},purple4,magenta}"
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            r##"
+theme = "light"
+dark-theme-red = "#ff0000"
+light-theme-blue = "steelblue"
+"##,
+        )
+        .unwrap();
+        let (over, sets, _) = load_file(&path).unwrap();
+        assert_eq!(over.theme, Theme::Light);
+        assert_eq!(over.dark_theme.red, "#ff0000");
+        assert_eq!(over.light_theme.blue, "steelblue");
+        assert!(sets.options.contains(&"theme".to_owned()));
+        assert!(sets.options.contains(&"dark-theme-red".to_owned()));
+        assert!(sets.options.contains(&"light-theme-blue".to_owned()));
+
+        let mut merged = defaults();
+        assert!(merged.copy_option(&over, "theme"));
+        assert!(merged.copy_option(&over, "dark-theme-red"));
+        assert!(merged.copy_option(&over, "light-theme-blue"));
+        assert_eq!(merged.theme, Theme::Light);
+        assert_eq!(merged.dark_theme.red, "#ff0000");
+        assert_eq!(merged.light_theme.blue, "steelblue");
     }
 }

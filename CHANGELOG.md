@@ -8,6 +8,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **tmux 3.8 themes (`themeblack`…`thememagenta`, `theme`, `dark-theme-*`,
+  `light-theme-*`) and picker `#[…]` rendering.** Added `Colour::Theme` /
+  `ThemeColour` in `tmxr-command` for all ten tmux 3.8 theme colour names, the
+  `theme` (`detect`, `terminal`, `light`, `dark`) and `dark-theme-*` /
+  `light-theme-*` server options in `tmxr-config` and `tmxr-server` (with
+  `#{client_colours}` and `#{pane_floating_flag}`), client-aware theme colour
+  resolution in the renderer, inline `#[…]` style rendering in picker rows
+  (`draw_picker`), and tmux 3.8's `#{tree_mode_format}` and
+  `#{client_mode_format}` (`mode_formats_as_tmux` moved back to `formats.toml`).
 - **tmux 3.8 `pane-scrollbars auto-hide` and `pane-scrollbars-timeout`.** Added
   `auto-hide` to `pane-scrollbars` (`off`, `modal`, `on`, `auto-hide`) and the
   window option `pane-scrollbars-timeout` (default `500` ms). Overlay scrollbars

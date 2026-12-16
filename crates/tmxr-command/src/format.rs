@@ -1434,6 +1434,120 @@ fn quote_shell(s: &str) -> String {
     out
 }
 
+/// One of tmux 3.8's ten theme colours (`themeblack` … `thememagenta`),
+/// resolved against the server's `theme` and `dark-theme-*` / `light-theme-*`
+/// options (or ANSI fallback when `theme` is `terminal`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThemeColour {
+    Black,
+    White,
+    LightGrey,
+    DarkGrey,
+    Green,
+    Yellow,
+    Red,
+    Blue,
+    Cyan,
+    Magenta,
+}
+
+impl ThemeColour {
+    /// All ten theme colours, indexed by [`Self::index`].
+    pub const ALL: [Self; 10] = [
+        Self::Black,
+        Self::White,
+        Self::LightGrey,
+        Self::DarkGrey,
+        Self::Green,
+        Self::Yellow,
+        Self::Red,
+        Self::Blue,
+        Self::Cyan,
+        Self::Magenta,
+    ];
+
+    /// Parse one of tmux 3.8's ten `theme*` colour names.
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "themeblack" => Self::Black,
+            "themewhite" => Self::White,
+            "themelightgrey" => Self::LightGrey,
+            "themedarkgrey" => Self::DarkGrey,
+            "themegreen" => Self::Green,
+            "themeyellow" => Self::Yellow,
+            "themered" => Self::Red,
+            "themeblue" => Self::Blue,
+            "themecyan" => Self::Cyan,
+            "thememagenta" => Self::Magenta,
+            _ => return None,
+        })
+    }
+
+    /// Position in [`Self::ALL`].
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Black => 0,
+            Self::White => 1,
+            Self::LightGrey => 2,
+            Self::DarkGrey => 3,
+            Self::Green => 4,
+            Self::Yellow => 5,
+            Self::Red => 6,
+            Self::Blue => 7,
+            Self::Cyan => 8,
+            Self::Magenta => 9,
+        }
+    }
+
+    /// The tmux colour name (`themeblack`, …).
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Black => "themeblack",
+            Self::White => "themewhite",
+            Self::LightGrey => "themelightgrey",
+            Self::DarkGrey => "themedarkgrey",
+            Self::Green => "themegreen",
+            Self::Yellow => "themeyellow",
+            Self::Red => "themered",
+            Self::Blue => "themeblue",
+            Self::Cyan => "themecyan",
+            Self::Magenta => "thememagenta",
+        }
+    }
+
+    /// The suffix after `dark-theme-` / `light-theme-` in the server option
+    /// name (`black`, `light-grey`, …).
+    pub const fn option_suffix(self) -> &'static str {
+        match self {
+            Self::Black => "black",
+            Self::White => "white",
+            Self::LightGrey => "light-grey",
+            Self::DarkGrey => "dark-grey",
+            Self::Green => "green",
+            Self::Yellow => "yellow",
+            Self::Red => "red",
+            Self::Blue => "blue",
+            Self::Cyan => "cyan",
+            Self::Magenta => "magenta",
+        }
+    }
+
+    /// The ANSI colour used when `theme` is `terminal` (or when a theme
+    /// option's value does not name a concrete colour).
+    pub const fn ansi_fallback(self) -> Colour {
+        Colour::Indexed(match self {
+            Self::Black | Self::DarkGrey => 0,
+            Self::Red => 1,
+            Self::Green => 2,
+            Self::Yellow => 3,
+            Self::Blue => 4,
+            Self::Magenta => 5,
+            Self::Cyan => 6,
+            Self::White | Self::LightGrey => 7,
+        })
+    }
+}
+
 /// A colour in a `#[…]` style.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Colour {
@@ -1441,11 +1555,14 @@ pub enum Colour {
     /// 0–255 palette index (`colour123`, `red` = 1, `brightred` = 9).
     Indexed(u8),
     Rgb(u8, u8, u8),
+    /// One of tmux 3.8's ten theme colours (`themeblack` … `thememagenta`).
+    Theme(ThemeColour),
 }
 
 /// A colour as tmux's colour_tostring names it: `default`, the eight names
-/// and their `bright` forms for 0 to 15, `colourN` above, `#rrggbb`. (tmux
-/// also says `colour1` for one given that way; tmxr keeps no difference.)
+/// and their `bright` forms for 0 to 15, `colourN` above, `#rrggbb`, or a
+/// theme colour name. (tmux also says `colour1` for one given that way;
+/// tmxr keeps no difference.)
 pub fn colour_name(c: Colour) -> String {
     const NAMES: [&str; 8] = [
         "black", "red", "green", "yellow", "blue", "magenta", "cyan", "white",
@@ -1456,6 +1573,7 @@ pub fn colour_name(c: Colour) -> String {
         Colour::Indexed(i @ 8..=15) => format!("bright{}", NAMES[usize::from(i - 8)]),
         Colour::Indexed(i) => format!("colour{i}"),
         Colour::Rgb(r, g, b) => format!("#{r:02x}{g:02x}{b:02x}"),
+        Colour::Theme(t) => t.name().to_owned(),
     }
 }
 
@@ -1550,6 +1668,9 @@ pub fn parse_colour(s: &str) -> Option<Colour> {
         .and_then(|b| NAMES.iter().position(|n| *n == b))
     {
         return Some(Colour::Indexed(i as u8 + 8));
+    }
+    if let Some(theme) = ThemeColour::parse(s) {
+        return Some(Colour::Theme(theme));
     }
     crate::colour::named(s).map(|v| Colour::Rgb((v >> 16) as u8, (v >> 8) as u8, v as u8))
 }
@@ -2064,6 +2185,70 @@ mod tests {
         );
         assert_eq!(parse_colour("brightred"), Some(Colour::Indexed(9)));
         assert_eq!(parse_colour("nope"), None);
+    }
+
+    #[test]
+    fn theme_colours_parse_and_round_trip() {
+        let cases = [
+            ("themeblack", ThemeColour::Black, 0),
+            ("themewhite", ThemeColour::White, 7),
+            ("themelightgrey", ThemeColour::LightGrey, 7),
+            ("themedarkgrey", ThemeColour::DarkGrey, 0),
+            ("themegreen", ThemeColour::Green, 2),
+            ("themeyellow", ThemeColour::Yellow, 3),
+            ("themered", ThemeColour::Red, 1),
+            ("themeblue", ThemeColour::Blue, 4),
+            ("themecyan", ThemeColour::Cyan, 6),
+            ("thememagenta", ThemeColour::Magenta, 5),
+        ];
+        assert_eq!(cases.len(), ThemeColour::ALL.len());
+        for (i, (name, tc, ansi)) in cases.into_iter().enumerate() {
+            assert_eq!(ThemeColour::ALL[i], tc);
+            assert_eq!(tc.index(), i);
+            assert_eq!(parse_colour(name), Some(Colour::Theme(tc)));
+            assert_eq!(colour_name(Colour::Theme(tc)), name);
+            assert_eq!(tc.ansi_fallback(), Colour::Indexed(ansi));
+        }
+        // tmux 3.8 rejects American spellings of grey.
+        assert_eq!(parse_colour("themelightgray"), None);
+        assert_eq!(parse_colour("themedarkgray"), None);
+
+        let runs = styled("#[fg=themelightgrey,bg=themedarkgrey]hi#[default]!");
+        assert_eq!(runs.len(), 2);
+        assert_eq!(runs[0].0.fg, Some(Colour::Theme(ThemeColour::LightGrey)));
+        assert_eq!(runs[0].0.bg, Some(Colour::Theme(ThemeColour::DarkGrey)));
+        assert_eq!(runs[0].1, "hi");
+        assert_eq!(runs[1].0.fg, Some(Colour::Default));
+        assert_eq!(runs[1].1, "!");
+
+        // Every colour name tmux 3.8's default dark/light theme options use
+        // parses cleanly.
+        for name in [
+            "gray5",
+            "gray90",
+            "gray70",
+            "gray15",
+            "yellowgreen",
+            "darkgoldenrod",
+            "indianred",
+            "skyblue3",
+            "cadetblue",
+            "mediumpurple",
+            "gray95",
+            "gray10",
+            "gray80",
+            "gray45",
+            "seagreen",
+            "indianred4",
+            "steelblue",
+            "darkcyan",
+            "purple4",
+        ] {
+            assert!(
+                matches!(parse_colour(name), Some(Colour::Rgb(..))),
+                "expected {name} to parse as RGB"
+            );
+        }
     }
 
     #[test]

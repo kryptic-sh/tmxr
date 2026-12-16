@@ -89,6 +89,29 @@ rgb-colour = "auto"
 # content alike are redrawn as ASCII of the same width. "unicode" and "ascii"
 # decide for every client.
 glyphs = "auto"
+# tmux 3.8's theme setting ("detect", "terminal", "light", or "dark") and its
+# ten dark and light palette colours (`themeblack` … `thememagenta`).
+theme = "detect"
+dark-theme-black = "#{?#{e|>=:#{client_colours},256},gray5,black}"
+dark-theme-white = "#{?#{e|>=:#{client_colours},256},gray90,white}"
+dark-theme-light-grey = "#{?#{e|>=:#{client_colours},256},gray70,white}"
+dark-theme-dark-grey = "#{?#{e|>=:#{client_colours},256},gray15,black}"
+dark-theme-green = "#{?#{e|>=:#{client_colours},256},yellowgreen,green}"
+dark-theme-yellow = "#{?#{e|>=:#{client_colours},256},darkgoldenrod,yellow}"
+dark-theme-red = "#{?#{e|>=:#{client_colours},256},indianred,red}"
+dark-theme-blue = "#{?#{e|>=:#{client_colours},256},skyblue3,blue}"
+dark-theme-cyan = "#{?#{e|>=:#{client_colours},256},cadetblue,cyan}"
+dark-theme-magenta = "#{?#{e|>=:#{client_colours},256},mediumpurple,magenta}"
+light-theme-black = "#{?#{e|>=:#{client_colours},256},gray95,black}"
+light-theme-white = "#{?#{e|>=:#{client_colours},256},gray10,white}"
+light-theme-light-grey = "#{?#{e|>=:#{client_colours},256},gray80,white}"
+light-theme-dark-grey = "#{?#{e|>=:#{client_colours},256},gray45,black}"
+light-theme-green = "#{?#{e|>=:#{client_colours},256},seagreen,green}"
+light-theme-yellow = "#{?#{e|>=:#{client_colours},256},darkgoldenrod,yellow}"
+light-theme-red = "#{?#{e|>=:#{client_colours},256},indianred4,red}"
+light-theme-blue = "#{?#{e|>=:#{client_colours},256},steelblue,blue}"
+light-theme-cyan = "#{?#{e|>=:#{client_colours},256},darkcyan,cyan}"
+light-theme-magenta = "#{?#{e|>=:#{client_colours},256},purple4,magenta}"
 # tmux.conf: set -g allow-passthrough on
 allow-passthrough = true
 # tmux's default: programs may not rename their window.

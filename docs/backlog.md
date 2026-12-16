@@ -173,20 +173,7 @@ presets, most of `vars.rs`, and the Windows parts of `process.rs` (skimmed).
 
 The owner asked (2026-11-27) for tmxr to follow tmux 3.8; these are the parts of
 3.8 that are subsystems rather than behaviour changes, left for their own work.
-Each was read in tmux 3.8's source (`options-table.c`, `colour.c`, `hooks.c`),
-not tried.
-
-- **Themes.** 3.8 has ten theme colours (`themeblack` … `thememagenta`,
-  `colour.c`) set by the `theme` option (detect, ANSI, light, dark) and the
-  `light-theme-*` / `dark-theme-*` options, and many defaults use them
-  (`message-style` is `bg=themedarkgrey,fg=themewhite`, `clock-mode-colour`
-  `themeblue`, the mode formats `#[fg=themelightgrey]`). tmxr has none of it:
-  its style parser does not know the names, and its pickers draw a row's text
-  without reading `#[…]`, so 3.8's `#{tree_mode_format}` and the other mode
-  formats stay 3.6's (`mode_formats_as_tmux` is in `known_divergences.toml` for
-  it). The colour options 3.8 made strings (`clock-mode-colour`,
-  `cursor-colour`, `display-panes-colour`, `display-panes-active-colour`) are
-  strings in tmxr too.
+Each was read in tmux 3.8's source (`options-table.c`, `hooks.c`), not tried.
 
 - **tmux 3.8's new hooks are taken but not fired.** `set-hook` takes them and
   `show-hooks` lists them in 3.8's order (`hooks::NOT_FIRED`), so a config
