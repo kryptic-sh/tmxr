@@ -12,8 +12,8 @@
 //! The state is vt1k's screen and what the emulator keeps beside it: the
 //! palette, the history's limit and times, and every [`Hooks`] field that
 //! outlives a call. Left out are what a call leaves for the server to take
-//! (replies, queries, the bell, clipboard writes, passthrough, a rename),
-//! which must be taken first, and what loading derives again: the
+//! (replies, queries, the bell, clipboard writes, passthrough, a rename,
+//! shell marks), which must be taken first, and what loading derives again: the
 //! history's length (the screen's), the line numbers the times start and
 //! the history ends at (from the lines the history lost), and whether
 //! passthrough is split, which is the host's ([`passthrough_supported`]).
@@ -62,7 +62,8 @@ pub enum SnapshotError {
     /// splitter holds part of one ([`Emulator::is_idle`]).
     NotIdle,
     /// What the output asked for is still waiting to be taken: replies,
-    /// queries, the bell, clipboard writes, passthrough or a rename.
+    /// queries, the bell, clipboard writes, passthrough, a rename or shell
+    /// marks.
     PendingEffects,
     /// The bytes do not start with a snapshot's magic number.
     NotASnapshot,
@@ -313,6 +314,7 @@ impl Body<'_> {
             }),
             cell_xpixel: 0,
             cell_ypixel: 0,
+            shell_marks: Vec::new(),
         };
         let mut parser = vt1k::Parser::from_screen_with_callbacks(self.screen.into_owned(), hooks);
         // On, as `Emulator::new` turns it and nothing turns it off.
@@ -354,6 +356,7 @@ impl Emulator {
             || !hooks.replies.is_empty()
             || !hooks.queries.is_empty()
             || !hooks.clipboard.is_empty()
+            || !hooks.shell_marks.is_empty()
             || !self.passthrough.is_empty()
             || self.rename.is_some()
     }
@@ -362,8 +365,9 @@ impl Emulator {
     /// Refused where the output is not idle ([`Emulator::is_idle`]), or
     /// while its effects wait to be taken (the replies [`Emulator::process`]
     /// returned aside, [`Emulator::take_queries`], [`Emulator::take_bell`],
-    /// [`Emulator::take_clipboard`], [`Emulator::take_passthrough`] and
-    /// [`Emulator::take_rename`]): a snapshot carries none of them.
+    /// [`Emulator::take_clipboard`], [`Emulator::take_passthrough`],
+    /// [`Emulator::take_rename`] and [`Emulator::take_shell_marks`]): a
+    /// snapshot carries none of them.
     pub fn snapshot(&self) -> Result<Vec<u8>, SnapshotError> {
         if !self.is_idle() {
             return Err(SnapshotError::NotIdle);

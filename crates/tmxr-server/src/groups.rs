@@ -5,6 +5,8 @@
 
 use std::collections::BTreeMap;
 
+use crate::cmds::Ctx;
+use crate::hooks::HookScope;
 use crate::model::{SessionId, WindowId};
 use crate::server::Server;
 
@@ -43,9 +45,13 @@ impl Server {
                     .then(|| self.groups.iter().position(|g| g.name == name))
                     .flatten()
             });
+        let mut added_with = None;
         let at = at.unwrap_or_else(|| {
             let (name, sessions, windows) = match with.and_then(|w| self.sessions.get(&w)) {
-                Some(w) => (w.name.clone(), vec![w.id], w.windows.clone()),
+                Some(w) => {
+                    added_with = Some(w.id);
+                    (w.name.clone(), vec![w.id], w.windows.clone())
+                }
                 None => (name.to_owned(), Vec::new(), BTreeMap::new()),
             };
             self.groups.push(SessionGroup {
@@ -57,11 +63,37 @@ impl Server {
         });
         let first_other = self.groups[at].sessions.first().copied();
         self.groups[at].sessions.push(session);
+        if let Some(wid) = added_with {
+            let ctx = Ctx {
+                pane: self.active_pane_of_session(wid),
+                ..Ctx::default()
+            };
+            self.queue_hook(
+                "session-added-to-group",
+                ctx,
+                HookScope {
+                    session: Some(wid),
+                    ..HookScope::default()
+                },
+            );
+        }
         let Some(from) = first_other else {
             // A group of one so far: its windows are the list.
             if let Some(s) = self.sessions.get(&session) {
                 self.groups[at].windows = s.windows.clone();
             }
+            let ctx = Ctx {
+                pane: self.active_pane_of_session(session),
+                ..Ctx::default()
+            };
+            self.queue_hook(
+                "session-added-to-group",
+                ctx,
+                HookScope {
+                    session: Some(session),
+                    ..HookScope::default()
+                },
+            );
             return;
         };
         self.copy_windows(from, session);
@@ -71,6 +103,18 @@ impl Server {
             s.current = first;
             s.stack.clear();
         }
+        let ctx = Ctx {
+            pane: self.active_pane_of_session(session),
+            ..Ctx::default()
+        };
+        self.queue_hook(
+            "session-added-to-group",
+            ctx,
+            HookScope {
+                session: Some(session),
+                ..HookScope::default()
+            },
+        );
     }
 
     /// Bring every group's members to the same windows: a member whose list
@@ -78,11 +122,29 @@ impl Server {
     /// session_group_synchronize_from after anything that changes one. Dead
     /// members leave their group, and a group left empty goes.
     pub fn sync_groups(&mut self) {
+        let mut removed = Vec::new();
         let live = &self.sessions;
         for g in &mut self.groups {
-            g.sessions.retain(|s| live.contains_key(s));
+            g.sessions.retain(|s| {
+                if live.contains_key(s) {
+                    true
+                } else {
+                    removed.push(*s);
+                    false
+                }
+            });
         }
         self.groups.retain(|g| !g.sessions.is_empty());
+        for sid in removed {
+            self.queue_hook(
+                "session-removed-from-group",
+                Ctx::default(),
+                HookScope {
+                    session: Some(sid),
+                    ..HookScope::default()
+                },
+            );
+        }
         for at in 0..self.groups.len() {
             let group = &self.groups[at];
             let changed = group.sessions.iter().copied().find(|s| {

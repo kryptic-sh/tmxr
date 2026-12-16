@@ -510,7 +510,7 @@ impl Server {
 
     /// After an event or a tick: queue the hooks for what changed, run every
     /// queued hook, then take what those hooks changed in without firing.
-    fn settle(&mut self) {
+    pub(crate) fn settle(&mut self) {
         self.sync_groups();
         self.update_pane_focus();
         self.queue_changes();
@@ -731,6 +731,18 @@ impl Server {
                 {
                     debug!(client = id, "attached client went away");
                     self.leave_session(att.session);
+                    let ctx = Ctx {
+                        pane: self.active_pane_of_session(att.session),
+                        ..Ctx::default()
+                    };
+                    self.queue_hook(
+                        "client-closed",
+                        ctx,
+                        crate::hooks::HookScope {
+                            session: Some(att.session),
+                            ..crate::hooks::HookScope::default()
+                        },
+                    );
                     self.client_gone(id);
                 }
             }

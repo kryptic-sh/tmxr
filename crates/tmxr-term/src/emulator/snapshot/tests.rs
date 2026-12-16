@@ -1,7 +1,7 @@
 //! Snapshots taken, loaded and refused.
 
 use super::*;
-use crate::Query;
+use crate::{Query, ShellMark};
 
 /// What a call's output asked for, taken as the server takes it after
 /// each read.
@@ -13,6 +13,7 @@ struct Effects {
     clipboard: Vec<(String, String)>,
     passthrough: Vec<(Vec<u8>, (u16, u16))>,
     rename: Option<Vec<u8>>,
+    shell_marks: Vec<ShellMark>,
 }
 
 fn feed(e: &mut Emulator, output: &[u8]) -> Effects {
@@ -24,6 +25,7 @@ fn feed(e: &mut Emulator, output: &[u8]) -> Effects {
         clipboard: e.take_clipboard(),
         passthrough: e.take_passthrough(),
         rename: e.take_rename(),
+        shell_marks: e.take_shell_marks(),
     }
 }
 
@@ -480,6 +482,9 @@ fn a_snapshot_waits_for_the_effects_to_be_taken() {
         }),
         ("rename", b"\x1bkname\x1b\\", |e| {
             e.take_rename();
+        }),
+        ("shell_marks", b"\x1b]133;A\x07", |e| {
+            e.take_shell_marks();
         }),
     ];
     for (name, output, take) in cases {

@@ -330,11 +330,27 @@ pub(super) fn run(
                 order[(i + 1) % n]
             };
             if !w.order.is_empty() {
-                w.order = order;
+                w.order.clone_from(&order);
             }
             srv.relayout(wid);
             srv.select_pane(next);
             srv.pop_zoom(wid, zoom);
+            if n > 1 {
+                for pid in order {
+                    srv.queue_hook(
+                        "pane-moved",
+                        Ctx {
+                            pane: Some(pid),
+                            ..Ctx::default()
+                        },
+                        crate::hooks::HookScope {
+                            window: Some(wid),
+                            pane: Some(pid),
+                            ..crate::hooks::HookScope::default()
+                        },
+                    );
+                }
+            }
         }
         "break-pane" => {
             // As tmux's: -s the pane, -t the window it becomes.
@@ -358,6 +374,18 @@ pub(super) fn run(
                     w.options.automatic_rename = Some(false);
                 }
                 srv.mark_window_dirty(wid);
+                srv.queue_hook(
+                    "pane-moved",
+                    Ctx {
+                        pane: Some(pid),
+                        ..Ctx::default()
+                    },
+                    crate::hooks::HookScope {
+                        session: Some(dst),
+                        window: Some(wid),
+                        pane: Some(pid),
+                    },
+                );
                 super::print_new(srv, ctx, a, out, dst, Some(pid), super::NEW_PANE_TEMPLATE);
                 return Ok(true);
             }
@@ -383,6 +411,18 @@ pub(super) fn run(
                 w.options.automatic_rename = Some(false);
             }
             srv.relayout(new);
+            srv.queue_hook(
+                "pane-moved",
+                Ctx {
+                    pane: Some(pid),
+                    ..Ctx::default()
+                },
+                crate::hooks::HookScope {
+                    session: Some(dst),
+                    window: Some(new),
+                    pane: Some(pid),
+                },
+            );
             super::print_new(srv, ctx, a, out, dst, Some(pid), super::NEW_PANE_TEMPLATE);
         }
         "list-panes" => {

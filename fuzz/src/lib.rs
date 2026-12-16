@@ -16,7 +16,7 @@ use tmxr_proto::{ClientMsg, ServerMsg, read_msg};
 use tmxr_server::layout;
 use tmxr_term::dcs::DcsSplitter;
 use tmxr_term::modes::{ModeSplitter, Piece};
-use tmxr_term::{Emulator, ExtendedKeys, ExtendedKeysFormat, InputModes};
+use tmxr_term::{Emulator, ExtendedKeys, ExtendedKeysFormat, InputModes, ShellMark};
 use ttyr::event::{
     KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
@@ -250,6 +250,7 @@ struct Seen {
     clipboard: Vec<(String, String)>,
     passthrough: Vec<Vec<u8>>,
     rename: Option<Vec<u8>>,
+    shell_marks: Vec<ShellMark>,
     title: Option<String>,
     modes: InputModes,
 }
@@ -267,6 +268,7 @@ fn feed_emulator(rows: u16, cols: u16, pieces: &[&[u8]]) -> Seen {
         clipboard: Vec::new(),
         passthrough: Vec::new(),
         rename: None,
+        shell_marks: Vec::new(),
         title: None,
         modes: InputModes::default(),
     };
@@ -286,6 +288,7 @@ fn feed_emulator(rows: u16, cols: u16, pieces: &[&[u8]]) -> Seen {
         if let Some(name) = emu.take_rename() {
             seen.rename = Some(name);
         }
+        seen.shell_marks.extend(emu.take_shell_marks());
     }
     let screen = emu.screen();
     let (sr, sc) = screen.size();

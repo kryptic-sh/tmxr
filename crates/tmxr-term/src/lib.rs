@@ -30,7 +30,7 @@ pub mod process;
 pub mod pty;
 pub mod sync;
 
-pub use emulator::{Emulator, Query, SnapshotError, screen_size};
+pub use emulator::{Emulator, Query, ShellMark, SnapshotError, screen_size};
 pub use encode::{
     ExtendedKeys, ExtendedKeysFormat, InputModes, conpty_key, encode_key, encode_paste,
 };

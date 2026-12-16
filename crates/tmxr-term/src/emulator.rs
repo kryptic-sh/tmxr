@@ -49,6 +49,18 @@ fn dimension(n: u16) -> NonZeroU16 {
     NonZeroU16::new(n).unwrap_or(NonZeroU16::MIN)
 }
 
+/// Shell integration events from OSC 133 (`A`, `C`, `D`) marks, in order of
+/// arrival during [`Emulator::process`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShellMark {
+    /// OSC 133;A — shell prompt started (`pane-shell-prompt`).
+    Prompt,
+    /// OSC 133;C — command execution started (`pane-command-started`).
+    CommandStarted,
+    /// OSC 133;D — command execution finished (`pane-command-finished`).
+    CommandFinished,
+}
+
 /// Side-channel state collected while parsing a pane's output.
 #[derive(Debug, Default)]
 pub struct Hooks {
@@ -112,6 +124,8 @@ pub struct Hooks {
     /// Per-cell pixel dimensions, for XTWINOPS `CSI 14 t` / `16 t`.
     cell_xpixel: u16,
     cell_ypixel: u16,
+    /// OSC 133 `A`/`C`/`D` marks seen since the last [`Emulator::take_shell_marks`].
+    shell_marks: Vec<ShellMark>,
 }
 
 impl vt1k::Callbacks for Hooks {
@@ -297,6 +311,11 @@ impl vt1k::Callbacks for Hooks {
             }
             [b"133", mark @ (b"A" | b"C" | b"D"), ..] => {
                 self.input_mark = None;
+                self.shell_marks.push(match *mark {
+                    b"A" => ShellMark::Prompt,
+                    b"C" => ShellMark::CommandStarted,
+                    _ => ShellMark::CommandFinished,
+                });
                 // The cursor's line starts a prompt (A) or an output (C).
                 if !screen.alternate_screen() && *mark != b"D" {
                     let row = usize::from(screen.cursor_position().0);
@@ -1106,6 +1125,11 @@ impl Emulator {
     /// same splitter finds both.
     pub fn take_rename(&mut self) -> Option<Vec<u8>> {
         self.rename.take()
+    }
+
+    /// OSC 133 `A`/`C`/`D` shell marks seen since the last call, in order.
+    pub fn take_shell_marks(&mut self) -> Vec<ShellMark> {
+        std::mem::take(&mut self.parser.callbacks_mut().shell_marks)
     }
 
     /// The modes key encoding depends on.
@@ -2061,5 +2085,22 @@ mod tests {
         // Unrecognised or multi-parameter winops produce no reply.
         assert!(e.process(b"\x1b[19t").is_empty());
         assert!(e.process(b"\x1b[14;2t").is_empty());
+    }
+
+    #[test]
+    fn osc_133_shell_marks_record_a_c_d_in_order() {
+        let mut e = Emulator::new(10, 40, 0);
+        assert!(e.take_shell_marks().is_empty());
+        e.process(b"\x1b]133;A\x07$ \x1b]133;B\x07ls\r\n\x1b]133;C\x07out\r\n\x1b]133;D;0\x07");
+        assert_eq!(
+            e.take_shell_marks(),
+            [
+                ShellMark::Prompt,
+                ShellMark::CommandStarted,
+                ShellMark::CommandFinished,
+            ]
+        );
+        // Taking clears the queue.
+        assert!(e.take_shell_marks().is_empty());
     }
 }

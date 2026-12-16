@@ -95,7 +95,12 @@ impl Server {
             pane: self.active_pane_of_session(session),
             ..Ctx::default()
         };
-        self.queue_hook("client-attached", ctx, crate::hooks::HookScope::default());
+        let scope = crate::hooks::HookScope {
+            session: Some(session),
+            ..crate::hooks::HookScope::default()
+        };
+        self.queue_hook("client-created", ctx.clone(), scope);
+        self.queue_hook("client-attached", ctx, scope);
         // A config file that could not be used is said where it is seen, as
         // tmux shows its config errors to the first client.
         if let Some(e) = self.config_error.take() {
@@ -160,7 +165,12 @@ impl Server {
             pane: self.active_pane_of_session(att.session),
             ..Ctx::default()
         };
-        self.queue_hook("client-detached", ctx, crate::hooks::HookScope::default());
+        let scope = crate::hooks::HookScope {
+            session: Some(att.session),
+            ..crate::hooks::HookScope::default()
+        };
+        self.queue_hook("client-detached", ctx.clone(), scope);
+        self.queue_hook("client-closed", ctx, scope);
         self.client_gone(id);
     }
 

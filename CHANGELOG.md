@@ -8,6 +8,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **tmux 3.8's 21 new hooks now fire on their events.** Moved all 21 hooks out
+  of `hooks::NOT_FIRED` into `hooks::EVENTS` (preserving tmux 3.8's `show-hooks`
+  table order) and wired each to fire at its event site: `client-created` /
+  `client-closed`, `marked-pane-changed`, `session-added-to-group` /
+  `session-removed-from-group`, `pane-activity` / `pane-bell`,
+  `pane-shell-prompt` / `pane-command-started` / `pane-command-finished` (via
+  OSC 133 `A`/`C`/`D` `ShellMark` tracking in `tmxr-term::Emulator`),
+  `pane-created` / `pane-moved` / `pane-resized`, `pane-mode-entered` /
+  `pane-mode-exited`, `pane-prompt-opened` / `pane-prompt-closed`,
+  `window-created` / `window-closed`, and `window-zoomed` / `window-unzoomed`.
 - **tmux 3.8 themes (`themeblack`…`thememagenta`, `theme`, `dark-theme-*`,
   `light-theme-*`) and picker `#[…]` rendering.** Added `Colour::Theme` /
   `ThemeColour` in `tmxr-command` for all ten tmux 3.8 theme colour names, the

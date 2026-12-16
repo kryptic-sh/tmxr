@@ -252,8 +252,18 @@ impl Server {
             .get(&from)
             .is_some_and(|w| w.panes().len() == 1)
         {
+            let from_session = self.session_of_window(from);
             self.unlink_window(from);
             self.windows.remove(&from);
+            self.queue_hook(
+                "window-closed",
+                crate::cmds::Ctx::default(),
+                crate::hooks::HookScope {
+                    session: from_session,
+                    window: Some(from),
+                    pane: None,
+                },
+            );
         } else {
             self.remove_pane_from_window(from, src);
         }
@@ -275,6 +285,18 @@ impl Server {
         }
         self.relayout(to);
         self.mark_window_dirty(from);
+        self.queue_hook(
+            "pane-moved",
+            crate::cmds::Ctx {
+                pane: Some(src),
+                ..crate::cmds::Ctx::default()
+            },
+            crate::hooks::HookScope {
+                window: Some(to),
+                pane: Some(src),
+                ..crate::hooks::HookScope::default()
+            },
+        );
         Ok(())
     }
 
@@ -333,6 +355,20 @@ impl Server {
         self.relayout(ws);
         if ws != wd {
             self.relayout(wd);
+        }
+        for (pid, wid) in [(src, wd), (dst, ws)] {
+            self.queue_hook(
+                "pane-moved",
+                crate::cmds::Ctx {
+                    pane: Some(pid),
+                    ..crate::cmds::Ctx::default()
+                },
+                crate::hooks::HookScope {
+                    window: Some(wid),
+                    pane: Some(pid),
+                    ..crate::hooks::HookScope::default()
+                },
+            );
         }
         Ok(())
     }

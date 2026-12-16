@@ -175,19 +175,9 @@ The owner asked (2026-11-27) for tmxr to follow tmux 3.8; these are the parts of
 3.8 that are subsystems rather than behaviour changes, left for their own work.
 Each was read in tmux 3.8's source (`options-table.c`, `hooks.c`), not tried.
 
-- **tmux 3.8's new hooks are taken but not fired.** `set-hook` takes them and
-  `show-hooks` lists them in 3.8's order (`hooks::NOT_FIRED`), so a config
-  setting one loads, but nothing runs: `client-created`, `client-closed`,
-  `marked-pane-changed`, `session-added-to-group`, `session-removed-from-group`,
-  `pane-activity`, `pane-bell`, `pane-command-started`, `pane-command-finished`,
-  `pane-shell-prompt` (the last three from OSC 133 marks), `pane-created`,
-  `pane-moved`, `pane-resized`, `pane-mode-entered`, `pane-mode-exited`,
-  `pane-prompt-opened`, `pane-prompt-closed`, `window-created`, `window-closed`,
-  `window-zoomed`, `window-unzoomed`. 3.8 also gives hooks keys and values
-  (`hooks_insert_event`; `wait-for -v` shows them) and monitor hooks
-  (`set-hook -B`), which tmxr has none of. Each fires where tmux 3.8's
-  `hooks_insert_event` calls are; firing one means moving its name from
-  `NOT_FIRED` to `EVENTS` with an e2e test that it runs.
+- **tmux 3.8 hook event arguments and monitor hooks.** tmux 3.8 gives hooks
+  event key/value arguments (`hooks_insert_event`; `wait-for -v` shows them) and
+  monitor hooks (`set-hook -B`), which tmxr does not implement yet.
 
 ## Gaps found by review (2026-11-02)
 

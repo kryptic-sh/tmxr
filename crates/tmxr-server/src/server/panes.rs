@@ -434,6 +434,12 @@ impl Server {
                 pane: Some(new),
                 ..crate::cmds::Ctx::default()
             };
+            let scope = crate::hooks::HookScope {
+                session: Some(session),
+                window: Some(wid),
+                pane: Some(new),
+            };
+            self.queue_hook("pane-created", ctx.clone(), scope);
             let remain = self.pane_options(new).remain_on_exit.keeps(code);
             if remain {
                 self.queue_hook("pane-died", ctx, crate::hooks::HookScope::default());
@@ -449,6 +455,16 @@ impl Server {
             }
             return Ok((new, true));
         }
+        let ctx = crate::cmds::Ctx {
+            pane: Some(new),
+            ..crate::cmds::Ctx::default()
+        };
+        let scope = crate::hooks::HookScope {
+            session: Some(session),
+            window: Some(wid),
+            pane: Some(new),
+        };
+        self.queue_hook("pane-created", ctx, scope);
         if focus {
             self.select_pane(new);
         }
@@ -850,7 +866,7 @@ impl Server {
         themes.all(|t| t == first).then_some(first)
     }
 
-    pub(super) fn pty_event(&mut self, pid: PaneId, ev: PtyEvent) {
+    pub(crate) fn pty_event(&mut self, pid: PaneId, ev: PtyEvent) {
         match ev {
             PtyEvent::Output(bytes) => {
                 let options = self.pane_options(pid);
@@ -911,22 +927,46 @@ impl Server {
                 let clips = p.emu.take_clipboard();
                 let passthrough = p.emu.take_passthrough();
                 let rename = p.emu.take_rename();
+                let shell_marks = p.emu.take_shell_marks();
                 let wid = p.window;
                 if let Some(name) = rename
                     && self.pane_options(pid).allow_rename
                 {
                     self.program_rename(wid, &name);
                 }
-                if bell && self.window_options(wid).monitor_bell {
-                    crate::alerts::raise(self, wid, crate::alerts::Alert::Bell);
+                let pane_scope = crate::hooks::HookScope {
+                    window: Some(wid),
+                    pane: Some(pid),
+                    ..crate::hooks::HookScope::default()
+                };
+                let pane_ctx = crate::cmds::Ctx {
+                    pane: Some(pid),
+                    ..crate::cmds::Ctx::default()
+                };
+                if bell {
+                    self.queue_hook("pane-bell", pane_ctx.clone(), pane_scope);
+                    if self.window_options(wid).monitor_bell {
+                        crate::alerts::raise(self, wid, crate::alerts::Alert::Bell);
+                    }
                 }
                 if let Some(w) = self.windows.get_mut(&wid) {
                     w.last_output = std::time::Instant::now();
                     w.silence.clear();
                     w.silence_raised = false;
                 }
+                if !bytes.is_empty() {
+                    self.queue_hook("pane-activity", pane_ctx.clone(), pane_scope);
+                }
                 if self.window_options(wid).monitor_activity {
                     crate::alerts::raise(self, wid, crate::alerts::Alert::Activity);
+                }
+                for mark in shell_marks {
+                    let hook = match mark {
+                        tmxr_term::ShellMark::Prompt => "pane-shell-prompt",
+                        tmxr_term::ShellMark::CommandStarted => "pane-command-started",
+                        tmxr_term::ShellMark::CommandFinished => "pane-command-finished",
+                    };
+                    self.queue_hook(hook, pane_ctx.clone(), pane_scope);
                 }
                 for (_, data) in clips {
                     self.program_clipboard(pid, &data);

@@ -30,6 +30,7 @@ pub struct Watched {
     windows: BTreeMap<WindowId, WindowSeen>,
     panes: BTreeMap<PaneId, PaneSeen>,
     clients: BTreeMap<ClientId, ClientSeen>,
+    marked: Option<PaneId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,6 +46,7 @@ struct WindowSeen {
     active: PaneId,
     size: (u16, u16),
     layout: Vec<(PaneId, LayoutRect)>,
+    zoomed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,6 +54,7 @@ struct PaneSeen {
     /// In a mode (copy or clock).
     in_mode: bool,
     title: Option<String>,
+    size: (u16, u16),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,6 +65,8 @@ struct ClientSeen {
     covered: bool,
     /// Its terminal's focus, as last reported.
     focused: bool,
+    /// A `command-prompt` overlay is open on this client.
+    prompt: bool,
 }
 
 /// Whether a popup or menu covers what `a` shows, which takes its window's
@@ -98,6 +103,7 @@ impl Watched {
                         active: w.active,
                         size: (w.cols, w.rows),
                         layout: crate::layout::pane_rects(&w.layout, w.cols, w.rows),
+                        zoomed: w.zoomed,
                     };
                     (w.id, seen)
                 })
@@ -109,6 +115,7 @@ impl Watched {
                     let seen = PaneSeen {
                         in_mode: p.copy.is_some() || p.clock,
                         title: p.emu.title().map(str::to_owned),
+                        size: (p.rect.w, p.rect.h),
                     };
                     (p.id, seen)
                 })
@@ -123,10 +130,12 @@ impl Watched {
                         size: (a.cols, a.rows),
                         covered: covered(a),
                         focused: a.focused,
+                        prompt: matches!(a.overlay, Some(crate::overlay::Overlay::Prompt(_))),
                     };
                     Some((c.id, seen))
                 })
                 .collect(),
+            marked: srv.marked_pane(),
         }
     }
 }
@@ -192,6 +201,16 @@ impl Server {
             if old.size != w.size {
                 fired.push(("window-resized", scope));
             }
+            if old.zoomed != w.zoomed {
+                fired.push((
+                    if w.zoomed {
+                        "window-zoomed"
+                    } else {
+                        "window-unzoomed"
+                    },
+                    scope,
+                ));
+            }
         }
         for (id, p) in &now.panes {
             let Some(old) = before.panes.get(id) else {
@@ -203,10 +222,28 @@ impl Server {
             };
             if old.in_mode != p.in_mode {
                 fired.push(("pane-mode-changed", scope));
+                fired.push((
+                    if p.in_mode {
+                        "pane-mode-entered"
+                    } else {
+                        "pane-mode-exited"
+                    },
+                    scope,
+                ));
             }
             if old.title != p.title {
                 fired.push(("pane-title-changed", scope));
             }
+            if old.size != p.size {
+                fired.push(("pane-resized", scope));
+            }
+        }
+        if before.marked != now.marked {
+            let scope = HookScope {
+                pane: now.marked.or(before.marked),
+                ..HookScope::default()
+            };
+            fired.push(("marked-pane-changed", scope));
         }
         for (name, scope) in fired {
             let ctx = Ctx {
@@ -227,7 +264,30 @@ impl Server {
                 self.queue_hook("client-session-changed", ctx.clone(), HookScope::default());
             }
             if old.size != c.size {
-                self.queue_hook("client-resized", ctx, HookScope::default());
+                self.queue_hook("client-resized", ctx.clone(), HookScope::default());
+            }
+            if old.prompt != c.prompt {
+                let pane = self.active_pane_of_session(c.session);
+                let window = pane.and_then(|p| self.panes.get(&p)).map(|p| p.window);
+                let scope = HookScope {
+                    session: Some(c.session),
+                    window,
+                    pane,
+                };
+                let prompt_ctx = Ctx {
+                    client: Some(*id),
+                    pane,
+                    ..Ctx::default()
+                };
+                self.queue_hook(
+                    if c.prompt {
+                        "pane-prompt-opened"
+                    } else {
+                        "pane-prompt-closed"
+                    },
+                    prompt_ctx,
+                    scope,
+                );
             }
         }
     }

@@ -187,6 +187,17 @@ impl Server {
             s.set_current(index);
         }
         self.mark_session_dirty(session);
+        let scope = crate::hooks::HookScope {
+            session: Some(session),
+            window: Some(wid),
+            pane: Some(pid),
+        };
+        let ctx = Ctx {
+            pane: Some(pid),
+            ..Ctx::default()
+        };
+        self.queue_hook("window-created", ctx.clone(), scope);
+        self.queue_hook("pane-created", ctx, scope);
         Ok(wid)
     }
 
@@ -245,11 +256,21 @@ impl Server {
     }
 
     pub fn kill_window(&mut self, wid: WindowId) {
+        let session = self.session_of_window(wid);
         let Some(win) = self.windows.remove(&wid) else {
             return;
         };
         self.kill_panes(&win);
         self.unlink_window(wid);
+        self.queue_hook(
+            "window-closed",
+            Ctx::default(),
+            crate::hooks::HookScope {
+                session,
+                window: Some(wid),
+                pane: None,
+            },
+        );
     }
 
     /// End the programs of a window that is going, and forget its panes.
@@ -365,6 +386,15 @@ impl Server {
             }
             if let Some(win) = self.windows.remove(&w) {
                 self.kill_panes(&win);
+                self.queue_hook(
+                    "window-closed",
+                    Ctx::default(),
+                    crate::hooks::HookScope {
+                        session: Some(sid),
+                        window: Some(w),
+                        pane: None,
+                    },
+                );
             }
         }
         // Where its clients go, as tmux's server_destroy_session.
@@ -540,6 +570,16 @@ impl Server {
             s.set_current(index);
         }
         self.mark_session_dirty(session);
+        let scope = crate::hooks::HookScope {
+            session: Some(session),
+            window: Some(wid),
+            pane: Some(pane),
+        };
+        let ctx = Ctx {
+            pane: Some(pane),
+            ..Ctx::default()
+        };
+        self.queue_hook("window-created", ctx, scope);
         Ok(wid)
     }
 }

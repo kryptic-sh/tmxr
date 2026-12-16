@@ -5,7 +5,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use tmxr_term::palette::Palette;
-use tmxr_term::{Emulator, ExtendedKeys, InputModes, Query};
+use tmxr_term::{Emulator, ExtendedKeys, InputModes, Query, ShellMark};
 
 /// snapshot_load inputs that loaded, and snapshot_roundtrip's resumes
 /// from a snapshot: the replay test checks the seeds reach both.
@@ -37,6 +37,7 @@ struct Effects {
     clipboard: Vec<(String, String)>,
     passthrough: Vec<(Vec<u8>, (u16, u16))>,
     rename: Option<Vec<u8>>,
+    shell_marks: Vec<ShellMark>,
 }
 
 fn feed(e: &mut Emulator, output: &[u8]) -> Effects {
@@ -48,6 +49,7 @@ fn feed(e: &mut Emulator, output: &[u8]) -> Effects {
         clipboard: e.take_clipboard(),
         passthrough: e.take_passthrough(),
         rename: e.take_rename(),
+        shell_marks: e.take_shell_marks(),
     }
 }
 

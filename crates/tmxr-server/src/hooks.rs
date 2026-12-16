@@ -33,6 +33,8 @@ pub const EVENTS: &[&str] = &[
     "alert-silence",
     "client-active",
     "client-attached",
+    "client-closed",
+    "client-created",
     "client-dark-theme",
     "client-detached",
     "client-focus-in",
@@ -41,23 +43,42 @@ pub const EVENTS: &[&str] = &[
     "client-resized",
     "client-session-changed",
     "command-error",
+    "marked-pane-changed",
+    "pane-activity",
+    "pane-bell",
+    "pane-command-finished",
+    "pane-command-started",
+    "pane-created",
     "pane-died",
     "pane-exited",
     "pane-focus-in",
     "pane-focus-out",
     "pane-mode-changed",
+    "pane-mode-entered",
+    "pane-mode-exited",
+    "pane-moved",
+    "pane-prompt-closed",
+    "pane-prompt-opened",
+    "pane-resized",
     "pane-set-clipboard",
+    "pane-shell-prompt",
     "pane-title-changed",
+    "session-added-to-group",
     "session-closed",
     "session-created",
+    "session-removed-from-group",
     "session-renamed",
     "session-window-changed",
+    "window-closed",
+    "window-created",
     "window-layout-changed",
     "window-linked",
     "window-pane-changed",
     "window-renamed",
     "window-resized",
     "window-unlinked",
+    "window-unzoomed",
+    "window-zoomed",
 ];
 
 /// The hooks tmux 3.8 keeps with the window and pane options
@@ -160,38 +181,9 @@ pub const TMUX_SESSION_HOOKS: &[&str] = &[
     "window-unlinked",
 ];
 
-/// tmux 3.8's hooks tmxr does not fire yet: `set-hook` takes them and
-/// `show-hooks` lists them, as tmux's, so a config setting one loads, but
-/// nothing runs them (the backlog has what each needs).
-pub const NOT_FIRED: &[&str] = &[
-    "client-closed",
-    "client-created",
-    "marked-pane-changed",
-    "pane-activity",
-    "pane-bell",
-    "pane-command-finished",
-    "pane-command-started",
-    "pane-created",
-    "pane-mode-entered",
-    "pane-mode-exited",
-    "pane-moved",
-    "pane-prompt-closed",
-    "pane-prompt-opened",
-    "pane-resized",
-    "pane-shell-prompt",
-    "session-added-to-group",
-    "session-removed-from-group",
-    "window-closed",
-    "window-created",
-    "window-unzoomed",
-    "window-zoomed",
-];
-
-/// Whether `name` is a hook tmxr takes: one it fires, or tmux 3.8's it does
-/// not fire yet ([`NOT_FIRED`]).
+/// Whether `name` is a hook tmxr fires.
 pub fn known(name: &str) -> bool {
     EVENTS.contains(&name)
-        || NOT_FIRED.contains(&name)
         || name
             .strip_prefix("after-")
             .is_some_and(|cmd| tmxr_command::lookup(cmd).is_ok_and(|c| c.name == cmd))
@@ -317,5 +309,246 @@ mod tests {
             ["after-split-window", "session-created"]
         );
         assert_eq!(errors, ["hooks.no-such-hook: unknown hook"]);
+    }
+
+    const TMUX_38_HOOKS: &[&str] = &[
+        "client-closed",
+        "client-created",
+        "marked-pane-changed",
+        "pane-activity",
+        "pane-bell",
+        "pane-command-finished",
+        "pane-command-started",
+        "pane-created",
+        "pane-mode-entered",
+        "pane-mode-exited",
+        "pane-moved",
+        "pane-prompt-closed",
+        "pane-prompt-opened",
+        "pane-resized",
+        "pane-shell-prompt",
+        "session-added-to-group",
+        "session-removed-from-group",
+        "window-closed",
+        "window-created",
+        "window-unzoomed",
+        "window-zoomed",
+    ];
+
+    fn hook_server() -> (Server, std::sync::mpsc::Receiver<tmxr_proto::ServerMsg>) {
+        let (mut srv, rx) = crate::server::testing::with_client(Some(tmxr_proto::Hello {
+            protocol: tmxr_proto::PROTOCOL_VERSION,
+            version: String::new(),
+            cwd: String::new(),
+            pid: 0,
+            env: Vec::new(),
+            terminal: Some(tmxr_proto::TerminalInfo {
+                cols: 80,
+                rows: 24,
+                xpixel: 0,
+                ypixel: 0,
+                term: "xterm-256color".into(),
+                job_control: false,
+                tty: String::new(),
+                colour_answers: false,
+            }),
+        }));
+        for &h in TMUX_38_HOOKS {
+            assert!(known(h), "{h} should be known");
+            srv.hooks
+                .insert(h.to_owned(), vec![format!("set -ga @log '{h} '")]);
+        }
+        srv.settle();
+        (srv, rx)
+    }
+
+    fn take_log(srv: &mut Server) -> Vec<String> {
+        srv.settle();
+        let val = crate::cmds::run_string(srv, &Ctx::default(), "show -gv @log").stdout;
+        let _ = crate::cmds::run_string(srv, &Ctx::default(), "set -gu @log");
+        val.split_whitespace().map(str::to_owned).collect()
+    }
+
+    fn run(srv: &mut Server, ctx: &Ctx, cmd: &str) {
+        let out = crate::cmds::run_string(srv, ctx, cmd);
+        assert_eq!(out.status, 0, "`{cmd}` failed: {}", out.stderr);
+    }
+
+    #[test]
+    fn all_21_tmux_38_hooks_fire_on_their_events() {
+        let (mut srv, _rx) = hook_server();
+
+        // window-created & pane-created on new_session
+        let s0 = srv
+            .new_session(
+                Some("s0".into()),
+                std::path::PathBuf::from("."),
+                crate::model::Environment::default(),
+                Some("w0".into()),
+                None,
+                (80, 24),
+            )
+            .unwrap();
+        let log = take_log(&mut srv);
+        assert!(log.iter().any(|h| h == "window-created"), "{log:?}");
+        assert!(log.iter().any(|h| h == "pane-created"), "{log:?}");
+
+        // client-created on attach
+        srv.attach(1, s0);
+        let log = take_log(&mut srv);
+        assert!(log.iter().any(|h| h == "client-created"), "{log:?}");
+
+        let p0 = srv.active_pane_of_session(s0).unwrap();
+        let ctx = Ctx {
+            client: Some(1),
+            pane: Some(p0),
+            ..Ctx::default()
+        };
+
+        // pane-created & pane-resized on split
+        let p1 = srv
+            .split(
+                p0,
+                true,
+                false,
+                false,
+                None,
+                std::path::PathBuf::from("."),
+                None,
+                &[],
+                true,
+            )
+            .unwrap();
+        let log = take_log(&mut srv);
+        assert!(log.iter().any(|h| h == "pane-created"), "{log:?}");
+        assert!(log.iter().any(|h| h == "pane-resized"), "{log:?}");
+
+        // marked-pane-changed on select-pane -m and -M
+        run(&mut srv, &ctx, "select-pane -m");
+        let log = take_log(&mut srv);
+        assert!(log.iter().any(|h| h == "marked-pane-changed"), "{log:?}");
+        run(&mut srv, &ctx, "select-pane -M");
+        let log = take_log(&mut srv);
+        assert!(log.iter().any(|h| h == "marked-pane-changed"), "{log:?}");
+
+        // window-zoomed & window-unzoomed on resize-pane -Z
+        run(&mut srv, &ctx, "resize-pane -Z");
+        let log = take_log(&mut srv);
+        assert!(log.iter().any(|h| h == "window-zoomed"), "{log:?}");
+        run(&mut srv, &ctx, "resize-pane -Z");
+        let log = take_log(&mut srv);
+        assert!(log.iter().any(|h| h == "window-unzoomed"), "{log:?}");
+
+        // pane-mode-entered & pane-mode-exited on copy-mode / cancel
+        run(&mut srv, &ctx, "copy-mode");
+        let log = take_log(&mut srv);
+        assert!(log.iter().any(|h| h == "pane-mode-entered"), "{log:?}");
+        run(&mut srv, &ctx, "send-keys -X cancel");
+        let log = take_log(&mut srv);
+        assert!(log.iter().any(|h| h == "pane-mode-exited"), "{log:?}");
+
+        // pane-prompt-opened & pane-prompt-closed on command-prompt
+        run(&mut srv, &ctx, "command-prompt");
+        let log = take_log(&mut srv);
+        assert!(log.iter().any(|h| h == "pane-prompt-opened"), "{log:?}");
+        if let Some(att) = srv.clients.get_mut(&1).and_then(|c| c.att.as_mut()) {
+            att.overlay = None;
+        }
+        let log = take_log(&mut srv);
+        assert!(log.iter().any(|h| h == "pane-prompt-closed"), "{log:?}");
+
+        // pane-moved on swap-pane, rotate-window, break-pane, join-pane
+        run(&mut srv, &ctx, "swap-pane -D");
+        let log = take_log(&mut srv);
+        assert!(log.iter().any(|h| h == "pane-moved"), "{log:?}");
+
+        run(&mut srv, &ctx, "rotate-window");
+        let log = take_log(&mut srv);
+        assert!(log.iter().any(|h| h == "pane-moved"), "{log:?}");
+
+        run(&mut srv, &ctx, &format!("break-pane -d -s %{p1}"));
+        let log = take_log(&mut srv);
+        assert!(log.iter().any(|h| h == "pane-moved"), "{log:?}");
+        assert!(log.iter().any(|h| h == "window-created"), "{log:?}");
+
+        run(&mut srv, &ctx, &format!("join-pane -s %{p1} -t %{p0}"));
+        let log = take_log(&mut srv);
+        assert!(log.iter().any(|h| h == "pane-moved"), "{log:?}");
+        assert!(log.iter().any(|h| h == "window-closed"), "{log:?}");
+
+        // pane-activity, pane-bell, pane-shell-prompt, pane-command-started,
+        // pane-command-finished from PTY output
+        srv.pty_event(
+            p0,
+            tmxr_term::PtyEvent::Output(
+                b"\x07\x1b]133;A\x07$ \x1b]133;C\x07hi\x1b]133;D;0\x07".to_vec(),
+            ),
+        );
+        let log = take_log(&mut srv);
+        assert!(log.iter().any(|h| h == "pane-activity"), "{log:?}");
+        assert!(log.iter().any(|h| h == "pane-bell"), "{log:?}");
+        assert!(log.iter().any(|h| h == "pane-shell-prompt"), "{log:?}");
+        assert!(log.iter().any(|h| h == "pane-command-started"), "{log:?}");
+        assert!(log.iter().any(|h| h == "pane-command-finished"), "{log:?}");
+
+        // window-created & window-closed on new_window / kill_window
+        let w1 = srv
+            .new_window(
+                s0,
+                None,
+                Some("w1".into()),
+                None,
+                None,
+                &[],
+                (80, 24),
+                false,
+            )
+            .unwrap();
+        let log = take_log(&mut srv);
+        assert!(log.iter().any(|h| h == "window-created"), "{log:?}");
+        srv.kill_window(w1);
+        let log = take_log(&mut srv);
+        assert!(log.iter().any(|h| h == "window-closed"), "{log:?}");
+
+        // session-added-to-group & session-removed-from-group
+        let s1 = srv
+            .new_session(
+                Some("s1".into()),
+                std::path::PathBuf::from("."),
+                crate::model::Environment::default(),
+                Some("g0".into()),
+                None,
+                (80, 24),
+            )
+            .unwrap();
+        let _ = take_log(&mut srv);
+        srv.join_group(s1, Some(s0), "s0");
+        let log = take_log(&mut srv);
+        assert!(log.iter().any(|h| h == "session-added-to-group"), "{log:?}");
+        srv.kill_session(s1);
+        let log = take_log(&mut srv);
+        assert!(
+            log.iter().any(|h| h == "session-removed-from-group"),
+            "{log:?}"
+        );
+
+        // client-closed on detach
+        srv.detach(1, "detached");
+        let log = take_log(&mut srv);
+        assert!(log.iter().any(|h| h == "client-closed"), "{log:?}");
+    }
+
+    #[test]
+    fn show_hooks_preserves_tmux_38_table_order() {
+        let (mut srv, _rx) = crate::server::testing::with_client(None);
+        let global = crate::cmds::run_string(&mut srv, &Ctx::default(), "show-hooks -g");
+        assert_eq!(global.status, 0, "{}", global.stderr);
+        let session_names: Vec<&str> = global.stdout.lines().collect();
+        assert_eq!(session_names, TMUX_SESSION_HOOKS);
+
+        let window = crate::cmds::run_string(&mut srv, &Ctx::default(), "show-hooks -gw");
+        assert_eq!(window.status, 0, "{}", window.stderr);
+        let pane_names: Vec<&str> = window.stdout.lines().collect();
+        assert_eq!(pane_names, PANE_HOOKS);
     }
 }
