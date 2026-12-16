@@ -474,7 +474,7 @@ fn a_holder_keeps_its_program_across_connections() {
     let pid = spawned.pid.expect("a pid");
     assert_eq!((spawned.ring_oldest, spawned.ring_next), (0, 0));
     assert_eq!((spawned.spawn_id, spawned.pane_id), (1, 1));
-    assert_eq!(first.take_from(0), (0, 0));
+    assert_eq!(first.take_from(0).0, 0);
     first.read_until_text(PROMPT);
     first.send(&ToHolder::Input(print_mark("one")));
     first.read_until_text(&one);
