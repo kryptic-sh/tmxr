@@ -24,7 +24,7 @@ tmxr-proto = { path = "../crates/tmxr-proto" }
 tmxr-server = { path = "../crates/tmxr-server" }
 tmxr-term = { path = "../crates/tmxr-term" }
 ttyr = "0.3.0"
-vt1k = "0.1.1"
+vt1k = "0.2.2"
 
 [[bin]]
 name = "proto_frame"
@@ -120,6 +120,20 @@ bench = false
 [[bin]]
 name = "menu"
 path = "fuzz_targets/menu.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "snapshot_load"
+path = "fuzz_targets/snapshot_load.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "snapshot_roundtrip"
+path = "fuzz_targets/snapshot_roundtrip.rs"
 test = false
 doc = false
 bench = false

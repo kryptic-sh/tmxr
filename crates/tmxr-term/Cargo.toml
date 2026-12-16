@@ -13,9 +13,11 @@ readme.workspace = true
 # Exactly 0.9.0: `Pty::kill` (src/pty.rs) inverts this version's swapped
 # Windows kill result, and would invert a fixed one the wrong way.
 portable-pty = "=0.9.0"
+postcard = { version = "1.1.3", default-features = false, features = ["use-std"] }
+serde = { version = "1.0.229", features = ["derive"] }
 tmxr-command.workspace = true
 ttyr.workspace = true
-vt1k.workspace = true
+vt1k = { workspace = true, features = ["serde"] }
 
 [lints]
 workspace = true

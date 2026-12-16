@@ -21,6 +21,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `#{R:…}` repeats, loops, `#{e|…}` decimal precision and nested expansions are
   capped so adversarial nested formats (such as nested empty-pattern `s//…/`
   substitutions) cannot multiply output size exponentially.
+- **A pane made shorter forgets a shell input mark on a row it took away.**
+  Fewer rows take the rows below the cursor first, and the start of the shell's
+  input (its OSC 133;B mark) could be on one of them: the mark then pointed past
+  the screen, and once the pane grew again at an empty row, so copying the
+  command line (tmux-yank's `prefix y`) copied nothing instead of asking the
+  shell. Found by the new `snapshot_load` fuzz target.
 
 ### Changed
 

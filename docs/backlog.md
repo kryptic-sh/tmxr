@@ -755,24 +755,8 @@ plan 18 sections here.
   `AUR_SSH_KEY`, `BREW_SSH_KEY` and `SCOOP_SSH_KEY` in it with
   `gh secret set <NAME> --env release -R kryptic-sh/tmxr`.
 
-## Pane holders, plan 19 phase 2: parked (2026-11-29)
+## Pane holders, plan 19 phase 2 (2026-11-29)
 
-- **The tmxr-term snapshot slice is parked on branch `park/holders-snapshot`**
-  (12ae0d7; four commits on `main` 6fc8486: the move to vt1k 0.2.2, the
-  input-mark fix with its CHANGELOG entry, `Emulator::is_idle` / `snapshot` /
-  `from_snapshot` in `crates/tmxr-term/src/emulator/snapshot.rs`, and the
-  `snapshot_load` / `snapshot_roundtrip` fuzz targets with seeds, regressions
-  and the golden snapshot). Two review rounds sent it back and every finding
-  from both is fixed; one Windows-only test expectation was then fixed too
-  (`a_snapshot_waits_for_the_output_to_be_idle` assumed the escape splitter is
-  in use; it now runs each case split and unsplit). Left to do: the full gate on
-  12ae0d7 (workspace nextest, per-commit `cargo metadata --locked` for both
-  manifests and `cargo check -p tmxr-term`, 60 s of each snapshot fuzz target),
-  a Windows nextest of tmxr-term on both ConPTYs (for the bundled one, the
-  ConPTY files go beside the test exe, which cargo 1.100 puts under
-  `target/debug/build/tmxr-term/<hash>/out/`), a third review round, then merge.
-  The older branch `holders-snapshot` (80abf8b) is a superseded copy pushed for
-  a Windows run; delete it once the parked branch lands.
 - **`Emulator::snapshot(&self)` clones the screen to see a pending rewrap**,
   since vt1k only offers `take_reflow(&mut self)`. vt1k's next release is to add
   `Screen::pending_reflow(&self)` (written, unreviewed, on vt1k branch
@@ -804,8 +788,6 @@ its own change, with the code it needs:
 
 - **hjkl 0.47.0** (`hjkl-clipboard`, `hjkl-config`, `hjkl-layout`,
   `hjkl-picker`, `hjkl-picker-tui`, `hjkl-xdg`; tmxr is on 0.46.0).
-- **vt1k 0.2.2** (tmxr is on 0.1.1): the move is part of the parked
-  `park/holders-snapshot` slice above.
 - **windows-sys 0.101.0** for tmxr's own crates (they pin 0.61.2). Some
   dependencies (`anstyle-query`, `anstyle-wincon`, `dirs-sys`, `termina`) now
   resolve to 0.101.0, so Windows builds compile both; moving tmxr to 0.101.0
