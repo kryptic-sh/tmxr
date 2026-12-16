@@ -54,7 +54,6 @@ clap_complete_nushell = "4.6.2"
 clap_mangen = "0.3.3"
 hjkl-xdg = "0.47.0"
 interprocess = "2.4.7"
-serde = { version = "1.0.229", features = ["derive"] }
 tmxr-client.workspace = true
 tmxr-config.workspace = true
 tmxr-proto.workspace = true

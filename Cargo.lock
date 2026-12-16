@@ -2451,7 +2451,6 @@ dependencies = [
  "interprocess",
  "libc",
  "portable-pty",
- "serde",
  "tempfile",
  "tmxr-client",
  "tmxr-config",

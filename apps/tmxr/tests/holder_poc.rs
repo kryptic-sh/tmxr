@@ -74,8 +74,8 @@ fn print_mark_later(suffix: &str) -> Vec<u8> {
     format!("ping -n {pings} 127.0.0.1 >nul & echo %{MARK_VAR}%-{suffix}\r").into_bytes()
 }
 
-/// A `pipe-pane` command that writes lines from stdin into `log_path` and
-/// exits as soon as a line containing `needle` arrives.
+/// A `pipe-pane` command that writes output from stdin into `log_path` and
+/// exits as soon as `needle` arrives.
 #[cfg(unix)]
 fn pipe_until_marker(log_path: &Path, needle: &str) -> Vec<String> {
     let script = "while IFS= read -r line; do \
@@ -95,18 +95,29 @@ fn pipe_until_marker(log_path: &Path, needle: &str) -> Vec<String> {
 
 #[cfg(windows)]
 fn pipe_until_marker(log_path: &Path, needle: &str) -> Vec<String> {
+    let log = log_path.to_string_lossy().replace('\'', "''");
+    let needle = needle.replace('\'', "''");
     let ps = format!(
-        "$p = '{}'; $n = '{}'; \
-         while ($null -ne ($line = [Console]::In.ReadLine())) {{ \
-           Add-Content -LiteralPath $p -Value $line; \
-           if ($line.Contains($n)) {{ exit 0 }} \
-         }}",
-        log_path.display(),
-        needle
+        "$in = [Console]::OpenStandardInput(); \
+         $out = [IO.File]::Create('{log}'); \
+         $n = '{needle}'; \
+         $buf = New-Object byte[] 4096; \
+         $acc = ''; \
+         try {{ \
+           while (($r = $in.Read($buf, 0, $buf.Length)) -gt 0) {{ \
+             $out.Write($buf, 0, $r); \
+             $out.Flush(); \
+             $acc += [Text.Encoding]::UTF8.GetString($buf, 0, $r); \
+             if ($acc.Contains($n)) {{ $out.Close(); exit 0 }} \
+           }} \
+         }} finally {{ \
+           $out.Dispose() \
+         }}"
     );
     vec![
         "powershell.exe".into(),
         "-NoProfile".into(),
+        "-NonInteractive".into(),
         "-Command".into(),
         ps,
     ]
