@@ -71,6 +71,30 @@ impl Endpoint {
         })
     }
 
+    /// The owner-only endpoint for a pane holder belonging to `server` and
+    /// `pane_id`, regardless of `server`'s `socket-access` or `-S` path.
+    ///
+    /// Named from a 64-bit FNV-1a hash of `server`'s full path and `pane_id`:
+    /// inside `<base>/tmxr-<uid>/` on Unix (so `sun_path` stays short and
+    /// owner-only), and `\\.\pipe\tmxr-h-<user_sid>-<hash16>-<pane_id>` on
+    /// Windows (using the current process token's user SID, never `USERNAME`).
+    pub fn holder(server: &Self, pane_id: u32) -> io::Result<Self> {
+        let hash = fnv1a_64(server.path.as_os_str().as_encoded_bytes());
+        #[cfg(unix)]
+        {
+            Ok(Self {
+                path: private_dir().join(format!("h-{hash:016x}-{pane_id}")),
+            })
+        }
+        #[cfg(windows)]
+        {
+            let sid = current_user()?;
+            Ok(Self {
+                path: PathBuf::from(format!(r"\\.\pipe\tmxr-h-{sid}-{hash:016x}-{pane_id}")),
+            })
+        }
+    }
+
     /// The socket path (a pipe path on Windows).
     pub fn path(&self) -> &Path {
         &self.path
@@ -134,12 +158,13 @@ impl Endpoint {
         }
     }
 
-    /// Whether this is a label's socket, in tmxr's own per-user directory,
-    /// which other users cannot reach whatever the socket's own mode.
+    /// Whether this socket lives in tmxr's own per-user directory (label and
+    /// holder sockets), which other users cannot reach whatever the socket's
+    /// own mode.
     pub fn in_private_dir(&self) -> bool {
         #[cfg(unix)]
         {
-            label_path(DEFAULT_LABEL).is_ok_and(|p| p.parent() == self.path.parent())
+            self.path.parent() == Some(private_dir().as_path())
         }
         #[cfg(windows)]
         {
@@ -321,10 +346,183 @@ fn validate_label(label: &str) -> io::Result<()> {
     }
 }
 
+/// 64-bit FNV-1a hash, deterministic across platforms and Rust releases.
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    const OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+    const PRIME: u64 = 0x0000_0100_0000_01b3;
+    let mut hash = OFFSET_BASIS;
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(PRIME);
+    }
+    hash
+}
+
+/// Confirm the process at the other end of `stream` runs as the same user as
+/// this process (effective uid on Unix, process token user SID on Windows).
+pub fn verify_peer_is_owner(stream: &Stream) -> io::Result<()> {
+    let owner = current_user()?;
+    let peer = peer_user(stream)?;
+    if peer == owner {
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("peer user {peer} is not owner {owner}"),
+        ))
+    }
+}
+
+/// The user this process runs as: effective uid on Unix, token user SID on
+/// Windows.
+pub fn current_user() -> io::Result<String> {
+    #[cfg(unix)]
+    {
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        Ok(unsafe { libc::geteuid() }.to_string())
+    }
+    #[cfg(windows)]
+    {
+        win_user::current_user()
+    }
+}
+
+/// The user the process at the other end of `stream` runs as: effective uid on
+/// Unix (`SO_PEERCRED` / `LOCAL_PEERCRED` / `LOCAL_PEEREID`), token user SID
+/// on Windows (from the pipe peer's process id).
+pub fn peer_user(stream: &Stream) -> io::Result<String> {
+    use interprocess::local_socket::traits::StreamCommon as _;
+    #[cfg(unix)]
+    {
+        stream
+            .peer_creds()?
+            .euid()
+            .map(|uid| uid.to_string())
+            .ok_or_else(|| io::Error::other("the peer's user is unknown"))
+    }
+    #[cfg(windows)]
+    {
+        let pid = stream
+            .peer_creds()?
+            .pid()
+            .ok_or_else(|| io::Error::other("the peer's process is unknown"))?;
+        win_user::process_user(pid)
+    }
+}
+
+#[cfg(windows)]
+mod win_user {
+    use std::io;
+    use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
+
+    use windows_sys::Win32::Foundation::{HANDLE, LocalFree};
+    use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
+    use windows_sys::Win32::Security::{
+        GetTokenInformation, PSID, TOKEN_QUERY, TOKEN_USER, TokenUser,
+    };
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+
+    /// The SID of the user this process runs as.
+    pub fn current_user() -> io::Result<String> {
+        // SAFETY: GetCurrentProcess has no preconditions; its pseudo-handle
+        // needs no closing.
+        token_user(unsafe { GetCurrentProcess() })
+    }
+
+    /// The SID of the user `pid` runs as.
+    pub fn process_user(pid: u32) -> io::Result<String> {
+        // SAFETY: OpenProcess takes no pointers; a null result is an error.
+        let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if raw.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: raw is a process handle OpenProcess just gave us to own.
+        let process = unsafe { OwnedHandle::from_raw_handle(raw) };
+        token_user(process.as_raw_handle())
+    }
+
+    /// The SID of the user `process` (a handle with query access) runs as.
+    fn token_user(process: HANDLE) -> io::Result<String> {
+        let mut raw: HANDLE = std::ptr::null_mut();
+        // SAFETY: process is a valid handle; raw is a live out-pointer.
+        if unsafe { OpenProcessToken(process, TOKEN_QUERY, &raw mut raw) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: OpenProcessToken succeeded, so raw is a token we own.
+        let token = unsafe { OwnedHandle::from_raw_handle(raw) };
+        let mut len = 0u32;
+        // SAFETY: a null buffer of length 0 only asks for the size needed;
+        // the call fails by design and len receives the size.
+        unsafe {
+            GetTokenInformation(
+                token.as_raw_handle(),
+                TokenUser,
+                std::ptr::null_mut(),
+                0,
+                &raw mut len,
+            )
+        };
+        if len == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // u64s: aligned for TOKEN_USER, which the SID it points to follows.
+        let mut buf = vec![0u64; (len as usize).div_ceil(8)];
+        // SAFETY: buf is writable for at least len bytes.
+        if unsafe {
+            GetTokenInformation(
+                token.as_raw_handle(),
+                TokenUser,
+                buf.as_mut_ptr().cast(),
+                len,
+                &raw mut len,
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        if (len as usize) < std::mem::size_of::<TOKEN_USER>() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "token user buffer smaller than TOKEN_USER",
+            ));
+        }
+        // SAFETY: on success buf starts with a TOKEN_USER (u64 alignment
+        // covers its pointer field, and len >= size_of::<TOKEN_USER>()),
+        // whose SID points into buf, alive here.
+        let user = unsafe { &*buf.as_ptr().cast::<TOKEN_USER>() };
+        sid_string(user.User.Sid)
+    }
+
+    /// The `S-1-5-…` form of `sid`.
+    fn sid_string(sid: PSID) -> io::Result<String> {
+        let mut out: *mut u16 = std::ptr::null_mut();
+        // SAFETY: sid is a valid SID from a token and out a live out-pointer.
+        if unsafe { ConvertSidToStringSidW(sid, &raw mut out) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: on success out is a NUL-terminated wide string; it is read
+        // up to the NUL, then freed with LocalFree as the API asks.
+        let text = unsafe {
+            let len = (0..).take_while(|&i| *out.add(i) != 0).count();
+            let text = String::from_utf16_lossy(std::slice::from_raw_parts(out, len));
+            LocalFree(out.cast());
+            text
+        };
+        Ok(text)
+    }
+}
+
+#[cfg(unix)]
+fn private_dir() -> PathBuf {
+    let base = socket_base(|k| std::env::var_os(k));
+    base.join(format!("tmxr-{}", current_uid()))
+}
+
 #[cfg(unix)]
 fn label_path(label: &str) -> io::Result<PathBuf> {
-    let base = socket_base(|k| std::env::var_os(k));
-    Ok(base.join(format!("tmxr-{}", current_uid())).join(label))
+    Ok(private_dir().join(label))
 }
 
 /// The directory a label's socket directory is made in, reading the
@@ -632,5 +830,73 @@ mod tests {
         let _rebound = ep.listen(Access::Owner).unwrap();
         let mode = std::fs::metadata(ep.path()).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
+    }
+
+    #[test]
+    fn holder_endpoints_are_distinct_private_and_short() {
+        let srv_a = Endpoint::resolve(Some(Path::new("/srv/shared/sock-a")), None).unwrap();
+        let srv_b = Endpoint::resolve(Some(Path::new("/srv/shared/sock-b")), None).unwrap();
+
+        let h_a0 = Endpoint::holder(&srv_a, 0).unwrap();
+        let h_a1 = Endpoint::holder(&srv_a, 1).unwrap();
+        let h_b0 = Endpoint::holder(&srv_b, 0).unwrap();
+
+        assert_eq!(h_a0, Endpoint::holder(&srv_a, 0).unwrap());
+        assert_ne!(h_a0, h_a1);
+        assert_ne!(h_a0, h_b0);
+        assert_ne!(h_a1, h_b0);
+
+        #[cfg(unix)]
+        {
+            assert!(h_a0.in_private_dir());
+            assert!(
+                h_a0.path().as_os_str().as_encoded_bytes().len() < 104,
+                "holder path too long for sun_path: {}",
+                h_a0.path().display()
+            );
+            let name = h_a0.path().file_name().unwrap().to_string_lossy();
+            assert!(name.starts_with("h-") && name.ends_with("-0"), "{name}");
+        }
+        #[cfg(windows)]
+        {
+            let path = h_a0.path().to_string_lossy();
+            let sid = current_user().unwrap();
+            assert!(
+                path.starts_with(&format!(r"\\.\pipe\tmxr-h-{sid}-")),
+                "{path}"
+            );
+            assert!(path.ends_with("-0"), "{path}");
+        }
+    }
+
+    #[test]
+    fn verify_peer_is_owner_accepts_current_user_on_holder_endpoint() {
+        use interprocess::local_socket::traits::Listener as _;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let server_ep = Endpoint::resolve(
+            Some(&tmp.path().join(format!("srv-{}", std::process::id()))),
+            None,
+        )
+        .unwrap();
+        let holder_ep = Endpoint::holder(&server_ep, 42).unwrap();
+        let listener = holder_ep.listen(Access::Owner).unwrap();
+
+        let server = std::thread::spawn(move || {
+            let mut s = listener.accept().unwrap();
+            verify_peer_is_owner(&s).unwrap();
+            let mut buf = [0u8; 2];
+            s.read_exact(&mut buf).unwrap();
+            s.write_all(&buf).unwrap();
+        });
+
+        let mut client = holder_ep.connect().unwrap();
+        verify_peer_is_owner(&client).unwrap();
+        client.write_all(b"ok").unwrap();
+        let mut buf = [0u8; 2];
+        client.read_exact(&mut buf).unwrap();
+        assert_eq!(&buf, b"ok");
+        server.join().unwrap();
+        let _ = holder_ep.release();
     }
 }

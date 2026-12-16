@@ -23,6 +23,12 @@ pub fn foreground_command(pty: &Pty) -> Option<String> {
     Processes::now().foreground_command(pty)
 }
 
+/// Name of the foreground process for the pane whose root program is
+/// `child_pid`, as tmux shows it (`#{pane_current_command}`).
+pub fn foreground_command_by_pid(child_pid: u32) -> Option<String> {
+    Processes::now().foreground_command_by_pid(child_pid)
+}
+
 /// The system's processes, read once for the lookups of several panes: one
 /// snapshot on Windows, where finding a pane's foreground process and
 /// naming it each need the whole list; nothing on Unix, where each lookup
@@ -45,21 +51,32 @@ impl Processes {
     pub fn foreground_command(&self, pty: &Pty) -> Option<String> {
         #[cfg(windows)]
         {
+            self.foreground_command_by_pid(pty.pid()?)
+        }
+        #[cfg(not(windows))]
+        {
+            process_name(foreground_pid(pty)?)
+        }
+    }
+
+    /// [`foreground_command_by_pid`] from this reading.
+    pub fn foreground_command_by_pid(&self, child_pid: u32) -> Option<String> {
+        #[cfg(windows)]
+        {
             // The chosen child can exit before it is named: then the pane's
             // own process rather than nothing.
-            let root = pty.pid()?;
             let pairs: Vec<(u32, u32)> = self
                 .list
                 .iter()
                 .map(|&(pid, parent, _)| (pid, parent))
                 .collect();
-            pick_child(root, &pairs, win::created_100ns, win::age_100ns)
+            pick_child(child_pid, &pairs, win::created_100ns, win::age_100ns)
                 .and_then(|pid| self.name(pid))
-                .or_else(|| self.name(root))
+                .or_else(|| self.name(child_pid))
         }
         #[cfg(not(windows))]
         {
-            process_name(foreground_pid(pty)?)
+            process_name(foreground_pid_from_child(child_pid)?)
         }
     }
 
@@ -83,12 +100,85 @@ pub fn foreground_args(pty: &Pty) -> Option<Vec<String>> {
     process_args(foreground_pid(pty)?)
 }
 
+/// Command line of the foreground process for the pane whose root program is
+/// `child_pid`, program first, as it was started.
+pub fn foreground_args_by_pid(child_pid: u32) -> Option<Vec<String>> {
+    process_args(foreground_pid_from_child(child_pid)?)
+}
+
 /// Working directory of the pane's foreground process. `None` when it
 /// cannot be read; callers fall back to what the shell reported (OSC 7) or
 /// the pane's start directory.
 pub fn current_dir(pty: &Pty) -> Option<PathBuf> {
     let pid = foreground_pid(pty)?;
     process_cwd(pid)
+}
+
+/// Working directory of the foreground process for the pane whose root
+/// program is `child_pid`.
+pub fn current_dir_by_pid(child_pid: u32) -> Option<PathBuf> {
+    process_cwd(foreground_pid_from_child(child_pid)?)
+}
+
+/// Find the foreground process pid for a pane whose root program is
+/// `child_pid`, without holding its pty master fd.
+///
+/// - Linux: `tpgid` from `/proc/<child_pid>/stat`, falling back to `child_pid`
+///   when it has no controlling terminal (`tpgid <= 0`).
+/// - macOS: `e_tpgid` from `proc_pidinfo(PROC_PIDTBSDINFO)`, falling back to
+///   `child_pid` when `e_tpgid <= 0`.
+/// - Windows: newest settled direct child of `child_pid` via ToolHelp, else
+///   `child_pid`.
+#[cfg(target_os = "linux")]
+pub fn foreground_pid_from_child(child_pid: u32) -> Option<u32> {
+    let stat = std::fs::read_to_string(format!("/proc/{child_pid}/stat")).ok()?;
+    Some(parse_stat_tpgid(&stat).unwrap_or(child_pid))
+}
+
+#[cfg(target_os = "macos")]
+pub fn foreground_pid_from_child(child_pid: u32) -> Option<u32> {
+    let pid = libc::c_int::try_from(child_pid).ok()?;
+    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::zeroed();
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+    // SAFETY: `info` is valid for `size` bytes; proc_pidinfo fills at most
+    // that much and returns the byte count written (≤ 0 on failure).
+    let n = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            size,
+        )
+    };
+    if n != size {
+        return None;
+    }
+    // SAFETY: proc_pidinfo wrote the whole struct (n == size), and it was
+    // zero-initialised before that, so every byte is initialised.
+    let info = unsafe { info.assume_init() };
+    let tpgid = info.e_tpgid as i32;
+    Some(if tpgid > 0 { tpgid as u32 } else { child_pid })
+}
+
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+pub fn foreground_pid_from_child(child_pid: u32) -> Option<u32> {
+    Some(child_pid)
+}
+
+#[cfg(windows)]
+pub fn foreground_pid_from_child(child_pid: u32) -> Option<u32> {
+    Some(newest_child(child_pid).unwrap_or(child_pid))
+}
+
+/// Parse `tpgid` (field 8) from `/proc/<pid>/stat`, skipping past the last `)`
+/// in `comm` so process names containing spaces or parentheses never misparse.
+/// Returns `None` if malformed or when `tpgid <= 0` (no controlling terminal).
+#[cfg(any(target_os = "linux", test))]
+fn parse_stat_tpgid(stat: &str) -> Option<u32> {
+    let after_comm = stat.rsplit_once(')')?.1;
+    let tpgid: i32 = after_comm.split_whitespace().nth(5)?.parse().ok()?;
+    u32::try_from(tpgid).ok().filter(|&p| p > 0)
 }
 
 #[cfg(unix)]
@@ -98,8 +188,7 @@ fn foreground_pid(pty: &Pty) -> Option<u32> {
 
 #[cfg(windows)]
 fn foreground_pid(pty: &Pty) -> Option<u32> {
-    let root = pty.pid()?;
-    Some(newest_child(root).unwrap_or(root))
+    foreground_pid_from_child(pty.pid()?)
 }
 
 #[cfg(target_os = "linux")]
@@ -843,7 +932,60 @@ mod tests {
             current_dir(&pty).map(|p| p.canonicalize().unwrap()),
             Some(dir.canonicalize().unwrap())
         );
+
+        // PID-based inspection matches Pty-based inspection without the master fd.
+        let child_pid = pty.pid().expect("spawned pty pid");
+        let by_pid_cmd = foreground_command_by_pid(child_pid).unwrap_or_default();
+        assert!(
+            by_pid_cmd.eq_ignore_ascii_case(want),
+            "by_pid command {by_pid_cmd:?}, want {want:?}"
+        );
+        let by_pid_args = foreground_args_by_pid(child_pid).expect("by_pid arguments");
+        assert_eq!(&by_pid_args[1..], want_args, "{by_pid_args:?}");
+        #[cfg(any(target_os = "linux", windows))]
+        assert_eq!(
+            current_dir_by_pid(child_pid).map(|p| p.canonicalize().unwrap()),
+            Some(dir.canonicalize().unwrap())
+        );
+
         // Cleanup only; dropping the pty closes the terminal either way.
         let _ = pty.kill();
+    }
+
+    #[test]
+    fn parse_stat_tpgid_handles_spaces_and_parentheses_in_comm() {
+        // Normal comm.
+        assert_eq!(
+            parse_stat_tpgid("1234 (bash) S 100 1234 1234 34816 5678 4194304"),
+            Some(5678)
+        );
+        // Comm with spaces, nested parentheses, and extra closing parens.
+        assert_eq!(
+            parse_stat_tpgid("1234 (my (weird) ) app) R 100 1234 1234 34816 9012 4194304"),
+            Some(9012)
+        );
+        // No controlling terminal (tpgid == -1 or 0).
+        assert_eq!(
+            parse_stat_tpgid("1234 (daemon) S 1 1234 1234 0 -1 4194304"),
+            None
+        );
+        assert_eq!(
+            parse_stat_tpgid("1234 (daemon) S 1 1234 1234 0 0 4194304"),
+            None
+        );
+        // Malformed / truncated stat line.
+        assert_eq!(parse_stat_tpgid("1234 no_parens"), None);
+        assert_eq!(parse_stat_tpgid("1234 (short) S 1 2"), None);
+    }
+
+    #[test]
+    fn pid_based_inspection_works_on_current_process() {
+        let me = std::process::id();
+        let fg = foreground_pid_from_child(me).expect("foreground pid for current process");
+        assert!(fg > 0);
+        assert!(foreground_command_by_pid(me).is_some());
+        assert!(foreground_args_by_pid(me).is_some());
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        assert!(current_dir_by_pid(me).is_some());
     }
 }
