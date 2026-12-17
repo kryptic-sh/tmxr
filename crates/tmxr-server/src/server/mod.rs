@@ -65,6 +65,11 @@ pub enum Event {
         pipe: u64,
         bytes: Vec<u8>,
     },
+    /// A direct-PTY `pipe-pane` child exited on its own.
+    PipeEnded {
+        pane: PaneId,
+        pipe: u64,
+    },
     /// Replayed output bytes from a pane holder (`seq < live_from`): updates
     /// the emulator screen without triggering side effects.
     HolderReplay {
@@ -923,6 +928,16 @@ impl Server {
                     && let Err(e) = p.pty.write(&bytes)
                 {
                     tracing::debug!(pane, error = %e, "pipe-pane input not written");
+                }
+            }
+            Event::PipeEnded { pane, pipe } => {
+                if let Some(p) = self
+                    .panes
+                    .get_mut(&pane)
+                    .filter(|p| p.pipe.as_ref().is_some_and(|x| x.id == pipe))
+                {
+                    p.pipe = None;
+                    self.live_state_dirty = true;
                 }
             }
             Event::Control {

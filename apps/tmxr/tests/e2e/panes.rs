@@ -588,10 +588,10 @@ fn pipe_pane_input_types_the_commands_output() {
         "the typed command's output",
         |o| o.lines().any(|l| l.trim_end() == "from-the-pipe"),
     );
-    assert_eq!(
-        t.run(&["display-message", "-p", "-t", "pi", "#{pane_pipe}"])
-            .trim(),
-        "1"
+    t.wait_run(
+        &["display-message", "-p", "-t", "pi", "#{pane_pipe}"],
+        "pane_pipe clears once the short-lived pipe command exits",
+        |o| o.trim() == "0",
     );
 }
 
