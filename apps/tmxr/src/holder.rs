@@ -22,13 +22,11 @@
 //!   `KILL_GRACE`; terminated on Windows. If the program has not been
 //!   reaped by [`CLOSE_WAIT`] the holder exits anyway, with a failure.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read as _, Write as _};
 use std::path::Path;
 use std::process::{Child, ExitCode, Stdio};
-use std::sync::mpsc::{
-    Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError, channel, sync_channel,
-};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, channel, sync_channel};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -59,7 +57,11 @@ const REPLAY_PIECE: usize = 64 * 1024;
 
 /// Maximum outbound frames queued for the active connection before a stalled
 /// server is dropped.
-const CONN_QUEUE: usize = 256;
+const CONN_QUEUE: usize = 512;
+
+/// Maximum outbound payload bytes queued for the active connection before a
+/// stalled server is dropped.
+const CONN_QUEUE_BYTES: usize = 2 * RING_BYTES;
 
 /// Output chunks queued for a `pipe-pane` child before more are dropped.
 const PIPE_QUEUE_CHUNKS: usize = 1024;
@@ -174,11 +176,166 @@ pub fn run(endpoint: &Endpoint) -> io::Result<()> {
     result.and(released)
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum EnqueueError {
+    Full,
+    Closed,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum CloseMode {
+    #[default]
+    Open,
+    /// Drain remaining queued frames, then exit (caller handles flushing).
+    Drain,
+    /// Drain remaining queued frames, flush, then hang up the stream.
+    DrainAndHangUp,
+    /// Exit immediately without draining queued frames.
+    Abort,
+}
+
+enum RecvOutcome {
+    Msg(FromHolder),
+    Done { hang_up: bool },
+}
+
+fn msg_payload_bytes(msg: &FromHolder) -> usize {
+    match msg {
+        FromHolder::Output { bytes, .. } => bytes.len(),
+        FromHolder::Error(s) => s.len(),
+        FromHolder::Hello { tty, .. } => tty.as_ref().map_or(0, String::len),
+        FromHolder::TakeFromReply { .. }
+        | FromHolder::Eof
+        | FromHolder::Exited { .. }
+        | FromHolder::PipeEnded => 0,
+    }
+}
+
+#[derive(Default)]
+struct WriteQueueState {
+    queue: VecDeque<FromHolder>,
+    queued_bytes: usize,
+    close_mode: CloseMode,
+}
+
+/// Bounded per-connection outbound queue that coalesces contiguous
+/// [`FromHolder::Output`] chunks up to [`REPLAY_PIECE`] bytes per frame.
+#[derive(Clone, Default)]
+struct WriteQueue {
+    inner: Arc<(Mutex<WriteQueueState>, Condvar)>,
+}
+
+impl WriteQueue {
+    fn try_send(&self, msg: FromHolder) -> Result<(), EnqueueError> {
+        let (lock, cvar) = &*self.inner;
+        let mut state = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.close_mode != CloseMode::Open {
+            return Err(EnqueueError::Closed);
+        }
+        let msg_bytes = msg_payload_bytes(&msg);
+        if state.queued_bytes.saturating_add(msg_bytes) > CONN_QUEUE_BYTES {
+            return Err(EnqueueError::Full);
+        }
+        if let FromHolder::Output { seq, bytes } = msg {
+            if let Some(FromHolder::Output {
+                seq: prev_seq,
+                bytes: prev_bytes,
+            }) = state.queue.back_mut()
+                && prev_seq.checked_add(prev_bytes.len() as u64) == Some(seq)
+                && prev_bytes.len() + bytes.len() <= REPLAY_PIECE
+            {
+                prev_bytes.extend_from_slice(&bytes);
+                state.queued_bytes += msg_bytes;
+                return Ok(());
+            }
+            if state.queue.len() >= CONN_QUEUE {
+                return Err(EnqueueError::Full);
+            }
+            state.queue.push_back(FromHolder::Output { seq, bytes });
+            state.queued_bytes += msg_bytes;
+            cvar.notify_one();
+            return Ok(());
+        }
+        if state.queue.len() >= CONN_QUEUE {
+            return Err(EnqueueError::Full);
+        }
+        state.queue.push_back(msg);
+        state.queued_bytes += msg_bytes;
+        cvar.notify_one();
+        Ok(())
+    }
+
+    fn recv(&self) -> RecvOutcome {
+        let (lock, cvar) = &*self.inner;
+        let mut state = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            if state.close_mode == CloseMode::Abort {
+                return RecvOutcome::Done { hang_up: false };
+            }
+            if let Some(msg) = state.queue.pop_front() {
+                state.queued_bytes = state.queued_bytes.saturating_sub(msg_payload_bytes(&msg));
+                return RecvOutcome::Msg(msg);
+            }
+            match state.close_mode {
+                CloseMode::Open => {
+                    state = cvar.wait(state).unwrap_or_else(PoisonError::into_inner);
+                }
+                CloseMode::Drain | CloseMode::Abort => {
+                    return RecvOutcome::Done { hang_up: false };
+                }
+                CloseMode::DrainAndHangUp => return RecvOutcome::Done { hang_up: true },
+            }
+        }
+    }
+
+    fn close_drain(&self) {
+        let (lock, cvar) = &*self.inner;
+        let mut state = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.close_mode == CloseMode::Open {
+            state.close_mode = CloseMode::Drain;
+            cvar.notify_all();
+        }
+    }
+
+    fn close_drain_and_hang_up(&self) {
+        let (lock, cvar) = &*self.inner;
+        let mut state = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.close_mode == CloseMode::Open {
+            state.close_mode = CloseMode::DrainAndHangUp;
+            cvar.notify_all();
+        }
+    }
+
+    fn close_abort(&self) {
+        let (lock, cvar) = &*self.inner;
+        let mut state = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        state.close_mode = CloseMode::Abort;
+        state.queue.clear();
+        state.queued_bytes = 0;
+        cvar.notify_all();
+    }
+
+    /// Abort the queue only if it is still open; returns `true` when it
+    /// transitioned from `Open` to `Abort`.
+    fn close_abort_if_open(&self) -> bool {
+        let (lock, cvar) = &*self.inner;
+        let mut state = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.close_mode != CloseMode::Open {
+            return false;
+        }
+        state.close_mode = CloseMode::Abort;
+        state.queue.clear();
+        state.queued_bytes = 0;
+        cvar.notify_all();
+        true
+    }
+}
+
 /// The current connection, written by its own bounded writer thread.
 struct Conn {
     id: u64,
     stream: Arc<Stream>,
-    tx: Option<SyncSender<FromHolder>>,
+    queue: WriteQueue,
     writer: Option<JoinHandle<()>>,
     /// The number from which output is sent; `None` until `TakeFrom`.
     from: Option<u64>,
@@ -188,11 +345,18 @@ struct Conn {
     exit_sent: bool,
 }
 
+impl Conn {
+    fn abort_and_hang_up(self) {
+        self.queue.close_abort();
+        hang_up(&self.stream);
+    }
+}
+
 impl Drop for Conn {
     fn drop(&mut self) {
-        // Closing the channel lets the writer thread exit once any in-flight
-        // write finishes.
-        drop(self.tx.take());
+        if self.queue.close_abort_if_open() {
+            hang_up(&self.stream);
+        }
     }
 }
 
@@ -598,7 +762,9 @@ impl Holder {
                 }
             }
             Event::Gone(id) | Event::WriteFailed(id) => {
-                self.pending.remove(&id);
+                if let Some(conn) = self.pending.remove(&id) {
+                    conn.abort_and_hang_up();
+                }
                 if self.conn.as_ref().is_some_and(|c| c.id == id) {
                     self.drop_conn();
                 }
@@ -711,17 +877,33 @@ impl Holder {
         let id = self.next_conn_id;
         let stream = Arc::new(stream);
 
-        let (tx, rx) = sync_channel::<FromHolder>(CONN_QUEUE);
+        let queue = WriteQueue::default();
+        let write_queue = queue.clone();
         let write_stream = Arc::clone(&stream);
         let write_events = self.events.clone();
         let writer = match std::thread::Builder::new()
             .name(format!("tmxr-holder-write-{id}"))
             .spawn(move || {
-                for msg in rx {
-                    if let Err(e) = write_holder_msg(&mut &*write_stream, &msg) {
-                        eprintln!("tmxr holder: connection {id} write failed: {e}");
-                        let _ = write_events.send(Event::WriteFailed(id));
-                        return;
+                loop {
+                    match write_queue.recv() {
+                        RecvOutcome::Msg(msg) => {
+                            if let Err(e) = write_holder_msg(&mut &*write_stream, &msg) {
+                                eprintln!("tmxr holder: connection {id} write failed: {e}");
+                                write_queue.close_abort();
+                                hang_up(&write_stream);
+                                let _ = write_events.send(Event::WriteFailed(id));
+                                return;
+                            }
+                        }
+                        RecvOutcome::Done {
+                            hang_up: do_hang_up,
+                        } => {
+                            if do_hang_up {
+                                flush(&write_stream);
+                                hang_up(&write_stream);
+                            }
+                            return;
+                        }
                     }
                 }
             }) {
@@ -756,7 +938,8 @@ impl Holder {
                 let _ = read_events.send(Event::Gone(id));
             });
         if let Err(e) = reader {
-            drop(tx);
+            queue.close_abort();
+            hang_up(&stream);
             eprintln!("tmxr holder: could not serve connection {id}: {e}");
             return;
         }
@@ -766,7 +949,7 @@ impl Holder {
             Conn {
                 id,
                 stream,
-                tx: Some(tx),
+                queue,
                 writer: Some(writer),
                 from: None,
                 eof_sent: false,
@@ -789,19 +972,19 @@ impl Holder {
             orphan_timeout_ms,
         } = msg
         else {
-            if let Some(tx) = &conn.tx {
-                let _ = tx.try_send(FromHolder::Error(
-                    "unauthenticated connection: expected Hello".into(),
-                ));
-            }
+            let _ = conn.queue.try_send(FromHolder::Error(
+                "unauthenticated connection: expected Hello".into(),
+            ));
+            conn.queue.close_drain_and_hang_up();
             return;
         };
         if let Some(expected) = self.token
             && token != expected
         {
-            if let Some(tx) = &conn.tx {
-                let _ = tx.try_send(FromHolder::Error("invalid holder token".into()));
-            }
+            let _ = conn
+                .queue
+                .try_send(FromHolder::Error("invalid holder token".into()));
+            conn.queue.close_drain_and_hang_up();
             return;
         }
         self.token = Some(token);
@@ -810,13 +993,17 @@ impl Holder {
         self.orphan_timeout_ms = orphan_timeout_ms;
         self.orphan_until = None;
         self.newest = id;
-        self.conn = Some(conn);
+        if let Some(old) = self.conn.replace(conn) {
+            old.abort_and_hang_up();
+        }
         self.flow.set_connected(true);
         self.send_hello();
     }
 
     fn drop_conn(&mut self) {
-        self.conn = None;
+        if let Some(conn) = self.conn.take() {
+            conn.abort_and_hang_up();
+        }
         self.flow.set_connected(false);
         self.start_orphan_timer_if_needed();
     }
@@ -846,7 +1033,11 @@ impl Holder {
                     && token != expected
                 {
                     self.send(FromHolder::Error("invalid holder token".into()));
-                    self.drop_conn();
+                    if let Some(conn) = self.conn.take() {
+                        conn.queue.close_drain_and_hang_up();
+                    }
+                    self.flow.set_connected(false);
+                    self.start_orphan_timer_if_needed();
                     return Ok(false);
                 }
                 self.negotiated_version = version.min(HOLDER_PROTOCOL_VERSION);
@@ -1116,12 +1307,9 @@ impl Holder {
         let Some(conn) = &self.conn else {
             return false;
         };
-        let Some(tx) = &conn.tx else {
-            return false;
-        };
-        match tx.try_send(msg) {
+        match conn.queue.try_send(msg) {
             Ok(()) => true,
-            Err(TrySendError::Full(_)) => {
+            Err(EnqueueError::Full) => {
                 eprintln!(
                     "tmxr holder: connection {} write queue full; dropping",
                     conn.id
@@ -1129,7 +1317,7 @@ impl Holder {
                 self.drop_conn();
                 false
             }
-            Err(TrySendError::Disconnected(_)) => {
+            Err(EnqueueError::Closed) => {
                 self.drop_conn();
                 false
             }
@@ -1142,7 +1330,7 @@ impl Holder {
         let Some(mut conn) = self.conn.take() else {
             return;
         };
-        drop(conn.tx.take());
+        conn.queue.close_drain();
         if let Some(handle) = conn.writer.take() {
             let deadline = Instant::now() + FLUSH_LIMIT;
             while !handle.is_finished() && Instant::now() < deadline {
@@ -1154,6 +1342,31 @@ impl Holder {
         }
         flush(&conn.stream);
     }
+}
+
+/// End the connection both ways without waiting for the peer to read buffered
+/// data, waking any blocked reader or writer thread and delivering EOF to the
+/// peer.
+#[cfg(unix)]
+fn hang_up(stream: &Stream) {
+    use std::os::fd::{AsFd as _, AsRawFd as _};
+    let Stream::UdSocket(socket) = stream;
+    // SAFETY: `shutdown` takes no pointers and names the socket `stream` keeps
+    // open for the call.
+    let _ = unsafe { libc::shutdown(socket.as_fd().as_raw_fd(), libc::SHUT_RDWR) };
+}
+
+/// Disconnect the named pipe server end directly without flushing (flushing
+/// blocks indefinitely on a stalled client), waking any blocked reader or
+/// writer thread and delivering EOF to the peer.
+#[cfg(windows)]
+fn hang_up(stream: &Stream) {
+    use std::os::windows::io::{AsHandle as _, AsRawHandle as _};
+    use windows_sys::Win32::System::Pipes::DisconnectNamedPipe;
+    let Stream::NamedPipe(pipe) = stream;
+    // SAFETY: `DisconnectNamedPipe` takes only the pipe's handle, which
+    // `stream` keeps open for the call.
+    let _ = unsafe { DisconnectNamedPipe(pipe.as_handle().as_raw_handle()) };
 }
 
 /// Nothing to wait for before exiting: a Unix socket keeps what was sent
@@ -1295,5 +1508,113 @@ mod tests {
 
         let mut q = StartupQuery::new(false);
         assert_eq!(q.filter(b"\x1b[6n"), (b"\x1b[6n".to_vec(), false));
+    }
+
+    #[test]
+    fn write_queue_coalesces_contiguous_output_and_enforces_bounds() {
+        // 1. 1,000 tiny contiguous chunks coalesce into a few frames <= REPLAY_PIECE
+        //    without hitting Full.
+        let q = WriteQueue::default();
+        let chunk = vec![b'a'; 100];
+        let mut seq = 0u64;
+        for _ in 0..1000 {
+            q.try_send(FromHolder::Output {
+                seq,
+                bytes: chunk.clone(),
+            })
+            .expect("contiguous tiny chunks should coalesce without hitting Full");
+            seq += chunk.len() as u64;
+        }
+        q.close_drain();
+
+        let mut frames = Vec::new();
+        while let RecvOutcome::Msg(msg) = q.recv() {
+            frames.push(msg);
+        }
+        // 100,000 bytes with REPLAY_PIECE = 65,536 -> 2 frames (65,500 + 34,500).
+        assert_eq!(frames.len(), 2);
+        let mut next_seq = 0u64;
+        let mut total_bytes = 0usize;
+        for frame in frames {
+            let FromHolder::Output { seq: fseq, bytes } = frame else {
+                panic!("expected Output frame");
+            };
+            assert_eq!(fseq, next_seq);
+            assert!(bytes.len() <= REPLAY_PIECE);
+            assert!(bytes.iter().all(|&b| b == b'a'));
+            next_seq += bytes.len() as u64;
+            total_bytes += bytes.len();
+        }
+        assert_eq!(total_bytes, 100_000);
+        assert_eq!(next_seq, 100_000);
+
+        // 2. Non-contiguous Output frames and non-Output frames are not coalesced.
+        let q = WriteQueue::default();
+        q.try_send(FromHolder::Output {
+            seq: 0,
+            bytes: b"ab".to_vec(),
+        })
+        .unwrap();
+        // Gap: seq 5 != 0 + 2
+        q.try_send(FromHolder::Output {
+            seq: 5,
+            bytes: b"cd".to_vec(),
+        })
+        .unwrap();
+        // Non-Output between contiguous Output chunks prevents coalescing across it.
+        q.try_send(FromHolder::PipeEnded).unwrap();
+        q.try_send(FromHolder::Output {
+            seq: 7,
+            bytes: b"ef".to_vec(),
+        })
+        .unwrap();
+        q.close_drain();
+
+        assert!(matches!(
+            q.recv(),
+            RecvOutcome::Msg(FromHolder::Output { seq: 0, ref bytes }) if bytes == b"ab"
+        ));
+        assert!(matches!(
+            q.recv(),
+            RecvOutcome::Msg(FromHolder::Output { seq: 5, ref bytes }) if bytes == b"cd"
+        ));
+        assert!(matches!(q.recv(), RecvOutcome::Msg(FromHolder::PipeEnded)));
+        assert!(matches!(
+            q.recv(),
+            RecvOutcome::Msg(FromHolder::Output { seq: 7, ref bytes }) if bytes == b"ef"
+        ));
+        assert!(matches!(q.recv(), RecvOutcome::Done { hang_up: false }));
+
+        // 3. Frame bound (CONN_QUEUE) triggers Full when frames cannot coalesce.
+        let q = WriteQueue::default();
+        for _ in 0..CONN_QUEUE {
+            q.try_send(FromHolder::PipeEnded).unwrap();
+        }
+        assert_eq!(q.try_send(FromHolder::PipeEnded), Err(EnqueueError::Full));
+        // close_abort drops remaining frames immediately and rejects new sends.
+        q.close_abort();
+        assert!(matches!(q.recv(), RecvOutcome::Done { hang_up: false }));
+        assert_eq!(q.try_send(FromHolder::PipeEnded), Err(EnqueueError::Closed));
+
+        // 4. Byte bound (CONN_QUEUE_BYTES) triggers Full even for contiguous Output.
+        let q = WriteQueue::default();
+        let piece = vec![b'z'; REPLAY_PIECE];
+        let max_pieces = CONN_QUEUE_BYTES / REPLAY_PIECE;
+        let mut seq = 0u64;
+        for _ in 0..max_pieces {
+            q.try_send(FromHolder::Output {
+                seq,
+                bytes: piece.clone(),
+            })
+            .unwrap();
+            seq += piece.len() as u64;
+        }
+        assert_eq!(
+            q.try_send(FromHolder::Output {
+                seq,
+                bytes: vec![b'z'; 1],
+            }),
+            Err(EnqueueError::Full)
+        );
     }
 }
