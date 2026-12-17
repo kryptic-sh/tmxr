@@ -1760,16 +1760,33 @@ fn pane_holders_pipe_pane_survives_upgrade_handoff() {
     assert_eq!(piped(), "0");
 
     let content = wait_log("HPIPE-AFTER2");
-    assert_eq!(
-        content.matches("HPIPE-BEFORE1").count(),
-        1,
-        "pre-upgrade marker must appear exactly once in pipe log:\n{content}"
-    );
-    assert_eq!(
-        content.matches("HPIPE-AFTER2").count(),
-        1,
-        "post-upgrade marker must appear exactly once in pipe log:\n{content}"
-    );
+    #[cfg(unix)]
+    {
+        assert_eq!(
+            content.matches("HPIPE-BEFORE1").count(),
+            1,
+            "pre-upgrade marker must appear exactly once in pipe log:\n{content}"
+        );
+        assert_eq!(
+            content.matches("HPIPE-AFTER2").count(),
+            1,
+            "post-upgrade marker must appear exactly once in pipe log:\n{content}"
+        );
+    }
+    #[cfg(windows)]
+    {
+        // Bundled ConPTY can repaint visible rows of its virtual screen on
+        // reconnect/resize, so a marker still on screen may appear more than
+        // once in the raw byte stream.
+        assert!(
+            content.contains("HPIPE-BEFORE1"),
+            "pre-upgrade marker must appear in pipe log:\n{content}"
+        );
+        assert!(
+            content.contains("HPIPE-AFTER2"),
+            "post-upgrade marker must appear in pipe log:\n{content}"
+        );
+    }
 
     // -o toggles open and closed on holder-backed panes too.
     run_at(&["pipe-pane", "-o", "-t", "upgp:0.0", &pipe_cmd]);
@@ -1806,7 +1823,7 @@ fn kill_pid_hard(pid: u32) {
     }
     #[cfg(windows)]
     {
-        let status = std::process::Command::new("taskkill")
+        let status = tmxr_term::child::command("taskkill")
             .args(["/F", "/PID", &pid.to_string()])
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())

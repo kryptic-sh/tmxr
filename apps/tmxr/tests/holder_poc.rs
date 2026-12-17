@@ -407,6 +407,29 @@ impl Conn {
             }
         }
     }
+
+    /// Drain `FromHolder::Output` while acknowledging each chunk until `needle`
+    /// appears either in the raw byte stream or on a 24x80 terminal screen
+    /// (ConPTY's VT renderer can insert CSI sequences into marker text after a
+    /// heavy output flood).
+    fn drain_with_ack_until(&mut self, needle: &str, context: &str) {
+        let mut emu = tmxr_term::Emulator::new(24, 80, 0);
+        if !self.output.is_empty() {
+            let _ = emu.process(&self.output);
+        }
+        while find(&self.output, needle).is_none() && !emu.screen().contents().contains(needle) {
+            let prev_len = self.output.len();
+            let msg = self.recv();
+            if let Some(other) = self.keep(msg) {
+                panic!("expected output while {context}, got {other:?}");
+            }
+            if self.output.len() > prev_len {
+                let _ = emu.process(&self.output[prev_len..]);
+            }
+            let ack = self.next_seq();
+            self.send(&ToHolder::Ack { seq: ack });
+        }
+    }
 }
 
 fn find(haystack: &[u8], needle: &str) -> Option<usize> {
@@ -884,6 +907,7 @@ fn write_over_ring_cmd(marker: &str) -> Vec<String> {
     let ps = format!(
         "$s = '0123456789abcdef' * 256; \
          for ($i = 0; $i -lt 320; $i++) {{ [Console]::Out.WriteLine($s) }}; \
+         [Console]::Out.WriteLine(); \
          [Console]::Out.WriteLine('{marker}'); \
          Start-Sleep -Seconds 30"
     );
@@ -918,6 +942,7 @@ fn write_over_ring_input(suffix: &str) -> Vec<u8> {
         "powershell.exe -NoProfile -NonInteractive -Command \
          \"$s = '0123456789abcdef' * 256; \
          for ($i = 0; $i -lt 320; $i++) {{ [Console]::Out.WriteLine($s) }}; \
+         [Console]::Out.WriteLine(); \
          [Console]::Out.WriteLine($env:{MARK_VAR} + '-{suffix}')\"\r"
     )
     .into_bytes()
@@ -968,14 +993,7 @@ fn ring_overflow_without_going_reports_gap_on_take_from() {
         next - oldest
     );
     // Keep acknowledging while reading so connected flow control stays open.
-    while find(&second.output, &done).is_none() {
-        let msg = second.recv();
-        if let Some(other) = second.keep(msg) {
-            panic!("expected output while draining overflow, got {other:?}");
-        }
-        let ack = second.next_seq();
-        second.send(&ToHolder::Ack { seq: ack });
-    }
+    second.drain_with_ack_until(&done, "draining overflow");
 
     close(&holder, &mut second, pid);
 }
@@ -1039,14 +1057,7 @@ fn ring_overflow_with_going_retains_from_snapshot_seq() {
         oldest <= snapshot_seq,
         "TakeFrom reported eviction past snapshot_seq: {oldest} > {snapshot_seq}"
     );
-    while find(&second.output, &done).is_none() {
-        let msg = second.recv();
-        if let Some(other) = second.keep(msg) {
-            panic!("expected output while draining Going replay, got {other:?}");
-        }
-        let ack = second.next_seq();
-        second.send(&ToHolder::Ack { seq: ack });
-    }
+    second.drain_with_ack_until(&done, "draining Going replay");
 
     close(&holder, &mut second, pid);
 }
