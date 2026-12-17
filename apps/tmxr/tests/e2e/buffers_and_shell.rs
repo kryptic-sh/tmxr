@@ -297,6 +297,117 @@ fn wait_for_blocks_until_signalled_or_unlocked() {
 }
 
 #[test]
+fn wait_for_event_verbose_and_monitor_hooks_work_end_to_end() {
+    let t = Tmxr::new("wfev");
+    t.run(&["new-session", "-d", "-s", "ev", "-n", "w0"]);
+
+    let spawn_capture = |args: &[&str]| {
+        tmxr_term::child::command(env!("CARGO_BIN_EXE_tmxr"))
+            .args(t.args(args))
+            .envs(t.env())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let wait_output_within = |mut child: std::process::Child, label: &str| {
+        let deadline = Instant::now() + TIMEOUT;
+        while Instant::now() < deadline {
+            if child.try_wait().unwrap().is_some() {
+                return child.wait_with_output().unwrap();
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("{label}: timed out after {TIMEOUT:?}");
+    };
+
+    // 1. wait-for -E -v -F on window-renamed: prints payload keys for both
+    //    non-matching and matching renames, exits when -F is true.
+    let waiter = spawn_capture(&[
+        "wait-for",
+        "-E",
+        "-v",
+        "-F",
+        "#{==:#{new_name},target}",
+        "window-renamed",
+    ]);
+    t.wait_run(
+        &["wait-for", "-l", "-E", "window-renamed"],
+        "event waiter registered",
+        |o| !o.trim().is_empty(),
+    );
+    t.run(&["rename-window", "-t", "ev:0", "other"]);
+    t.run(&["rename-window", "-t", "ev:0", "target"]);
+    let out = wait_output_within(waiter, "wait-for -E -v -F window-renamed");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("event=window-renamed"), "{stdout}");
+    assert!(stdout.contains("old_name=w0"), "{stdout}");
+    assert!(stdout.contains("new_name=other"), "{stdout}");
+    assert!(stdout.contains("old_name=other"), "{stdout}");
+    assert!(stdout.contains("new_name=target"), "{stdout}");
+
+    // 2. set-hook -E fires user @ events and wakes wait-for -E -v.
+    let ping = spawn_capture(&["wait-for", "-E", "-v", "@ping"]);
+    t.wait_run(
+        &["wait-for", "-l", "-E", "@ping"],
+        "@ping waiter registered",
+        |o| !o.trim().is_empty(),
+    );
+    t.run(&["set-hook", "-E", "@ping"]);
+    let out = wait_output_within(ping, "wait-for -E -v @ping");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("event=@ping"), "{stdout}");
+
+    // 3. set-hook -B monitor hook: fires once a second on change, runs its
+    //    command with #{hook_value}/#{hook_last}, and wakes wait-for -E -v.
+    t.run(&[
+        "set-hook",
+        "-g",
+        "-B",
+        "@mon::#{@val}",
+        "set -g @hit \"#{hook}|#{hook_value}|#{hook_last}\"",
+    ]);
+    assert_eq!(t.run(&["show-hooks", "-g", "-B"]).trim(), "@mon::#{@val}");
+
+    let mon_wait = spawn_capture(&["wait-for", "-E", "-v", "@mon"]);
+    t.wait_run(
+        &["wait-for", "-l", "-E", "@mon"],
+        "@mon waiter registered",
+        |o| !o.trim().is_empty(),
+    );
+    t.run(&["set-option", "-g", "@val", "changed"]);
+    let out = wait_output_within(mon_wait, "wait-for -E -v @mon");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("event=@mon"), "{stdout}");
+    assert!(stdout.contains("value=changed"), "{stdout}");
+    assert!(stdout.contains("last="), "{stdout}");
+    assert_eq!(
+        t.run(&["show-options", "-gv", "@hit"]).trim(),
+        "@mon|changed|"
+    );
+
+    t.run(&["set-hook", "-g", "-u", "-B", "@mon"]);
+    assert_eq!(t.run(&["show-hooks", "-g", "-B"]).trim(), "");
+}
+
+#[test]
 fn run_shell_children_get_tmxr_and_the_session_environment() {
     let t = Tmxr::new("jobenv");
     t.run(&["new-session", "-d", "-s", "je"]);

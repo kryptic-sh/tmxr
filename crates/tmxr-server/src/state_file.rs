@@ -751,6 +751,7 @@ impl Server {
                     cwd: s.cwd,
                     env: restore_env(&s.env),
                     hooks: s.hooks,
+                    monitor_hooks: crate::hooks::MonitorTable::new(),
                     options,
                     created: from_unix_secs(s.created_unix_secs),
                     last_used: now,
@@ -806,6 +807,7 @@ impl Server {
                 silence_raised: false,
                 last_output: now,
                 hooks: w.hooks,
+                monitor_hooks: crate::hooks::MonitorTable::new(),
             };
             for (pid, rect) in win.visible_rects() {
                 pane_rects.insert(pid, rect);
@@ -980,6 +982,7 @@ impl Server {
                     pipe: None,
                     holder_piping,
                     hooks: p.hooks,
+                    monitor_hooks: crate::hooks::MonitorTable::new(),
                     options: pane_options,
                     scrollbar_shown_until: None,
                 },
@@ -1252,6 +1255,7 @@ mod tests {
                 cwd: PathBuf::from("/tmp"),
                 env,
                 hooks: HookTable::from([("session-renamed".into(), vec!["display hi".into()])]),
+                monitor_hooks: crate::hooks::MonitorTable::new(),
                 options: sess_opts,
                 created: from_unix_secs(1_700_000_000),
                 last_used: Instant::now(),
@@ -1296,6 +1300,7 @@ mod tests {
                 silence_raised: false,
                 last_output: Instant::now(),
                 hooks: HookTable::new(),
+                monitor_hooks: crate::hooks::MonitorTable::new(),
             },
         );
 
@@ -1333,6 +1338,7 @@ mod tests {
                 pipe: None,
                 holder_piping: false,
                 hooks: HookTable::new(),
+                monitor_hooks: crate::hooks::MonitorTable::new(),
                 options: pane_opts,
                 scrollbar_shown_until: None,
             },

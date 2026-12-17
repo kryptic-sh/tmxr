@@ -84,6 +84,11 @@ impl Server {
         let name = match &job.work {
             Work::Channel(wait) => {
                 let wait = wait.clone();
+                let waiter_id = then
+                    .reply
+                    .as_ref()
+                    .map(|(cid, _)| format!("client-{cid}"))
+                    .or_else(|| then.ctx.client.map(|cid| format!("client-{cid}")));
                 let done = Done {
                     job,
                     output: String::new(),
@@ -91,7 +96,7 @@ impl Server {
                     status: 0,
                     then,
                 };
-                self.waits.enqueue(done, &wait);
+                self.waits.enqueue(waiter_id, done, &wait);
                 return;
             }
             Work::If { .. } => "if-shell",

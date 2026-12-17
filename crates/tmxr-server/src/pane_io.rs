@@ -1496,6 +1496,7 @@ mod tests {
                 cwd: PathBuf::from("/"),
                 env: crate::model::Environment::default(),
                 hooks: crate::hooks::HookTable::new(),
+                monitor_hooks: crate::hooks::MonitorTable::new(),
                 options: tmxr_config::OwnSessionOptions::default(),
                 created: std::time::SystemTime::now(),
                 last_used: Instant::now(),
@@ -1530,6 +1531,7 @@ mod tests {
                 silence_raised: false,
                 last_output: Instant::now(),
                 hooks: crate::hooks::HookTable::new(),
+                monitor_hooks: crate::hooks::MonitorTable::new(),
             },
         );
         srv.panes.insert(
@@ -1558,6 +1560,7 @@ mod tests {
                 pipe: None,
                 holder_piping: false,
                 hooks: crate::hooks::HookTable::new(),
+                monitor_hooks: crate::hooks::MonitorTable::new(),
                 options: tmxr_config::OwnOptions::default(),
                 scrollbar_shown_until: None,
             },
@@ -1774,6 +1777,7 @@ mod tests {
                 cwd: PathBuf::from("/"),
                 env: crate::model::Environment::default(),
                 hooks: crate::hooks::HookTable::new(),
+                monitor_hooks: crate::hooks::MonitorTable::new(),
                 options: tmxr_config::OwnSessionOptions::default(),
                 created: std::time::SystemTime::now(),
                 last_used: Instant::now(),
@@ -1808,6 +1812,7 @@ mod tests {
                 silence_raised: false,
                 last_output: Instant::now(),
                 hooks: crate::hooks::HookTable::new(),
+                monitor_hooks: crate::hooks::MonitorTable::new(),
             },
         );
         srv.panes.insert(
@@ -1836,6 +1841,7 @@ mod tests {
                 pipe: None,
                 holder_piping: false,
                 hooks: crate::hooks::HookTable::new(),
+                monitor_hooks: crate::hooks::MonitorTable::new(),
                 options: tmxr_config::OwnOptions::default(),
                 scrollbar_shown_until: None,
             },

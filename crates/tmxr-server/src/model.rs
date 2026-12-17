@@ -70,6 +70,8 @@ pub struct Pane {
     pub holder_piping: bool,
     /// `set-hook -p`: hooks for events in this pane.
     pub hooks: crate::hooks::HookTable,
+    /// `set-hook -p -B`: monitor hooks scoped to this pane.
+    pub monitor_hooks: crate::hooks::MonitorTable,
     /// `set-option -p`: options set on this pane, over its window's.
     pub options: tmxr_config::OwnOptions,
     /// When an overlay scrollbar (`modal` or `auto-hide`) hides again,
@@ -215,6 +217,8 @@ pub struct Window {
     pub last_output: Instant,
     /// `set-hook -w`: hooks for events in this window.
     pub hooks: crate::hooks::HookTable,
+    /// `set-hook -w -B`: monitor hooks scoped to this window.
+    pub monitor_hooks: crate::hooks::MonitorTable,
 }
 
 impl Window {
@@ -341,6 +345,8 @@ pub struct Session {
     pub env: Environment,
     /// This session's hooks, in place of the global ones of the same name.
     pub hooks: crate::hooks::HookTable,
+    /// `set-hook -B`: monitor hooks scoped to this session.
+    pub monitor_hooks: crate::hooks::MonitorTable,
     /// `set-option` without `-g`: options set on this session, over the
     /// global ones.
     pub options: tmxr_config::OwnSessionOptions,

@@ -385,8 +385,18 @@ pub struct Server {
     pub socket_access: tmxr_proto::socket::Access,
     /// Global hooks (`set-hook -g`).
     pub hooks: crate::hooks::HookTable,
+    /// Global monitor hooks (`set-hook -g -B`).
+    pub monitor_hooks: crate::hooks::MonitorTable,
     /// Events whose hooks run once the current event is handled.
     pub pending_hooks: Vec<crate::hooks::Pending>,
+    /// Active hook format context while a hook's commands run (`#{hook}`,
+    /// `#{hook_value}`, `#{hook_last}`, `#{hook_session}`, etc.).
+    pub hook_ctx: Option<crate::hooks::HookFormat>,
+    /// Per-hook `(fire_count, last_fire_unix_secs)` for `#{hook_fire_count}`
+    /// and `#{hook_fire_time}`.
+    pub hook_stats: BTreeMap<String, (u64, u64)>,
+    /// When monitor hooks were last evaluated (once a second).
+    pub last_monitor_tick: Instant,
     /// The state the notification hooks last saw (`notify`).
     pub watched: crate::notify::Watched,
     /// Why the config file was not used when the server started, shown to
@@ -555,7 +565,11 @@ impl Server {
             acl: crate::access::SharedAcl::default(),
             socket_access: tmxr_proto::socket::Access::Owner,
             hooks,
+            monitor_hooks: crate::hooks::MonitorTable::new(),
             pending_hooks: Vec::new(),
+            hook_ctx: None,
+            hook_stats: BTreeMap::new(),
+            last_monitor_tick: Instant::now(),
             hook_fired_by: None,
             watched: crate::notify::Watched::default(),
             config_error: None,
@@ -634,6 +648,9 @@ impl Server {
             if silence > 0 && !w.silence_raised {
                 due.push(w.last_output + secs(silence));
             }
+        }
+        if self.has_monitor_hooks() {
+            due.push(self.last_monitor_tick + secs(1));
         }
         if self.panes.values().any(|p| p.clock) {
             // The clock shows seconds: the next one, on the wall clock.
@@ -1554,6 +1571,12 @@ impl Server {
         self.lock_idle_clients();
         self.tidy_format_jobs();
         let now = Instant::now();
+        if self.has_monitor_hooks()
+            && now.duration_since(self.last_monitor_tick) >= Duration::from_secs(1)
+        {
+            self.last_monitor_tick = now;
+            self.tick_monitor_hooks();
+        }
         if !self.exiting && now.duration_since(self.socket_refreshed) >= SOCKET_REFRESH {
             self.socket_refreshed = now;
             if let Err(e) = self.endpoint.refresh() {

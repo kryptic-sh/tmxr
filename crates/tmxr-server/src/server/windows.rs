@@ -74,6 +74,7 @@ impl Server {
                 cwd: cwd.clone(),
                 env,
                 hooks: crate::hooks::HookTable::new(),
+                monitor_hooks: crate::hooks::MonitorTable::new(),
                 options: tmxr_config::OwnSessionOptions::default(),
                 created: SystemTime::now(),
                 last_used: Instant::now(),
@@ -168,6 +169,7 @@ impl Server {
                 last_output: Instant::now(),
                 silence_raised: false,
                 hooks: crate::hooks::HookTable::new(),
+                monitor_hooks: crate::hooks::MonitorTable::new(),
             },
         );
         if let Err(e) = self.spawn_pane(pid, wid, session, argv.as_deref(), cwd, env, cols, rows) {
@@ -559,6 +561,7 @@ impl Server {
                 last_output: Instant::now(),
                 silence_raised: false,
                 hooks: crate::hooks::HookTable::new(),
+                monitor_hooks: crate::hooks::MonitorTable::new(),
             },
         );
         if let Some(p) = self.panes.get_mut(&pane) {

@@ -483,7 +483,7 @@ pub(super) fn show(
         print(out, n);
     }
     if a.has('H') {
-        show_hooks(srv, scope, a, out, None);
+        show_hooks(srv, ctx, scope, a, out, None);
     }
     Ok(())
 }
@@ -563,7 +563,8 @@ fn hooks_at(srv: &Server, scope: Scope) -> Vec<(&str, &[String])> {
 /// `name[index] command`, with `-A` the inherited ones too, marked `*`.
 /// Hooks set nowhere are left out, as `show-hooks` leaves them.
 /// `show-hooks`: the hooks of the table its flags pick, as `show-options -H`
-/// lists them.
+/// lists them; with `-B`, the monitor hook subscriptions installed at that
+/// scope.
 pub(super) fn show_hooks_command(
     srv: &Server,
     ctx: &Ctx,
@@ -571,6 +572,9 @@ pub(super) fn show_hooks_command(
     out: &mut Outcome,
 ) -> Result<(), String> {
     let scope = scope(srv, ctx, a, false, None)?;
+    if a.has('B') {
+        return show_monitor_hooks(srv, ctx, scope, a, out);
+    }
     // One hook (or one of its commands, `name[i]`), as tmux's; a name
     // tmxr does not fire is an unknown option there.
     let only = match a.positional().first() {
@@ -583,12 +587,76 @@ pub(super) fn show_hooks_command(
         }
         None => None,
     };
-    show_hooks(srv, scope, a, out, only);
+    show_hooks(srv, ctx, scope, a, out, only);
     Ok(())
+}
+
+fn show_monitor_hooks(
+    srv: &Server,
+    ctx: &Ctx,
+    scope: Scope,
+    a: &Args,
+    out: &mut Outcome,
+) -> Result<(), String> {
+    let table = match scope {
+        Scope::GlobalSession | Scope::GlobalWindow => Some(&srv.monitor_hooks),
+        Scope::Session(s) => srv.sessions.get(&s).map(|s| &s.monitor_hooks),
+        Scope::Window(w) => srv.windows.get(&w).map(|w| &w.monitor_hooks),
+        Scope::Pane(p) => srv.panes.get(&p).map(|p| &p.monitor_hooks),
+    };
+    let only = a.positional().first().map(String::as_str);
+    if let Some(name) = only
+        && !table.is_some_and(|t| t.contains_key(name))
+    {
+        return Err(format!("invalid option: {name}"));
+    }
+    let fmt = a.value('F');
+    let base = scope_vars(srv, ctx, scope);
+    for (name, mon) in table.into_iter().flatten() {
+        if only.is_some_and(|want| want != name) {
+            continue;
+        }
+        if let Some(fmt) = fmt {
+            let hook = crate::hooks::HookFormat {
+                name: Some(mon.name.clone()),
+                monitor_target: Some(mon.what.clone()),
+                monitor_format: Some(mon.format.clone()),
+                fire_count: Some(mon.fire_count),
+                fire_time: mon.fire_time,
+                ..crate::hooks::HookFormat::default()
+            };
+            let vars = crate::vars::HookVars { base, hook: &hook };
+            let _ = writeln!(out.stdout, "{}", tmxr_command::format::expand(fmt, &vars));
+        } else {
+            let _ = writeln!(out.stdout, "{}:{}:{}", mon.name, mon.what, mon.format);
+        }
+    }
+    Ok(())
+}
+
+fn scope_vars<'a>(srv: &'a Server, ctx: &Ctx, scope: Scope) -> crate::vars::Vars<'a> {
+    let (session, window, pane) = match scope {
+        Scope::GlobalSession | Scope::GlobalWindow => (None, None, ctx.pane),
+        Scope::Session(s) => (Some(s), None, None),
+        Scope::Window(w) => (srv.session_of_window(w), Some(w), None),
+        Scope::Pane(p) => {
+            let w = srv.panes.get(&p).map(|p| p.window);
+            (w.and_then(|w| srv.session_of_window(w)), w, Some(p))
+        }
+    };
+    crate::vars::Vars {
+        srv,
+        session,
+        window,
+        pane,
+        client: ctx.client,
+        kind: crate::vars::Kind::of(session, window, pane),
+    }
 }
 
 fn show_hooks(
     srv: &Server,
+    ctx: &Ctx,
     scope: Scope,
     a: &Args,
     out: &mut Outcome,
@@ -624,12 +692,29 @@ fn show_hooks(
         .filter(|n| global || hooks.contains_key(n))
         .collect();
     // Set hooks outside tmux's table (an `after-` hook for a command it
-    // has none for) go last, by name.
+    // has none for, or a `@` user hook) go last, by name.
     names.extend(hooks.keys().copied().filter(|n| !table.contains(n)));
     if let Some((name, _)) = only {
         names = vec![name];
     }
+    let fmt = a.value('F');
+    let base = scope_vars(srv, ctx, scope);
     for name in names {
+        if let Some(fmt) = fmt {
+            let (count, time) = srv
+                .hook_stats
+                .get(name)
+                .map_or((0, None), |&(c, t)| (c, Some(t)));
+            let hook = crate::hooks::HookFormat {
+                name: Some(name.to_owned()),
+                fire_count: Some(count),
+                fire_time: time,
+                ..crate::hooks::HookFormat::default()
+            };
+            let vars = crate::vars::HookVars { base, hook: &hook };
+            let _ = writeln!(out.stdout, "{}", tmxr_command::format::expand(fmt, &vars));
+            continue;
+        }
         let Some(&(mark, cmds)) = hooks.get(name) else {
             if !a.has('v') {
                 let _ = writeln!(out.stdout, "{name}");

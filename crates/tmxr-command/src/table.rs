@@ -566,10 +566,10 @@ pub const COMMANDS: &[CommandSpec] = &[
     cmd!(
         "set-hook",
         None,
-        "agpRt:uw",
-        1,
+        "aB:EgpRt:Tuw",
+        0,
         2,
-        "[-agpRuw] [-t target-session] hook [command]"
+        "[-agpERTuw] [-B name:what:format] [-t target-pane] [hook] [command]"
     ),
     cmd!(
         "set-option",
@@ -599,10 +599,10 @@ pub const COMMANDS: &[CommandSpec] = &[
     cmd!(
         "show-hooks",
         None,
-        "gpt:w",
+        "BF:gpt:w",
         0,
         1,
-        "[-gpw] [-t target-pane] [hook]"
+        "[-Bgpw] [-F format] [-t target-pane] [hook]"
     ),
     cmd!("show-messages", Some("showmsgs"), "", 0, 0, ""),
     cmd!(
@@ -697,10 +697,10 @@ pub const COMMANDS: &[CommandSpec] = &[
     cmd!(
         "wait-for",
         Some("wait"),
-        "LSU",
+        "EF:LSUlvw:",
         1,
         1,
-        "[-L | -S | -U] channel"
+        "[-ELSUlv] [-F format] [-w waiter] name"
     ),
 ];
 
@@ -1010,5 +1010,56 @@ mod tests {
             parse(&v(&["kill-server", "-z"])),
             Err(CommandError::Args { .. })
         ));
+    }
+
+    #[test]
+    fn parse_tmux_38_hook_and_wait_for_flags() {
+        let p = parse(&v(&["set-hook", "-g", "-T", "-B", "@mon::#{@val}", "ls"])).unwrap();
+        assert!(p.args.has('g'));
+        assert!(p.args.has('T'));
+        assert_eq!(p.args.value('B'), Some("@mon::#{@val}"));
+        assert_eq!(p.args.positional(), &["ls"]);
+
+        let p = parse(&v(&["set-hook", "-g", "-B", "@mon::#{@val}"])).unwrap();
+        assert_eq!(p.args.value('B'), Some("@mon::#{@val}"));
+        assert!(p.args.positional().is_empty());
+
+        let p = parse(&v(&["set-hook", "-E", "@ping"])).unwrap();
+        assert!(p.args.has('E'));
+        assert_eq!(p.args.positional(), &["@ping"]);
+
+        let p = parse(&v(&[
+            "show-hooks",
+            "-g",
+            "-B",
+            "-F",
+            "#{hook_monitor_format}",
+        ]))
+        .unwrap();
+        assert!(p.args.has('g'));
+        assert!(p.args.has('B'));
+        assert_eq!(p.args.value('F'), Some("#{hook_monitor_format}"));
+
+        let p = parse(&v(&[
+            "wait-for",
+            "-E",
+            "-v",
+            "-F",
+            "#{==:#{new_name},x}",
+            "window-renamed",
+        ]))
+        .unwrap();
+        assert!(p.args.has('E'));
+        assert!(p.args.has('v'));
+        assert_eq!(p.args.value('F'), Some("#{==:#{new_name},x}"));
+        assert_eq!(p.args.positional(), &["window-renamed"]);
+
+        let p = parse(&v(&["wait-for", "-l", "-E", "@ping"])).unwrap();
+        assert!(p.args.has('l'));
+        assert!(p.args.has('E'));
+
+        let p = parse(&v(&["wait-for", "-w", "client-1", "-E", "@ping"])).unwrap();
+        assert_eq!(p.args.value('w'), Some("client-1"));
+        assert!(p.args.has('E'));
     }
 }

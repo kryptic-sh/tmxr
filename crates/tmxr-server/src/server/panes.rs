@@ -117,6 +117,7 @@ impl Server {
                 pipe: None,
                 holder_piping: false,
                 hooks: crate::hooks::HookTable::new(),
+                monitor_hooks: crate::hooks::MonitorTable::new(),
                 options: tmxr_config::OwnOptions::default(),
                 scrollbar_shown_until: None,
             },
@@ -473,6 +474,7 @@ impl Server {
         }
         if let Some(p) = self.panes.get_mut(&pid) {
             p.hooks = old.hooks;
+            p.monitor_hooks = old.monitor_hooks;
             p.options = old.options;
             p.input_off = old.input_off;
             p.pipe = old.pipe;
@@ -595,6 +597,7 @@ impl Server {
                     pipe: None,
                     holder_piping: false,
                     hooks: crate::hooks::HookTable::new(),
+                    monitor_hooks: crate::hooks::MonitorTable::new(),
                     options: tmxr_config::OwnOptions::default(),
                     scrollbar_shown_until: None,
                 },

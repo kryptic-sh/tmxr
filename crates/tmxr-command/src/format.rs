@@ -617,7 +617,8 @@ fn split_top(s: &str) -> Vec<&str> {
     parts
 }
 
-fn truthy(s: &str) -> bool {
+/// Whether a formatted string is truthy in tmux's sense (non-empty and not `"0"`).
+pub fn truthy(s: &str) -> bool {
     !s.is_empty() && s != "0"
 }
 

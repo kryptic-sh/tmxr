@@ -169,16 +169,6 @@ presets, most of `vars.rs`, and the Windows parts of `process.rs` (skimmed).
   `session_picker_shows_the_highlighted_session_in_the_client` on Linux only;
   not tried by hand.
 
-## tmux 3.8 features tmxr does not have yet
-
-The owner asked (2026-11-27) for tmxr to follow tmux 3.8; these are the parts of
-3.8 that are subsystems rather than behaviour changes, left for their own work.
-Each was read in tmux 3.8's source (`options-table.c`, `hooks.c`), not tried.
-
-- **tmux 3.8 hook event arguments and monitor hooks.** tmux 3.8 gives hooks
-  event key/value arguments (`hooks_insert_event`; `wait-for -v` shows them) and
-  monitor hooks (`set-hook -B`), which tmxr does not implement yet.
-
 ## Gaps found by review (2026-11-02)
 
 A read-only review after v0.14.0, looking for input or terminal state that tmxr

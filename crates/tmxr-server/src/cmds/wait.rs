@@ -1,6 +1,8 @@
 //! `wait-for`: a command list waits on a channel for a signal or its lock,
-//! from a command client, a bind or anywhere else commands run.
+//! or waits for a hook / `@` event (`-E`), from a command client, a bind or
+//! anywhere else commands run.
 
+use std::fmt::Write;
 use std::time::Duration;
 
 use tmxr_command::Parsed;
@@ -21,14 +23,51 @@ pub(super) fn run(
     }
     let a = &p.args;
     let name = a.positional()[0].clone();
-    // The rest of the list waits as a job, queued on the channel.
+    let event = a.has('E');
+    let channel_op = a.has('S') || a.has('L') || a.has('U');
+
+    if event && channel_op {
+        return Err("wait-for: -E cannot be combined with -L, -S, or -U".into());
+    }
+    if a.has('l') && (a.value('w').is_some() || channel_op) {
+        return Err("wait-for: -l cannot be combined with -w, -L, -S, or -U".into());
+    }
+    if a.value('w').is_some() && channel_op {
+        return Err("wait-for: -w cannot be combined with -L, -S, or -U".into());
+    }
+    if !event && (a.value('F').is_some() || a.has('v')) {
+        return Err("wait-for: -F and -v require -E".into());
+    }
+
+    if a.has('l') {
+        for id in srv.waits.list(&name, event) {
+            let _ = writeln!(out.stdout, "{id}");
+        }
+        return Ok(true);
+    }
+
+    if let Some(waiter) = a.value('w') {
+        let (mut done, output) = srv.waits.wake_waiter(&name, waiter, event)?;
+        done.output = output;
+        srv.job_done(done);
+        return Ok(true);
+    }
+
+    // The rest of the list waits as a job, queued on the channel or event.
     let wait = |w| Job {
         delay: Duration::ZERO,
         work: Work::Channel(w),
         session: None,
         rest: Vec::new(),
     };
-    if a.has('S') {
+
+    if event {
+        out.job = Some(wait(Wait::Event {
+            name,
+            format: a.value('F').map(str::to_owned),
+            verbose: a.has('v'),
+        }));
+    } else if a.has('S') {
         for done in srv.waits.signal(&name) {
             srv.job_done(done);
         }

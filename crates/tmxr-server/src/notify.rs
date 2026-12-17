@@ -147,7 +147,7 @@ impl Server {
     pub fn queue_changes(&mut self) {
         let now = Watched::of(self);
         let before = std::mem::replace(&mut self.watched, now.clone());
-        let mut fired = Vec::new();
+        let mut fired: Vec<(&'static str, HookScope, BTreeMap<String, String>)> = Vec::new();
         for (id, s) in &now.sessions {
             let Some(old) = before.sessions.get(id) else {
                 continue;
@@ -157,10 +157,13 @@ impl Server {
                 ..HookScope::default()
             };
             if old.name != s.name {
-                fired.push(("session-renamed", scope));
+                let mut args = BTreeMap::new();
+                args.insert("old_name".into(), old.name.clone());
+                args.insert("new_name".into(), s.name.clone());
+                fired.push(("session-renamed", scope, args));
             }
             if old.current != s.current {
-                fired.push(("session-window-changed", scope));
+                fired.push(("session-window-changed", scope, BTreeMap::new()));
             }
             for w in s.windows.difference(&old.windows) {
                 fired.push((
@@ -169,6 +172,7 @@ impl Server {
                         window: Some(*w),
                         ..scope
                     },
+                    BTreeMap::new(),
                 ));
             }
             for w in old.windows.difference(&s.windows) {
@@ -178,6 +182,7 @@ impl Server {
                         window: Some(*w),
                         ..scope
                     },
+                    BTreeMap::new(),
                 ));
             }
         }
@@ -190,16 +195,19 @@ impl Server {
                 ..HookScope::default()
             };
             if old.name != w.name {
-                fired.push(("window-renamed", scope));
+                let mut args = BTreeMap::new();
+                args.insert("old_name".into(), old.name.clone());
+                args.insert("new_name".into(), w.name.clone());
+                fired.push(("window-renamed", scope, args));
             }
             if old.active != w.active {
-                fired.push(("window-pane-changed", scope));
+                fired.push(("window-pane-changed", scope, BTreeMap::new()));
             }
             if old.layout != w.layout {
-                fired.push(("window-layout-changed", scope));
+                fired.push(("window-layout-changed", scope, BTreeMap::new()));
             }
             if old.size != w.size {
-                fired.push(("window-resized", scope));
+                fired.push(("window-resized", scope, BTreeMap::new()));
             }
             if old.zoomed != w.zoomed {
                 fired.push((
@@ -209,6 +217,7 @@ impl Server {
                         "window-unzoomed"
                     },
                     scope,
+                    BTreeMap::new(),
                 ));
             }
         }
@@ -221,7 +230,7 @@ impl Server {
                 ..HookScope::default()
             };
             if old.in_mode != p.in_mode {
-                fired.push(("pane-mode-changed", scope));
+                fired.push(("pane-mode-changed", scope, BTreeMap::new()));
                 fired.push((
                     if p.in_mode {
                         "pane-mode-entered"
@@ -229,13 +238,17 @@ impl Server {
                         "pane-mode-exited"
                     },
                     scope,
+                    BTreeMap::new(),
                 ));
             }
             if old.title != p.title {
-                fired.push(("pane-title-changed", scope));
+                let mut args = BTreeMap::new();
+                args.insert("old_title".into(), old.title.clone().unwrap_or_default());
+                args.insert("new_title".into(), p.title.clone().unwrap_or_default());
+                fired.push(("pane-title-changed", scope, args));
             }
             if old.size != p.size {
-                fired.push(("pane-resized", scope));
+                fired.push(("pane-resized", scope, BTreeMap::new()));
             }
         }
         if before.marked != now.marked {
@@ -243,14 +256,14 @@ impl Server {
                 pane: now.marked.or(before.marked),
                 ..HookScope::default()
             };
-            fired.push(("marked-pane-changed", scope));
+            fired.push(("marked-pane-changed", scope, BTreeMap::new()));
         }
-        for (name, scope) in fired {
+        for (name, scope, args) in fired {
             let ctx = Ctx {
                 pane: self.scope_pane(scope),
                 ..Ctx::default()
             };
-            self.queue_hook(name, ctx, scope);
+            self.queue_hook_args(name, ctx, scope, args);
         }
         for (id, c) in &now.clients {
             let Some(old) = before.clients.get(id) else {

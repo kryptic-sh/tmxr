@@ -55,6 +55,20 @@ pub const NAMES: &[&str] = &[
     "cursor_y",
     "history_limit",
     "history_size",
+    "hook",
+    "hook_client",
+    "hook_fire_count",
+    "hook_fire_time",
+    "hook_last",
+    "hook_monitor_format",
+    "hook_monitor_target",
+    "hook_pane",
+    "hook_session",
+    "hook_session_name",
+    "hook_value",
+    "hook_window",
+    "hook_window_index",
+    "hook_window_name",
     "host",
     "host_short",
     "insert_flag",
@@ -991,6 +1005,20 @@ impl<'a> Context for Vars<'a> {
             }
             // The command whose formats these are, as tmux's.
             "command" => srv.hook_fired_by.or(srv.running)?.to_owned(),
+            "hook" => srv.hook_ctx.as_ref()?.get_var(srv, "hook")?,
+            "hook_client" => srv.hook_ctx.as_ref()?.get_var(srv, "hook_client")?,
+            "hook_fire_count" => srv.hook_ctx.as_ref()?.get_var(srv, "hook_fire_count")?,
+            "hook_fire_time" => srv.hook_ctx.as_ref()?.get_var(srv, "hook_fire_time")?,
+            "hook_last" => srv.hook_ctx.as_ref()?.get_var(srv, "hook_last")?,
+            "hook_monitor_format" => srv.hook_ctx.as_ref()?.get_var(srv, "hook_monitor_format")?,
+            "hook_monitor_target" => srv.hook_ctx.as_ref()?.get_var(srv, "hook_monitor_target")?,
+            "hook_pane" => srv.hook_ctx.as_ref()?.get_var(srv, "hook_pane")?,
+            "hook_session" => srv.hook_ctx.as_ref()?.get_var(srv, "hook_session")?,
+            "hook_session_name" => srv.hook_ctx.as_ref()?.get_var(srv, "hook_session_name")?,
+            "hook_value" => srv.hook_ctx.as_ref()?.get_var(srv, "hook_value")?,
+            "hook_window" => srv.hook_ctx.as_ref()?.get_var(srv, "hook_window")?,
+            "hook_window_index" => srv.hook_ctx.as_ref()?.get_var(srv, "hook_window_index")?,
+            "hook_window_name" => srv.hook_ctx.as_ref()?.get_var(srv, "hook_window_name")?,
             // A cell's size in pixels: the window's per-cell pixel dimensions
             // when reported by its sizing client, else tmux's defaults
             // (`DEFAULT_XPIXEL` / `DEFAULT_YPIXEL`).
@@ -1172,8 +1200,45 @@ impl<'a> Context for Vars<'a> {
                     " ".to_owned()
                 }
             }
-            _ => return self.option(name),
+            _ => {
+                return srv
+                    .hook_ctx
+                    .as_ref()
+                    .and_then(|h| h.args.get(name).cloned())
+                    .or_else(|| self.option(name));
+            }
         })
+    }
+}
+
+/// [`Vars`] overlaid with a [`crate::hooks::HookFormat`] for `show-hooks -F`
+/// and `wait-for -E -F` evaluation without mutating [`Server`].
+pub struct HookVars<'a> {
+    pub base: Vars<'a>,
+    pub hook: &'a crate::hooks::HookFormat,
+}
+
+impl<'a> Context for HookVars<'a> {
+    fn job(&self, cmd: &str, expanded: &str) -> Option<String> {
+        self.base.job(cmd, expanded)
+    }
+
+    fn name_exists(&self, kind: NameKind, name: &str) -> Option<bool> {
+        self.base.name_exists(kind, name)
+    }
+
+    fn loop_items(&self, kind: LoopKind) -> Option<Vec<LoopItem<'_>>> {
+        self.base.loop_items(kind)
+    }
+
+    fn pane_lines(&self) -> Option<Vec<String>> {
+        self.base.pane_lines()
+    }
+
+    fn get(&self, name: &str) -> Option<String> {
+        self.hook
+            .get_var(self.base.srv, name)
+            .or_else(|| self.base.get(name))
     }
 }
 
