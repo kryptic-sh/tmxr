@@ -1102,6 +1102,7 @@ impl Server {
                     && self.pane_options(pid).allow_rename
                 {
                     self.program_rename(wid, &name);
+                    self.live_state_dirty = true;
                 }
                 let pane_scope = crate::hooks::HookScope {
                     window: Some(wid),
@@ -1137,6 +1138,9 @@ impl Server {
                     };
                     self.queue_hook(hook, pane_ctx.clone(), pane_scope);
                 }
+                if !clips.is_empty() {
+                    self.live_state_dirty = true;
+                }
                 for (_, data) in clips {
                     self.program_clipboard(pid, &data);
                 }
@@ -1150,6 +1154,7 @@ impl Server {
                     }
                 }
                 if retitled {
+                    self.live_state_dirty = true;
                     self.mark_window_dirty(wid);
                 } else {
                     self.mark_window_output(wid);
@@ -1221,22 +1226,7 @@ impl Server {
         p.emu.set_extended_keys(extended_keys);
         p.emu.set_cursor_style_option(cursor_style);
         let alternate = p.emu.screen().alternate_screen();
-        let title = p.emu.title().map(str::to_owned);
-        // Process into the screen and discard all replies and side effects.
-        drop(p.emu.process(bytes));
-        drop(p.emu.take_queries());
-        let _ = p.emu.take_bell();
-        drop(p.emu.take_clipboard());
-        drop(p.emu.take_passthrough());
-        drop(p.emu.take_rename());
-        drop(p.emu.take_shell_marks());
-        let retitled = allow_title && p.emu.title() != title.as_deref();
-        if !allow_title && p.emu.title() != title.as_deref() {
-            match title {
-                Some(t) => p.emu.set_title(t),
-                None => p.emu.clear_title(),
-            }
-        }
+        let retitled = crate::pane_io::replay_into_emulator(&mut p.emu, bytes, allow_title);
         let wid = p.window;
         if p.emu.screen().alternate_screen() != alternate {
             self.refit_scrollbar(pid);

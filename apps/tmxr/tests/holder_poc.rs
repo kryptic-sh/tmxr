@@ -862,3 +862,191 @@ fn mismatched_token_is_refused_without_disrupting_owner() {
     owner.read_until_text(&alive);
     close(&holder, &mut owner, pid);
 }
+
+/// Command that writes more than 1 MiB (the holder's output ring capacity)
+/// followed by a marker line.
+#[cfg(unix)]
+fn write_over_ring_cmd(marker: &str) -> Vec<String> {
+    let script = format!(
+        "i=0; \
+         line='0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'; \
+         line=\"$line$line$line$line$line$line$line$line\"; \
+         line=\"$line$line$line$line$line$line$line$line\"; \
+         while [ $i -lt 320 ]; do printf '%s\\n' \"$line\"; i=$((i+1)); done; \
+         printf '%s\\n' '{marker}'; \
+         exec sleep 30"
+    );
+    vec!["/bin/sh".into(), "-c".into(), script]
+}
+
+#[cfg(windows)]
+fn write_over_ring_cmd(marker: &str) -> Vec<String> {
+    let ps = format!(
+        "$s = '0123456789abcdef' * 256; \
+         for ($i = 0; $i -lt 320; $i++) {{ [Console]::Out.WriteLine($s) }}; \
+         [Console]::Out.WriteLine('{marker}'); \
+         Start-Sleep -Seconds 30"
+    );
+    vec![
+        "powershell.exe".into(),
+        "-NoProfile".into(),
+        "-NonInteractive".into(),
+        "-Command".into(),
+        ps,
+    ]
+}
+
+/// Shell command line (typed into an interactive shell) that writes more than
+/// 1 MiB followed by `${MARK_VAR}-{suffix}`, constructed dynamically so the
+/// echoed command line never matches the output marker.
+#[cfg(unix)]
+fn write_over_ring_input(suffix: &str) -> Vec<u8> {
+    format!(
+        "i=0; \
+         line='0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'; \
+         line=\"$line$line$line$line$line$line$line$line\"; \
+         line=\"$line$line$line$line$line$line$line$line\"; \
+         while [ $i -lt 320 ]; do printf '%s\\n' \"$line\"; i=$((i+1)); done; \
+         printf '%s-%s\\n' \"${MARK_VAR}\" '{suffix}'\r"
+    )
+    .into_bytes()
+}
+
+#[cfg(windows)]
+fn write_over_ring_input(suffix: &str) -> Vec<u8> {
+    format!(
+        "powershell.exe -NoProfile -NonInteractive -Command \
+         \"$s = '0123456789abcdef' * 256; \
+         for ($i = 0; $i -lt 320; $i++) {{ [Console]::Out.WriteLine($s) }}; \
+         [Console]::Out.WriteLine($env:{MARK_VAR} + '-{suffix}')\"\r"
+    )
+    .into_bytes()
+}
+
+/// Without `Going`, output exceeding the 1 MiB ring evicts the oldest bytes
+/// and `TakeFrom { seq: 0 }` reports `oldest > 0` (the gap) while streaming
+/// contiguous bytes up to `next`.
+#[test]
+fn ring_overflow_without_going_reports_gap_on_take_from() {
+    let holder = Watchdog::start();
+    let mark = mark();
+    let done = format!("{mark}-overflow-done");
+
+    let mut first = Conn::open(&holder);
+    first.hello(None);
+    let spawned = first.spawn(write_over_ring_cmd(&done), &mark, 1, 20);
+    let pid = spawned.pid.expect("a pid");
+    // Disconnect immediately so flow control does not pause the PTY reader
+    // and the ring overflows freely.
+    drop(first);
+
+    let deadline = Instant::now() + WAIT;
+    let mut second = loop {
+        std::thread::sleep(Duration::from_millis(50));
+        let mut conn = Conn::open(&holder);
+        let info = conn.hello(None);
+        if info.ring_oldest > 0 {
+            break conn;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "ring did not overflow (ring_oldest={}, ring_next={})",
+            info.ring_oldest,
+            info.ring_next
+        );
+    };
+
+    let (oldest, next) = second.take_from(0);
+    assert!(
+        oldest > 0,
+        "expected TakeFrom to report gap: oldest={oldest}"
+    );
+    assert!(oldest <= next, "expected oldest <= next: {oldest} > {next}");
+    assert!(
+        next - oldest <= tmxr_proto::holder::DEFAULT_RING_CAPACITY as u64,
+        "retained span {} exceeds ring capacity",
+        next - oldest
+    );
+    // Keep acknowledging while reading so connected flow control stays open.
+    while find(&second.output, &done).is_none() {
+        let msg = second.recv();
+        if let Some(other) = second.keep(msg) {
+            panic!("expected output while draining overflow, got {other:?}");
+        }
+        let ack = second.next_seq();
+        second.send(&ToHolder::Ack { seq: ack });
+    }
+
+    close(&holder, &mut second, pid);
+}
+
+/// With `Going { snapshot_seq }`, the holder pauses the PTY reader instead of
+/// evicting bytes at or after `snapshot_seq`, so reconnecting and calling
+/// `TakeFrom { seq: snapshot_seq }` sees `oldest <= snapshot_seq` and receives
+/// all output once resumed.
+#[test]
+fn ring_overflow_with_going_retains_from_snapshot_seq() {
+    let holder = Watchdog::start();
+    let mark = mark();
+    let done = format!("{mark}-going-done");
+
+    let mut first = Conn::open(&holder);
+    first.hello(None);
+    let spawned = first.spawn(shell(), &mark, 1, 21);
+    let pid = spawned.pid.expect("a pid");
+    first.take_from(0);
+    first.read_until_text(PROMPT);
+
+    let snapshot_seq = first.next_seq();
+    first.send(&ToHolder::Going { snapshot_seq });
+    // Ensure Going is processed before flooding output and disconnecting.
+    let _ = first.hello(None);
+    first.send(&ToHolder::Input(write_over_ring_input("going-done")));
+    drop(first);
+
+    // Wait until the ring fills to the Going backpressure threshold.
+    let cap = tmxr_proto::holder::DEFAULT_RING_CAPACITY as u64;
+    let deadline = Instant::now() + WAIT;
+    loop {
+        std::thread::sleep(Duration::from_millis(50));
+        let mut probe = Conn::open(&holder);
+        let info = probe.hello(None);
+        assert!(
+            info.ring_oldest <= snapshot_seq,
+            "Going evicted past snapshot_seq: {} > {snapshot_seq}",
+            info.ring_oldest
+        );
+        if info.ring_next.saturating_sub(snapshot_seq) >= cap {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "ring did not reach Going pause threshold (ring_next={}, snapshot_seq={snapshot_seq})",
+            info.ring_next
+        );
+    }
+
+    let mut second = Conn::open(&holder);
+    let reconnected = second.hello(None);
+    assert_eq!(reconnected.pid, Some(pid));
+    assert!(
+        reconnected.ring_oldest <= snapshot_seq,
+        "ring evicted past snapshot_seq: {} > {snapshot_seq}",
+        reconnected.ring_oldest
+    );
+    let (oldest, _next) = second.take_from(snapshot_seq);
+    assert!(
+        oldest <= snapshot_seq,
+        "TakeFrom reported eviction past snapshot_seq: {oldest} > {snapshot_seq}"
+    );
+    while find(&second.output, &done).is_none() {
+        let msg = second.recv();
+        if let Some(other) = second.keep(msg) {
+            panic!("expected output while draining Going replay, got {other:?}");
+        }
+        let ack = second.next_seq();
+        second.send(&ToHolder::Ack { seq: ack });
+    }
+
+    close(&holder, &mut second, pid);
+}

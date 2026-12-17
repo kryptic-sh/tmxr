@@ -639,6 +639,66 @@ impl Server {
         Ok(state_path)
     }
 
+    /// Persist `server.state` (without emulator snapshots) whenever structural
+    /// server state changed while `pane-holders` is enabled, so an abrupt
+    /// server death (`SIGKILL` / crash) can be adopted by the next server from
+    /// the holders' output rings.
+    ///
+    /// Hot-path events (normal PTY output, keystrokes, replay, format jobs,
+    /// timer ticks) leave `live_state_dirty` clear so this does zero
+    /// serialization and zero disk I/O. Pure `activity_unix_secs` ticks
+    /// without any structural change also skip rewriting the file.
+    pub fn sync_live_state(&mut self) {
+        if !self.cfg.pane_holders || self.upgrading || self.exiting {
+            return;
+        }
+        if self.sessions.is_empty() {
+            if self.last_state_bytes.is_some() {
+                self.clear_live_state();
+            }
+            self.live_state_dirty = false;
+            return;
+        }
+        if !self.live_state_dirty {
+            return;
+        }
+        self.live_state_dirty = false;
+        let state = self.capture_state(&BTreeMap::new());
+        let mut normalized = state.clone();
+        for s in &mut normalized.sessions {
+            s.activity_unix_secs = 0;
+        }
+        let Ok(cmp_bytes) = encode_state_bytes(&normalized) else {
+            return;
+        };
+        if self.last_state_bytes.as_deref() == Some(cmp_bytes.as_slice()) {
+            return;
+        }
+        let Ok(bytes) = encode_state_bytes(&state) else {
+            return;
+        };
+        let Ok(state_dir) = state_dir_for(&self.endpoint) else {
+            return;
+        };
+        if ensure_private_state_dir(&state_dir).is_ok()
+            && write_atomic_private(&state_dir.join(STATE_FILE_NAME), &bytes).is_ok()
+        {
+            self.last_state_bytes = Some(cmp_bytes);
+        }
+    }
+
+    /// Remove `server.state` on a clean non-upgrading shutdown so the next
+    /// server start does not attempt to adopt closed panes.
+    pub fn clear_live_state(&mut self) {
+        if self.upgrading {
+            return;
+        }
+        self.last_state_bytes = None;
+        if let Ok(state_dir) = state_dir_for(&self.endpoint) {
+            let _ = std::fs::remove_file(state_dir.join(STATE_FILE_NAME));
+        }
+    }
+
     /// Rename aside and adopt `server.state` from `state_dir`, reconnecting to
     /// any live pane holders.
     ///
@@ -932,6 +992,9 @@ impl Server {
         let _ = std::fs::remove_file(&loading_path);
         for snap in consumed_snaps {
             let _ = std::fs::remove_file(snap);
+        }
+        if !self.sessions.is_empty() {
+            self.live_state_dirty = true;
         }
 
         Ok(true)

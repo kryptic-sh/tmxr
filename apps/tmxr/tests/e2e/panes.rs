@@ -1790,3 +1790,482 @@ fn pane_holders_pipe_pane_survives_upgrade_handoff() {
         std::thread::sleep(Duration::from_millis(25));
     }
 }
+
+/// Terminate `pid` abruptly (`SIGKILL` on Unix, `taskkill /F` on Windows).
+fn kill_pid_hard(pid: u32) {
+    #[cfg(unix)]
+    {
+        // SAFETY: `kill` takes no pointers.
+        let rc = unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+        assert_eq!(
+            rc,
+            0,
+            "SIGKILL on pid {pid} failed: {}",
+            std::io::Error::last_os_error()
+        );
+    }
+    #[cfg(windows)]
+    {
+        let status = std::process::Command::new("taskkill")
+            .args(["/F", "/PID", &pid.to_string()])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .expect("run taskkill");
+        assert!(status.success(), "taskkill /F /PID {pid} failed");
+    }
+}
+
+/// Collect all `h-*` holder socket paths under `sock_root` (Unix).
+#[cfg(unix)]
+fn holder_sockets(sock_root: &std::path::Path) -> Vec<std::path::PathBuf> {
+    std::fs::read_dir(sock_root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .flat_map(|e| {
+            let p = e.path();
+            if p.is_dir() {
+                std::fs::read_dir(p)
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .map(|c| c.path())
+                    .collect::<Vec<_>>()
+            } else {
+                vec![p]
+            }
+        })
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("h-"))
+        })
+        .collect()
+}
+
+/// Wait for a shell prompt in `target` on the server at `server_sock` before
+/// typing, so Windows ConPTY does not stall on an early Enter.
+fn wait_prompt_at(t: &Tmxr, server_sock: &str, target: &str) {
+    let dl = Instant::now() + Duration::from_secs(10);
+    loop {
+        let out = t.output_at(server_sock, &["capture-pane", "-p", "-t", target]);
+        assert!(
+            out.status.success(),
+            "capture-pane failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let text = String::from_utf8_lossy(&out.stdout);
+        if text
+            .lines()
+            .rev()
+            .find(|l| !l.trim().is_empty())
+            .is_some_and(|l| l.trim_end().ends_with(['>', '$', '#']))
+        {
+            return;
+        }
+        assert!(
+            Instant::now() < dl,
+            "timed out waiting for shell prompt in {target}:\n{text}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Shell command that prints `{a}-{b}` without containing `{a}-{b}` literally
+/// in the command line, so echoing the command cannot match the output.
+fn print_marker_cmd(a: &str, b: &str) -> String {
+    #[cfg(unix)]
+    {
+        format!("printf '%s-%s\\n' {a} {b}")
+    }
+    #[cfg(windows)]
+    {
+        format!("echo {a}^-{b}")
+    }
+}
+
+/// With `pane-holders = true`, `respawn-pane -k` starts a new child process
+/// inside the exact same `tmxr __holder` process (same holder socket path and
+/// inode on Unix, same pane ID, new child PID).
+#[test]
+fn pane_holders_respawn_pane_reuses_same_holder_process() {
+    let t = Tmxr::new("hrespawn");
+    let cfg = format!(
+        "pane-holders = true\npane-holder-timeout = 0\n{}",
+        std::fs::read_to_string(&t.config).unwrap()
+    );
+    std::fs::write(&t.config, cfg).unwrap();
+
+    t.run(&["new-session", "-d", "-s", "rs"]);
+    t.wait_prompt("rs:0.0");
+    t.run(&["send-keys", "-t", "rs:0.0", "echo before-hrespawn", "Enter"]);
+    t.wait_run(
+        &["capture-pane", "-p", "-t", "rs:0.0"],
+        "before-hrespawn",
+        |o| o.lines().any(|l| l.trim() == "before-hrespawn"),
+    );
+
+    let pane_id_before = t
+        .run(&["display-message", "-p", "-t", "rs:0.0", "#{pane_id}"])
+        .trim()
+        .to_owned();
+    let pid_before: u32 = t
+        .run(&["display-message", "-p", "-t", "rs:0.0", "#{pane_pid}"])
+        .trim()
+        .parse()
+        .unwrap();
+
+    #[cfg(unix)]
+    let (sock_before, ino_before) = {
+        use std::os::unix::fs::MetadataExt as _;
+        let socks = holder_sockets(&t.dir.path().join("sock"));
+        assert_eq!(socks.len(), 1, "expected 1 holder socket, got {socks:?}");
+        let ino = std::fs::metadata(&socks[0]).unwrap().ino();
+        (socks[0].clone(), ino)
+    };
+
+    #[cfg(unix)]
+    let cmd = ["/bin/sh", "-c", "echo after-hrespawn; exec sleep 30"];
+    #[cfg(windows)]
+    let cmd = [
+        "cmd.exe",
+        "/d",
+        "/c",
+        "echo after-hrespawn& ping -n 30 127.0.0.1 >NUL",
+    ];
+    let mut respawn = vec!["respawn-pane", "-k", "-t", "rs:0.0"];
+    respawn.extend(cmd);
+    t.run(&respawn);
+    t.wait_run(
+        &["capture-pane", "-p", "-t", "rs:0.0"],
+        "after-hrespawn",
+        |o| o.lines().any(|l| l.trim() == "after-hrespawn"),
+    );
+
+    let pane_id_after = t
+        .run(&["display-message", "-p", "-t", "rs:0.0", "#{pane_id}"])
+        .trim()
+        .to_owned();
+    let pid_after: u32 = t
+        .run(&["display-message", "-p", "-t", "rs:0.0", "#{pane_pid}"])
+        .trim()
+        .parse()
+        .unwrap();
+    assert_eq!(pane_id_after, pane_id_before);
+    assert_ne!(
+        pid_after, pid_before,
+        "respawn-pane must start a new child process"
+    );
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        let socks = holder_sockets(&t.dir.path().join("sock"));
+        assert_eq!(
+            socks,
+            vec![sock_before.clone()],
+            "respawn-pane must reuse the same holder socket"
+        );
+        let ino_after = std::fs::metadata(&sock_before).unwrap().ino();
+        assert_eq!(
+            ino_after, ino_before,
+            "holder socket inode changed across respawn-pane"
+        );
+    }
+
+    t.run(&["kill-server"]);
+}
+
+/// With `pane-holder-timeout = 2`, an orphaned holder exits shortly after the
+/// server dies abruptly; with `pane-holder-timeout = 0`, it stays alive past
+/// that window and is adopted by a restarted server with gap output preserved.
+#[test]
+fn pane_holders_orphan_timeout_on_vs_off() {
+    use std::path::Path;
+    use tmxr_proto::socket::Endpoint;
+
+    // Part 1: `pane-holder-timeout = 2` -> orphaned holder exits after ~2s.
+    {
+        let t = Tmxr::new("htimeout-on");
+        let cfg = format!(
+            "pane-holders = true\npane-holder-timeout = 2\n{}",
+            std::fs::read_to_string(&t.config).unwrap()
+        );
+        std::fs::write(&t.config, cfg).unwrap();
+
+        let sock_dir = t.dir.path().join("sock");
+        std::fs::create_dir_all(&sock_dir).unwrap();
+        #[cfg(unix)]
+        let server_sock = sock_dir.join("timeout-on.sock").display().to_string();
+        #[cfg(windows)]
+        let server_sock = format!(r"\\.\pipe\tmxr-to-on-srv-{}", std::process::id());
+        #[cfg(windows)]
+        let server_ep = Endpoint::resolve(Some(Path::new(&server_sock)), None).unwrap();
+
+        let run_at = |args: &[&str]| {
+            let out = t.output_at(&server_sock, args);
+            assert!(
+                out.status.success(),
+                "{args:?} failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+
+        run_at(&["new-session", "-d", "-s", "to"]);
+        wait_prompt_at(&t, &server_sock, "to:0.0");
+        let info = run_at(&["display-message", "-p", "-t", "to:0.0", "#{pid}:#{pane_id}"]);
+        let mut parts = info.trim().split(':');
+        let server_pid: u32 = parts.next().unwrap().parse().unwrap();
+        #[cfg(windows)]
+        let pane_id: u32 = parts
+            .next()
+            .unwrap()
+            .trim_start_matches('%')
+            .parse()
+            .unwrap();
+
+        #[cfg(unix)]
+        let holder_sock = {
+            let socks = holder_sockets(&sock_dir);
+            assert_eq!(socks.len(), 1, "expected 1 holder socket, got {socks:?}");
+            socks[0].clone()
+        };
+
+        kill_pid_hard(server_pid);
+
+        #[cfg(unix)]
+        {
+            // Should still be alive briefly before the 2s orphan timeout fires.
+            std::thread::sleep(Duration::from_millis(200));
+            assert!(
+                holder_sock.exists(),
+                "holder exited before 2s orphan timeout"
+            );
+            // And should exit and remove its socket within a few seconds.
+            let dl = Instant::now() + Duration::from_secs(10);
+            while holder_sock.exists() {
+                assert!(
+                    Instant::now() < dl,
+                    "orphaned holder did not exit after pane-holder-timeout = 2"
+                );
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+        #[cfg(windows)]
+        {
+            let holder_ep = Endpoint::holder(&server_ep, pane_id).unwrap();
+            std::thread::sleep(Duration::from_millis(200));
+            let dl = Instant::now() + Duration::from_secs(10);
+            while holder_ep.connect().is_ok() {
+                assert!(
+                    Instant::now() < dl,
+                    "orphaned holder did not exit after pane-holder-timeout = 2"
+                );
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+    }
+
+    // Part 2: `pane-holder-timeout = 0` -> orphaned holder stays alive and is
+    // adopted with output written during the gap preserved.
+    {
+        let t = Tmxr::new("htimeout-off");
+        let cfg = format!(
+            "pane-holders = true\npane-holder-timeout = 0\n{}",
+            std::fs::read_to_string(&t.config).unwrap()
+        );
+        std::fs::write(&t.config, cfg).unwrap();
+
+        let sock_dir = t.dir.path().join("sock");
+        std::fs::create_dir_all(&sock_dir).unwrap();
+        #[cfg(unix)]
+        let server_sock = sock_dir.join("timeout-off.sock").display().to_string();
+        #[cfg(windows)]
+        let server_sock = format!(r"\\.\pipe\tmxr-to-off-srv-{}", std::process::id());
+        let server_ep = Endpoint::resolve(Some(Path::new(&server_sock)), None).unwrap();
+
+        let run_at = |args: &[&str]| {
+            let out = t.output_at(&server_sock, args);
+            assert!(
+                out.status.success(),
+                "{args:?} failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+
+        run_at(&["new-session", "-d", "-s", "keep"]);
+        wait_prompt_at(&t, &server_sock, "keep:0.0");
+        let ready_cmd = print_marker_cmd("KEEP", "READY");
+        run_at(&["send-keys", "-t", "keep:0.0", &ready_cmd, "Enter"]);
+        let dl = Instant::now() + Duration::from_secs(10);
+        while !run_at(&["capture-pane", "-p", "-t", "keep:0.0"]).contains("KEEP-READY") {
+            assert!(Instant::now() < dl, "timed out waiting for KEEP-READY");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+
+        let info = run_at(&[
+            "display-message",
+            "-p",
+            "-t",
+            "keep:0.0",
+            "#{pid}:#{pane_pid}",
+        ]);
+        let mut parts = info.trim().split(':');
+        let old_server_pid: u32 = parts.next().unwrap().parse().unwrap();
+        let pane_pid = parts.next().unwrap().to_owned();
+
+        let kept_print = print_marker_cmd("ORPHAN", "KEPT");
+        #[cfg(unix)]
+        let gap_cmd = format!("sleep 1; {kept_print}");
+        #[cfg(windows)]
+        let gap_cmd = format!("ping -n 2 127.0.0.1 >NUL & {kept_print}");
+        run_at(&["send-keys", "-t", "keep:0.0", &gap_cmd, "Enter"]);
+
+        kill_pid_hard(old_server_pid);
+        let dead_dl = Instant::now() + Duration::from_secs(5);
+        while server_ep.connect().is_ok() {
+            assert!(Instant::now() < dead_dl, "killed server still connectable");
+            std::thread::sleep(Duration::from_millis(25));
+        }
+
+        // Stay without a server well past the 2s timeout used in Part 1.
+        std::thread::sleep(Duration::from_secs(3));
+
+        run_at(&["start-server"]);
+        let after_pane_pid = run_at(&["display-message", "-p", "-t", "keep:0.0", "#{pane_pid}"])
+            .trim()
+            .to_owned();
+        assert_eq!(after_pane_pid, pane_pid);
+
+        let cap_dl = Instant::now() + Duration::from_secs(10);
+        loop {
+            let cap = run_at(&["capture-pane", "-p", "-t", "keep:0.0"]);
+            if cap.contains("ORPHAN-KEPT") {
+                break;
+            }
+            assert!(
+                Instant::now() < cap_dl,
+                "gap output missing after adoption:\n{cap}"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+
+        run_at(&["kill-server"]);
+    }
+}
+
+/// Abruptly killing the server process (`SIGKILL` / `taskkill /F`) while a
+/// holder-backed pane is running and printing output in the gap leaves the
+/// holder alive; starting a new server adopts the pane and replays the output
+/// written while the server was dead.
+#[test]
+fn pane_holders_abrupt_server_death_adopts_gap_output() {
+    use std::path::Path;
+    use tmxr_proto::socket::Endpoint;
+
+    let t = Tmxr::new("hcrash");
+    let cfg = format!(
+        "pane-holders = true\npane-holder-timeout = 0\n{}",
+        std::fs::read_to_string(&t.config).unwrap()
+    );
+    std::fs::write(&t.config, cfg).unwrap();
+
+    let sock_dir = t.dir.path().join("sock");
+    std::fs::create_dir_all(&sock_dir).unwrap();
+    #[cfg(unix)]
+    let server_sock = sock_dir.join("crash.sock").display().to_string();
+    #[cfg(windows)]
+    let server_sock = format!(r"\\.\pipe\tmxr-crash-srv-{}", std::process::id());
+    let server_ep = Endpoint::resolve(Some(Path::new(&server_sock)), None).unwrap();
+
+    let run_at = |args: &[&str]| {
+        let out = t.output_at(&server_sock, args);
+        assert!(
+            out.status.success(),
+            "{args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+
+    let wait_capture = |needle: &str| {
+        let dl = Instant::now() + Duration::from_secs(10);
+        loop {
+            let text = run_at(&["capture-pane", "-p", "-t", "crash:0.0"]);
+            if text.contains(needle) {
+                return text;
+            }
+            assert!(
+                Instant::now() < dl,
+                "timed out waiting for {needle:?} in pane:\n{text}"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+
+    run_at(&["new-session", "-d", "-s", "crash"]);
+    wait_prompt_at(&t, &server_sock, "crash:0.0");
+    let before_cmd = print_marker_cmd("CRASH", "BEFORE");
+    run_at(&["send-keys", "-t", "crash:0.0", &before_cmd, "Enter"]);
+    wait_capture("CRASH-BEFORE");
+
+    let before_info = run_at(&[
+        "display-message",
+        "-p",
+        "-t",
+        "crash:0.0",
+        "#{pid}:#{pane_id}:#{pane_pid}",
+    ]);
+    let parts: Vec<&str> = before_info.trim().split(':').collect();
+    assert_eq!(parts.len(), 3, "unexpected info: {before_info:?}");
+    let old_server_pid: u32 = parts[0].parse().unwrap();
+    let pane_id = parts[1].to_owned();
+    let pane_pid = parts[2].to_owned();
+
+    // Schedule output to be printed while the server is dead.
+    let gap_print = print_marker_cmd("CRASH", "INGAP");
+    #[cfg(unix)]
+    let gap_cmd = format!("sleep 1; {gap_print}");
+    #[cfg(windows)]
+    let gap_cmd = format!("ping -n 2 127.0.0.1 >NUL & {gap_print}");
+    run_at(&["send-keys", "-t", "crash:0.0", &gap_cmd, "Enter"]);
+
+    kill_pid_hard(old_server_pid);
+    let dead_dl = Instant::now() + Duration::from_secs(5);
+    while server_ep.connect().is_ok() {
+        assert!(Instant::now() < dead_dl, "killed server still connectable");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+
+    // Let the shell print `CRASH-INGAP` while no server is running.
+    std::thread::sleep(Duration::from_secs(2));
+
+    // Start a fresh server: it replaces the stale socket and adopts the live holder.
+    run_at(&["start-server"]);
+
+    let after_info = run_at(&[
+        "display-message",
+        "-p",
+        "-t",
+        "crash:0.0",
+        "#{pid}:#{pane_id}:#{pane_pid}",
+    ]);
+    let after_parts: Vec<&str> = after_info.trim().split(':').collect();
+    assert_eq!(after_parts.len(), 3, "unexpected info: {after_info:?}");
+    let new_server_pid: u32 = after_parts[0].parse().unwrap();
+    assert_ne!(new_server_pid, old_server_pid);
+    assert_eq!(after_parts[1], pane_id);
+    assert_eq!(after_parts[2], pane_pid);
+
+    wait_capture("CRASH-INGAP");
+
+    // Pane still accepts live input after crash adoption.
+    let after_cmd = print_marker_cmd("CRASH", "AFTER");
+    run_at(&["send-keys", "-t", "crash:0.0", &after_cmd, "Enter"]);
+    wait_capture("CRASH-AFTER");
+
+    run_at(&["kill-server"]);
+}

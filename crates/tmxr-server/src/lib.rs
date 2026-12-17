@@ -193,6 +193,10 @@ fn serve(
     {
         srv.log_message(format!("resurrect: {e}"));
     }
+    if !srv.sessions.is_empty() {
+        srv.live_state_dirty = true;
+        srv.sync_live_state();
+    }
     srv.spawn_accept(listener)?;
     let writers = std::sync::Arc::clone(&srv.writers);
     server::signals::install();

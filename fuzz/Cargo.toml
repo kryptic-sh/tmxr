@@ -151,3 +151,24 @@ path = "fuzz_targets/state_load.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "modes_record"
+path = "fuzz_targets/modes_record.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "replay_has_no_effects"
+path = "fuzz_targets/replay_has_no_effects.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "holder_session"
+path = "fuzz_targets/holder_session.rs"
+test = false
+doc = false
+bench = false

@@ -22,7 +22,7 @@
 //!   `KILL_GRACE`; terminated on Windows. If the program has not been
 //!   reaped by [`CLOSE_WAIT`] the holder exits anyway, with a failure.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::io::{self, Read as _, Write as _};
 use std::path::Path;
 use std::process::{Child, ExitCode, Stdio};
@@ -36,8 +36,9 @@ use std::time::{Duration, Instant};
 use interprocess::local_socket::Stream;
 use interprocess::local_socket::traits::ListenerExt as _;
 use tmxr_proto::holder::{
-    FromHolder, HOLDER_PROTOCOL_VERSION, HolderCaps, HolderSignal, ModesRecord, PipeRequest,
-    SpawnRequest, ToHolder, read_holder_msg, write_holder_msg,
+    DEFAULT_RING_CAPACITY, FromHolder, HOLDER_PROTOCOL_VERSION, HolderCaps, HolderSignal,
+    ModesRecord, OutputRing, PipeRequest, SpawnRequest, ToHolder, read_holder_msg,
+    write_holder_msg,
 };
 use tmxr_proto::socket::{Access, Endpoint, verify_peer_is_owner};
 use tmxr_term::{Pty, PtyEvent, SpawnSpec};
@@ -46,7 +47,7 @@ use tmxr_term::{Pty, PtyEvent, SpawnSpec};
 pub const HOLDER_ARG: &str = "__holder";
 
 /// Output kept for a server that connects later: the newest this many bytes.
-const RING_BYTES: usize = 1 << 20;
+const RING_BYTES: usize = DEFAULT_RING_CAPACITY;
 
 /// Maximum unacknowledged output bytes before the PTY reader pauses while a
 /// server is connected.
@@ -441,7 +442,7 @@ fn abandon_pipe(child: &mut Child, e: io::Error) -> io::Error {
 
 struct Holder {
     events: Sender<Event>,
-    ring: Ring,
+    ring: OutputRing,
     flow: Arc<FlowGate>,
     conpty: bool,
     query: StartupQuery,
@@ -509,7 +510,7 @@ impl Holder {
     fn new(events: Sender<Event>, conpty: bool) -> Self {
         Self {
             events,
-            ring: Ring::default(),
+            ring: OutputRing::with_capacity(RING_BYTES),
             flow: Arc::new(FlowGate::default()),
             conpty,
             query: StartupQuery::new(conpty),
@@ -873,7 +874,7 @@ impl Holder {
             ToHolder::TakeFrom { seq } => {
                 self.going = None;
                 self.flow.on_take_from(seq);
-                let oldest = self.ring.start;
+                let oldest = self.ring.start();
                 let next = self.ring.next();
                 if !self.send(FromHolder::TakeFromReply { oldest, next }) {
                     return Ok(false);
@@ -1070,7 +1071,7 @@ impl Holder {
             tty: self.tty.clone(),
             spawn_id: self.spawn_id,
             pane_id: self.pane_id,
-            ring_oldest: self.ring.start,
+            ring_oldest: self.ring.start(),
             ring_next: self.ring.next(),
             modes: self.modes.clone(),
             piping: self.pipe.is_some(),
@@ -1187,49 +1188,6 @@ fn flush(stream: &Arc<Stream>) {
     }
 }
 
-/// The program's output, numbered from 0, the newest [`RING_BYTES`] kept.
-#[derive(Debug, Default)]
-struct Ring {
-    bytes: VecDeque<u8>,
-    /// The number of the oldest byte kept.
-    start: u64,
-}
-
-impl Ring {
-    /// The number the next byte pushed gets.
-    fn next(&self) -> u64 {
-        self.start + self.bytes.len() as u64
-    }
-
-    /// Keep `data`, dropping the oldest bytes past [`RING_BYTES`] without ever
-    /// evicting bytes at or after `keep_from`; returns the number of `data`'s
-    /// first byte.
-    fn push(&mut self, data: &[u8], keep_from: Option<u64>) -> u64 {
-        let number = self.next();
-        self.bytes.extend(data);
-        let excess = self.bytes.len().saturating_sub(RING_BYTES);
-        let drain = match keep_from {
-            Some(min_keep) => {
-                let droppable = usize::try_from(min_keep.saturating_sub(self.start))
-                    .unwrap_or(self.bytes.len());
-                excess.min(droppable)
-            }
-            None => excess,
-        };
-        self.bytes.drain(..drain);
-        self.start += drain as u64;
-        number
-    }
-
-    /// The bytes from `number` on, or from the oldest kept if that is newer,
-    /// with the number of the first.
-    fn from(&self, number: u64) -> (u64, Vec<u8>) {
-        let first = number.clamp(self.start, self.next());
-        let skip = usize::try_from(first - self.start).unwrap_or(self.bytes.len());
-        (first, self.bytes.range(skip..).copied().collect())
-    }
-}
-
 /// Finds ConPTY's first [`CURSOR_QUERY`] in the output and takes it out,
 /// so the holder answers it and no server ever sees it (the plan's
 /// "ConPTY startup query"). Until it is found, a tail that could be the
@@ -1288,7 +1246,7 @@ mod tests {
 
     #[test]
     fn the_ring_numbers_bytes_and_keeps_the_newest() {
-        let mut ring = Ring::default();
+        let mut ring = OutputRing::with_capacity(RING_BYTES);
         assert_eq!(ring.push(b"abc", None), 0);
         assert_eq!(ring.push(b"de", None), 3);
         assert_eq!(ring.from(0), (0, b"abcde".to_vec()));
@@ -1297,7 +1255,7 @@ mod tests {
 
         let big = vec![b'x'; RING_BYTES];
         assert_eq!(ring.push(&big, None), 5);
-        assert_eq!(ring.start, 5);
+        assert_eq!(ring.start(), 5);
         assert_eq!(ring.next(), 5 + RING_BYTES as u64);
         // Older than the oldest kept: from the oldest kept.
         let (first, bytes) = ring.from(0);
@@ -1307,12 +1265,12 @@ mod tests {
 
     #[test]
     fn the_ring_respects_keep_from_in_going_mode() {
-        let mut ring = Ring::default();
+        let mut ring = OutputRing::with_capacity(RING_BYTES);
         assert_eq!(ring.push(b"0123456789", None), 0);
         let big = vec![b'y'; RING_BYTES];
         // Keep everything from seq 4 onwards: only 0..4 may be evicted.
         assert_eq!(ring.push(&big, Some(4)), 10);
-        assert_eq!(ring.start, 4);
+        assert_eq!(ring.start(), 4);
         assert_eq!(ring.next(), 10 + RING_BYTES as u64);
         let (first, bytes) = ring.from(4);
         assert_eq!(first, 4);

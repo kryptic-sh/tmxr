@@ -342,6 +342,12 @@ pub struct Server {
     /// saved, holders were sent `Going` and detached, and attached clients
     /// were sent `Detached { exec: Some(...) }`.
     pub upgrading: bool,
+    /// Last normalized `server.state` bytes written for crash-adoption persistence.
+    pub(crate) last_state_bytes: Option<Vec<u8>>,
+    /// Set when a non-hot-path event or structural mutation may have changed
+    /// `server.state`, so `sync_live_state` does zero work on pure PTY I/O or
+    /// timer ticks.
+    pub(crate) live_state_dirty: bool,
     /// When the socket was last shown as in use ([`SOCKET_REFRESH`]).
     socket_refreshed: Instant,
     /// When foreground commands were last refreshed.
@@ -530,6 +536,8 @@ impl Server {
             up_since: Instant::now(),
             exiting: false,
             upgrading: false,
+            last_state_bytes: None,
+            live_state_dirty: false,
             socket_refreshed: Instant::now(),
             last_status: Instant::now(),
             commands: HashMap::new(),
@@ -677,6 +685,7 @@ impl Server {
             }
             self.tick();
             self.settle();
+            self.sync_live_state();
             self.check_exit();
             self.render_all();
             if signals::exit_requested() {
@@ -698,6 +707,7 @@ impl Server {
         self.save_prompt_history();
         signals::mark_saved();
         if !self.upgrading {
+            self.clear_live_state();
             for c in self.clients.values() {
                 if c.control {
                     continue;
@@ -773,6 +783,7 @@ impl Server {
                 user,
                 read_only,
             } => {
+                self.live_state_dirty = true;
                 self.clients.insert(
                     id,
                     Client {
@@ -795,6 +806,7 @@ impl Server {
                 );
             }
             Event::Disconnected(id) => {
+                self.live_state_dirty = true;
                 // Its replies wait for nothing any more; a bind's list
                 // still goes on when signalled.
                 self.waits
@@ -821,8 +833,14 @@ impl Server {
                     self.client_gone(id);
                 }
             }
-            Event::Msg(id, msg) => self.client_msg(id, msg),
+            Event::Msg(id, msg) => {
+                if !matches!(msg, ClientMsg::Input(_)) {
+                    self.live_state_dirty = true;
+                }
+                self.client_msg(id, msg);
+            }
             Event::Pty(pane, spawn, ev) => {
+                self.live_state_dirty = true;
                 // A respawned pane's previous program can still report.
                 if self.panes.get(&pane).is_some_and(|p| p.spawn == spawn) {
                     self.pty_event(pane, ev);
@@ -870,9 +888,13 @@ impl Server {
                     && p.spawn == spawn
                 {
                     p.holder_piping = false;
+                    self.live_state_dirty = true;
                 }
             }
-            Event::JobDone(done) => self.job_done(*done),
+            Event::JobDone(done) => {
+                self.live_state_dirty = true;
+                self.job_done(*done);
+            }
             Event::FormatJob(output) => self.format_job_output(*output),
             Event::Log(line) => self.log_message(line),
             Event::PipeInput { pane, pipe, bytes } => {
@@ -892,6 +914,7 @@ impl Server {
                 reply,
                 flushed,
             } => {
+                self.live_state_dirty = true;
                 if let Some(c) = self.clients.get_mut(&client) {
                     c.control = true;
                 }
@@ -1294,6 +1317,7 @@ impl Server {
         self.buffers.retain(|b| b.name != name);
         self.buffers.push_front(Buffer::new(name, data, false));
         self.trim_buffers();
+        self.live_state_dirty = true;
     }
 
     /// Add an automatic buffer named `prefix` and the next buffer number,
@@ -1308,6 +1332,7 @@ impl Server {
         };
         self.buffers.push_front(Buffer::new(name, data, true));
         self.trim_buffers();
+        self.live_state_dirty = true;
     }
 
     /// Drop the oldest automatic buffers beyond `buffer-limit`.

@@ -32,6 +32,7 @@ fn every_seed_and_regression_input_passes_its_target() {
             &tmxr_fuzz::ROUNDTRIP_RESUMED,
         ),
         ("state_load never loaded", &tmxr_fuzz::STATE_LOADED),
+        ("modes_record never decoded", &tmxr_fuzz::MODES_DECODED),
     ] {
         assert!(count.load(Ordering::Relaxed) > 0, "{what}");
     }

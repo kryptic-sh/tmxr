@@ -125,6 +125,9 @@ pub fn run_argv_list(srv: &mut Server, ctx: &Ctx, argv: &[String]) -> Outcome {
 
 /// Run commands in order, stopping at the first error.
 pub fn run_list(srv: &mut Server, ctx: &Ctx, cmds: &[tmxr_command::Line]) -> Outcome {
+    if !cmds.is_empty() {
+        srv.live_state_dirty = true;
+    }
     let mut out = Outcome::default();
     for (i, line) in cmds.iter().enumerate() {
         let parsed = match tmxr_command::parse_line(line) {

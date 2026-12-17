@@ -750,6 +750,7 @@ impl Server {
 
     /// Run a bind's command list in `ctx`, reporting to client `id`.
     pub fn run_bind_ctx(&mut self, id: ClientId, ctx: &Ctx, cmd: &str) {
+        self.live_state_dirty = true;
         let out = crate::cmds::run_string(self, ctx, cmd);
         self.report(id, &out);
     }

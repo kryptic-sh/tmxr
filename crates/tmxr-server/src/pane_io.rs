@@ -791,6 +791,32 @@ pub fn apply_modes_record(
     emu.set_kitty_keys(kitty_keys);
 }
 
+/// Process replayed holder output into `emu` without leaving any side effects
+/// queued: query replies, pending queries, bells, clipboard writes,
+/// passthrough payloads, window renames, and shell marks are all discarded.
+///
+/// When `allow_title` is `false`, any title change caused by `bytes` is
+/// reverted. Returns `true` if the pane title changed and `allow_title` is
+/// `true`.
+pub fn replay_into_emulator(emu: &mut Emulator, bytes: &[u8], allow_title: bool) -> bool {
+    let title = emu.title().map(str::to_owned);
+    drop(emu.process(bytes));
+    drop(emu.take_queries());
+    let _ = emu.take_bell();
+    drop(emu.take_clipboard());
+    drop(emu.take_passthrough());
+    drop(emu.take_rename());
+    drop(emu.take_shell_marks());
+    let retitled = allow_title && emu.title() != title.as_deref();
+    if !allow_title && emu.title() != title.as_deref() {
+        match title {
+            Some(t) => emu.set_title(t),
+            None => emu.clear_title(),
+        }
+    }
+    retitled
+}
+
 struct HelloInfo {
     pid: Option<u32>,
     tty: Option<String>,

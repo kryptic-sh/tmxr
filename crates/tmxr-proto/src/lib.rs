@@ -9,6 +9,7 @@
 pub mod codec;
 pub mod control;
 pub mod holder;
+pub mod holder_state;
 pub mod socket;
 
 use serde::{Deserialize, Serialize};
