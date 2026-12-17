@@ -251,7 +251,7 @@ struct ToHolderQueueState {
 }
 
 enum TryPushError {
-    Full(ToHolder),
+    Full(Box<ToHolder>),
     Closed,
 }
 
@@ -301,7 +301,7 @@ impl ToHolderQueue {
                 if prev.len().saturating_add(bytes.len()) <= MAX_COALESCED_INPUT =>
             {
                 if state.queued_bytes.saturating_add(bytes.len()) > max_bytes {
-                    return Err(TryPushError::Full(ToHolder::Input(bytes)));
+                    return Err(TryPushError::Full(Box::new(ToHolder::Input(bytes))));
                 }
                 prev.extend_from_slice(&bytes);
                 state.queued_bytes += bytes.len();
@@ -336,7 +336,7 @@ impl ToHolderQueue {
                 if state.queue.len() >= max_frames
                     || state.queued_bytes.saturating_add(add_bytes) > max_bytes
                 {
-                    return Err(TryPushError::Full(msg));
+                    return Err(TryPushError::Full(Box::new(msg)));
                 }
                 state.queued_bytes += add_bytes;
                 state.queue.push_back(msg);
@@ -386,7 +386,7 @@ impl ToHolderQueue {
                     ));
                 }
                 Err(TryPushError::Full(m)) => {
-                    msg = m;
+                    msg = *m;
                     let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
                         state.queue.clear();
                         state.queued_bytes = 0;
