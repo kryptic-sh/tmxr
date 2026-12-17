@@ -6,18 +6,57 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-17
+
 ### Added
 
-- **Opt-in pane holders for live server upgrades (`pane-holders` and
-  `pane-holder-timeout`).** Added the server options `pane-holders` (off by
-  default) and `pane-holder-timeout`, the versioned `tmxr __holder` wire
-  protocol (`tmxr-proto::holder` with golden tests and fuzz coverage), per-pane
-  holder endpoints and owner peer verification, versioned server state-file
-  persistence and holder adoption on restart, live upwards-only `TMXC` server
-  upgrade handoff and `kill-server` control framing, Windows per-version holder
-  cache staging (copying `tmxr.exe` and sibling `conpty.dll` / `OpenConsole.exe`
-  so package upgrades are never blocked by locked holder binaries), and per-pane
-  `bundled_conpty` passthrough reporting.
+- **Opt-in pane holders for live server upgrades and crash recovery
+  (`pane-holders` and `pane-holder-timeout`).** Added the server options
+  `pane-holders` (off by default) and `pane-holder-timeout` (default `0` /
+  unset), the versioned `tmxr __holder` wire protocol (`tmxr-proto::holder` with
+  golden tests and fuzz targets `holder_frame`, `state_load`, `modes_record`,
+  `replay_has_no_effects`, and `holder_session`), per-pane holder endpoints with
+  owner peer verification, bounded coalescing output framing (up to 64 KiB) with
+  immediate peer hang-up on disconnect or replacement, `pipe-pane` execution
+  inside holders so piped commands survive restarts and live upgrades without
+  dropping or duplicating bytes, versioned `server.state` persistence on
+  structural changes for both graceful restarts and abrupt-crash holder
+  adoption, live upwards-only `TMXC` server upgrade handoff and `kill-server`
+  control framing, Windows per-version holder cache staging (copying `tmxr.exe`
+  and sibling `conpty.dll` / `OpenConsole.exe` so package upgrades are never
+  blocked by locked holder binaries), and per-pane `bundled_conpty` passthrough
+  reporting.
+- **tmux 3.8 hook event arguments, monitor hooks, `wait-for -E/-v`, and
+  `#{hook*}` format variables.** Implemented key/value hook event payloads, user
+  `@` events (`set-hook -E`), non-inheriting monitor hooks (`set-hook -B/-T` and
+  `show-hooks -B/-F`), `wait-for -E/-F/-v/-l/-w`, and all 14 `#{hook*}` format
+  variables, matching tmux 3.8a semantics.
+
+### Changed
+
+- **Dependencies updated to their latest compatible releases**, updating
+  `toml_edit` to `0.25.22+spec-1.1.0`.
+
+### Fixed
+
+- **Alt-screen switches preserve normal-screen history timestamps across resizes
+  and snapshots.** `tmxr-term::Emulator` now keeps normal-screen `history_end`
+  timestamps across alternate-screen switches and serializes `history_end` in
+  snapshot v2 (while remaining compatible with v1 snapshots from `0.19.0`) so
+  lines pulled back from history on resize retain their timestamps.
+- **UTF-8 (1005) mouse coordinates are capped to match tmux.** Mouse encoding in
+  `tmxr-server` now caps 1005 coordinates at `0x7ff - 0x21`.
+- **Popups read `extended-keys` and `extended-keys-format` live.** Popup key
+  encoding and output handling now respect runtime changes to `extended-keys`
+  and `extended-keys-format`.
+- **Windows named pipes use the process token's explicit user SID in their
+  DACL.** Replaced Owner Rights (`OW`) in the Windows named-pipe SDDL with the
+  explicit user SID so elevated administrators do not grant full pipe access to
+  the `Administrators` group.
+- **Direct-PTY `pipe-pane` clears `#{pane_pipe}` when the piped child exits.**
+  Direct-PTY mode now emits `Event::PipeEnded` once the child exits (after
+  joining the `-I` stdout reader so all `PipeInput` bytes arrive first) and
+  clears `Pane::pipe`, matching pane-holder mode and tmux 3.8.
 
 ## [0.19.0] - 2026-12-16
 
@@ -2900,7 +2939,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   published to GitHub Releases with `.sha256` files, and shell completions and a
   man page from the hidden `tmxr --completions <shell>` and `tmxr --man`.
 
-[Unreleased]: https://github.com/kryptic-sh/tmxr/compare/v0.19.0...HEAD
+[Unreleased]: https://github.com/kryptic-sh/tmxr/compare/v0.20.0...HEAD
+[0.20.0]: https://github.com/kryptic-sh/tmxr/compare/v0.19.0...v0.20.0
 [0.19.0]: https://github.com/kryptic-sh/tmxr/compare/v0.18.1...v0.19.0
 [0.18.1]: https://github.com/kryptic-sh/tmxr/compare/v0.18.0...v0.18.1
 [0.18.0]: https://github.com/kryptic-sh/tmxr/compare/v0.17.1...v0.18.0

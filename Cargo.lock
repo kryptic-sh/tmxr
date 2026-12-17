@@ -2441,7 +2441,7 @@ checksum = "9e1c906769ad99c88eaa54e728060edef082f8e358ff32030cb7c7d315e81109"
 
 [[package]]
 name = "tmxr-cli"
-version = "0.19.0"
+version = "0.20.0"
 dependencies = [
  "clap",
  "clap_complete",
@@ -2465,7 +2465,7 @@ dependencies = [
 
 [[package]]
 name = "tmxr-client"
-version = "0.19.0"
+version = "0.20.0"
 dependencies = [
  "interprocess",
  "libc",
@@ -2478,7 +2478,7 @@ dependencies = [
 
 [[package]]
 name = "tmxr-command"
-version = "0.19.0"
+version = "0.20.0"
 dependencies = [
  "libc",
  "proptest",
@@ -2491,7 +2491,7 @@ dependencies = [
 
 [[package]]
 name = "tmxr-compat-oracle"
-version = "0.19.0"
+version = "0.20.0"
 dependencies = [
  "portable-pty",
  "serde",
@@ -2504,7 +2504,7 @@ dependencies = [
 
 [[package]]
 name = "tmxr-config"
-version = "0.19.0"
+version = "0.20.0"
 dependencies = [
  "hjkl-config",
  "serde",
@@ -2515,7 +2515,7 @@ dependencies = [
 
 [[package]]
 name = "tmxr-proto"
-version = "0.19.0"
+version = "0.20.0"
 dependencies = [
  "interprocess",
  "libc",
@@ -2531,7 +2531,7 @@ dependencies = [
 
 [[package]]
 name = "tmxr-server"
-version = "0.19.0"
+version = "0.20.0"
 dependencies = [
  "capr",
  "glob",
@@ -2560,7 +2560,7 @@ dependencies = [
 
 [[package]]
 name = "tmxr-term"
-version = "0.19.0"
+version = "0.20.0"
 dependencies = [
  "libc",
  "portable-pty",
