@@ -2,11 +2,12 @@
 //! or a detached `tmxr __holder` process ([`HolderClient`], when `pane-holders`
 //! is enabled).
 
+use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::mpsc::{Sender, SyncSender, TrySendError, sync_channel};
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -33,7 +34,14 @@ const CONNECT_RETRY: Duration = Duration::from_millis(10);
 
 /// Maximum outbound frames queued for a holder's writer thread before dropping
 /// a non-blocking send.
-const WRITE_QUEUE: usize = 256;
+const HOLDER_WRITE_QUEUE: usize = 512;
+
+/// Maximum total queued `ToHolder::Input` bytes before dropping a non-blocking
+/// send, so a stalled holder cannot grow server memory unboundedly.
+const HOLDER_WRITE_BYTES: usize = 1024 * 1024;
+
+/// Maximum byte size of a single coalesced `ToHolder::Input` frame.
+const MAX_COALESCED_INPUT: usize = 64 * 1024;
 
 /// How long [`HolderClient::close`] waits to enqueue and flush `ToHolder::Close`
 /// on the writer thread before giving up.
@@ -236,12 +244,205 @@ impl PaneIo {
     }
 }
 
+struct ToHolderQueueState {
+    queue: VecDeque<ToHolder>,
+    queued_bytes: usize,
+    closed: bool,
+}
+
+enum TryPushError {
+    Full(ToHolder),
+    Closed,
+}
+
+/// Bounded outbound queue for [`HolderClient`]'s writer thread.
+///
+/// Adjacent `Input`, `Ack`, and `Resize` frames are coalesced at the tail of
+/// the queue without reordering across other frame types, so bursts of 1-byte
+/// keystrokes or flow-control updates cannot exhaust the frame limit.
+#[derive(Clone)]
+struct ToHolderQueue {
+    inner: Arc<(Mutex<ToHolderQueueState>, Condvar)>,
+}
+
+impl ToHolderQueue {
+    fn new() -> Self {
+        Self {
+            inner: Arc::new((
+                Mutex::new(ToHolderQueueState {
+                    queue: VecDeque::new(),
+                    queued_bytes: 0,
+                    closed: false,
+                }),
+                Condvar::new(),
+            )),
+        }
+    }
+
+    fn msg_bytes(msg: &ToHolder) -> usize {
+        match msg {
+            ToHolder::Input(bytes) => bytes.len(),
+            _ => 0,
+        }
+    }
+
+    fn try_push_locked(
+        state: &mut ToHolderQueueState,
+        msg: ToHolder,
+        max_frames: usize,
+        max_bytes: usize,
+    ) -> Result<(), TryPushError> {
+        if state.closed {
+            return Err(TryPushError::Closed);
+        }
+
+        match (state.queue.back_mut(), msg) {
+            (Some(ToHolder::Input(prev)), ToHolder::Input(bytes))
+                if prev.len().saturating_add(bytes.len()) <= MAX_COALESCED_INPUT =>
+            {
+                if state.queued_bytes.saturating_add(bytes.len()) > max_bytes {
+                    return Err(TryPushError::Full(ToHolder::Input(bytes)));
+                }
+                prev.extend_from_slice(&bytes);
+                state.queued_bytes += bytes.len();
+                Ok(())
+            }
+            (Some(ToHolder::Ack { seq: prev }), ToHolder::Ack { seq }) => {
+                *prev = (*prev).max(seq);
+                Ok(())
+            }
+            (
+                Some(ToHolder::Resize {
+                    cols: prev_cols,
+                    rows: prev_rows,
+                    pixel_width: prev_pw,
+                    pixel_height: prev_ph,
+                }),
+                ToHolder::Resize {
+                    cols,
+                    rows,
+                    pixel_width,
+                    pixel_height,
+                },
+            ) => {
+                *prev_cols = cols;
+                *prev_rows = rows;
+                *prev_pw = pixel_width;
+                *prev_ph = pixel_height;
+                Ok(())
+            }
+            (_, msg) => {
+                let add_bytes = Self::msg_bytes(&msg);
+                if state.queue.len() >= max_frames
+                    || state.queued_bytes.saturating_add(add_bytes) > max_bytes
+                {
+                    return Err(TryPushError::Full(msg));
+                }
+                state.queued_bytes += add_bytes;
+                state.queue.push_back(msg);
+                Ok(())
+            }
+        }
+    }
+
+    fn try_push(&self, msg: ToHolder) -> io::Result<()> {
+        let (lock, cvar) = &*self.inner;
+        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+        match Self::try_push_locked(&mut state, msg, HOLDER_WRITE_QUEUE, HOLDER_WRITE_BYTES) {
+            Ok(()) => {
+                cvar.notify_all();
+                Ok(())
+            }
+            Err(TryPushError::Full(_)) => Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "holder write queue full",
+            )),
+            Err(TryPushError::Closed) => Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "holder writer exited",
+            )),
+        }
+    }
+
+    fn push_final_and_close(
+        &self,
+        mut msg: ToHolder,
+        deadline: Instant,
+        timeout_msg: &'static str,
+    ) -> io::Result<()> {
+        let (lock, cvar) = &*self.inner;
+        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            match Self::try_push_locked(&mut state, msg, HOLDER_WRITE_QUEUE, HOLDER_WRITE_BYTES) {
+                Ok(()) => {
+                    state.closed = true;
+                    cvar.notify_all();
+                    return Ok(());
+                }
+                Err(TryPushError::Closed) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::BrokenPipe,
+                        "holder writer exited",
+                    ));
+                }
+                Err(TryPushError::Full(m)) => {
+                    msg = m;
+                    let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                        state.queue.clear();
+                        state.queued_bytes = 0;
+                        state.closed = true;
+                        cvar.notify_all();
+                        return Err(io::Error::new(io::ErrorKind::WouldBlock, timeout_msg));
+                    };
+                    let (guard, _) = cvar
+                        .wait_timeout(state, remaining)
+                        .unwrap_or_else(|e| e.into_inner());
+                    state = guard;
+                }
+            }
+        }
+    }
+
+    fn pop(&self) -> Option<ToHolder> {
+        let (lock, cvar) = &*self.inner;
+        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if let Some(msg) = state.queue.pop_front() {
+                let removed = Self::msg_bytes(&msg);
+                state.queued_bytes = state.queued_bytes.saturating_sub(removed);
+                cvar.notify_all();
+                return Some(msg);
+            }
+            if state.closed {
+                return None;
+            }
+            state = cvar.wait(state).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    fn close(&self) {
+        let (lock, cvar) = &*self.inner;
+        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+        state.closed = true;
+        cvar.notify_all();
+    }
+
+    fn abort(&self) {
+        let (lock, cvar) = &*self.inner;
+        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+        state.queue.clear();
+        state.queued_bytes = 0;
+        state.closed = true;
+        cvar.notify_all();
+    }
+}
+
 /// Client connection to a detached `tmxr __holder` process for one pane.
 pub struct HolderClient {
     pane_id: PaneId,
     endpoint: Endpoint,
     stream: Arc<Stream>,
-    tx: Option<SyncSender<ToHolder>>,
+    tx: Option<ToHolderQueue>,
     writer: Option<JoinHandle<()>>,
     pid: Option<u32>,
     tty: Option<String>,
@@ -249,6 +450,14 @@ pub struct HolderClient {
     piping: bool,
     consumed_seq: u64,
     last_modes: ModesRecord,
+}
+
+impl Drop for HolderClient {
+    fn drop(&mut self) {
+        if let Some(tx) = self.tx.take() {
+            tx.close();
+        }
+    }
 }
 
 /// Result of reconnecting to an already-running `tmxr __holder` process
@@ -437,9 +646,11 @@ impl HolderClient {
             events,
         )?;
         let mut old = std::mem::replace(self, replacement);
-        // Drop the old writer channel and hang up the old stream so both the
+        // Abort the old writer queue and hang up the old stream so both the
         // server-side and holder-side reader threads observe EOF and exit.
-        old.tx = None;
+        if let Some(tx) = old.tx.take() {
+            tx.abort();
+        }
         let _ = hang_up(&old.stream);
         Ok(())
     }
@@ -534,7 +745,9 @@ impl HolderClient {
     /// Disconnect from the holder without closing it so the pane program keeps
     /// running for a future server to adopt.
     pub fn detach(&mut self) {
-        self.tx = None;
+        if let Some(tx) = self.tx.take() {
+            tx.abort();
+        }
         let _ = hang_up(&self.stream);
         if let Some(handle) = self.writer.take() {
             let _ = handle.join();
@@ -618,26 +831,9 @@ impl HolderClient {
         timeout_msg: &'static str,
     ) -> io::Result<()> {
         let deadline = Instant::now() + CLOSE_FLUSH_LIMIT;
-        let res = if let Some(tx) = self.tx.take() {
-            let mut msg = final_msg;
-            loop {
-                match tx.try_send(msg) {
-                    Ok(()) => break Ok(()),
-                    Err(TrySendError::Full(m)) => {
-                        if Instant::now() >= deadline {
-                            break Err(io::Error::new(io::ErrorKind::WouldBlock, timeout_msg));
-                        }
-                        msg = m;
-                        std::thread::sleep(Duration::from_millis(5));
-                    }
-                    Err(TrySendError::Disconnected(_)) => {
-                        break Err(io::Error::new(
-                            io::ErrorKind::BrokenPipe,
-                            "holder writer exited",
-                        ));
-                    }
-                }
-            }
+        let tx = self.tx.take();
+        let res = if let Some(tx) = &tx {
+            tx.push_final_and_close(final_msg, deadline, timeout_msg)
         } else {
             Ok(())
         };
@@ -649,6 +845,9 @@ impl HolderClient {
             if handle.is_finished() {
                 let _ = handle.join();
             } else {
+                if let Some(tx) = &tx {
+                    tx.abort();
+                }
                 let _ = hang_up(&self.stream);
             }
         }
@@ -686,17 +885,7 @@ impl HolderClient {
                 "holder connection closed",
             ));
         };
-        match tx.try_send(msg) {
-            Ok(()) => Ok(()),
-            Err(TrySendError::Full(_)) => Err(io::Error::new(
-                io::ErrorKind::WouldBlock,
-                "holder write queue full",
-            )),
-            Err(TrySendError::Disconnected(_)) => Err(io::Error::new(
-                io::ErrorKind::BrokenPipe,
-                "holder writer exited",
-            )),
-        }
+        tx.try_push(msg)
     }
 }
 
@@ -895,18 +1084,22 @@ fn start_io_threads(
     live_from: u64,
     output: Arc<OutputQueue>,
     events: Sender<Event>,
-) -> Result<(SyncSender<ToHolder>, JoinHandle<()>), String> {
-    let (tx, rx) = sync_channel::<ToHolder>(WRITE_QUEUE);
+) -> Result<(ToHolderQueue, JoinHandle<()>), String> {
+    let tx = ToHolderQueue::new();
 
+    let writer_queue = tx.clone();
     let write_stream = Arc::clone(&stream);
     let writer = std::thread::Builder::new()
         .name(format!("tmxr-hwrite-{pane_id}"))
         .spawn(move || {
-            for msg in rx {
+            while let Some(msg) = writer_queue.pop() {
                 if write_holder_msg(&mut &*write_stream, &msg).is_err() {
                     break;
                 }
             }
+            // Mark the queue closed/aborted so any future sends fail with
+            // BrokenPipe rather than piling up after the writer has exited.
+            writer_queue.abort();
             // Hang up once nothing more will be written so the reader thread
             // wakes and exits rather than holding the stream open.
             let _ = hang_up(&write_stream);
@@ -914,7 +1107,7 @@ fn start_io_threads(
         .map_err(|e| format!("could not start holder writer thread: {e}"))?;
 
     let read_stream = Arc::clone(&stream);
-    std::thread::Builder::new()
+    if let Err(e) = std::thread::Builder::new()
         .name(format!("tmxr-hread-{pane_id}"))
         .spawn(move || {
             loop {
@@ -1006,7 +1199,11 @@ fn start_io_threads(
                 }
             }
         })
-        .map_err(|e| format!("could not start holder reader thread: {e}"))?;
+    {
+        tx.abort();
+        let _ = writer.join();
+        return Err(format!("could not start holder reader thread: {e}"));
+    }
 
     Ok((tx, writer))
 }
@@ -1871,5 +2068,184 @@ mod tests {
         srv.handle_event(Event::HolderPipeEnded { pane: pid, spawn });
         assert!(!srv.panes[&pid].is_piping());
         assert_eq!(pane_pipe_var(&srv), "0");
+    }
+
+    #[test]
+    fn to_holder_queue_coalesces_input_ack_resize_and_enforces_bounds() {
+        // 1. 3,000 1-byte Input messages coalesce into a single 3,000-byte frame.
+        let q = ToHolderQueue::new();
+        let mut expected = Vec::with_capacity(3_000);
+        for i in 0..3_000usize {
+            let b = (i % 251) as u8;
+            expected.push(b);
+            q.try_push(ToHolder::Input(vec![b])).unwrap();
+        }
+        q.close();
+        assert_eq!(q.pop(), Some(ToHolder::Input(expected)));
+        assert_eq!(q.pop(), None);
+
+        // 2. Input does not coalesce across non-Input frames (preserves ordering),
+        //    adjacent Ack frames coalesce to max seq, and adjacent Resize frames
+        //    coalesce to the latest dimensions.
+        let q = ToHolderQueue::new();
+        q.try_push(ToHolder::Input(b"ab".to_vec())).unwrap();
+        q.try_push(ToHolder::Input(b"cd".to_vec())).unwrap();
+        q.try_push(ToHolder::Resize {
+            cols: 80,
+            rows: 24,
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+        .unwrap();
+        q.try_push(ToHolder::Resize {
+            cols: 120,
+            rows: 40,
+            pixel_width: 960,
+            pixel_height: 640,
+        })
+        .unwrap();
+        q.try_push(ToHolder::Input(b"ef".to_vec())).unwrap();
+        q.try_push(ToHolder::Signal(HolderSignal::Hangup)).unwrap();
+        q.try_push(ToHolder::Input(b"gh".to_vec())).unwrap();
+        q.try_push(ToHolder::Ack { seq: 100 }).unwrap();
+        q.try_push(ToHolder::Ack { seq: 50 }).unwrap();
+        q.try_push(ToHolder::Ack { seq: 250 }).unwrap();
+        q.close();
+
+        assert_eq!(q.pop(), Some(ToHolder::Input(b"abcd".to_vec())));
+        assert_eq!(
+            q.pop(),
+            Some(ToHolder::Resize {
+                cols: 120,
+                rows: 40,
+                pixel_width: 960,
+                pixel_height: 640,
+            })
+        );
+        assert_eq!(q.pop(), Some(ToHolder::Input(b"ef".to_vec())));
+        assert_eq!(q.pop(), Some(ToHolder::Signal(HolderSignal::Hangup)));
+        assert_eq!(q.pop(), Some(ToHolder::Input(b"gh".to_vec())));
+        assert_eq!(q.pop(), Some(ToHolder::Ack { seq: 250 }));
+        assert_eq!(q.pop(), None);
+
+        // 3. Input splits into a new frame when coalescing would exceed
+        //    MAX_COALESCED_INPUT, and returns WouldBlock once HOLDER_WRITE_BYTES
+        //    is exceeded (and recovers once frames are popped).
+        let q = ToHolderQueue::new();
+        let chunk_count = HOLDER_WRITE_BYTES / MAX_COALESCED_INPUT;
+        for _ in 0..chunk_count {
+            q.try_push(ToHolder::Input(vec![b'x'; MAX_COALESCED_INPUT]))
+                .unwrap();
+        }
+        let err = q
+            .try_push(ToHolder::Input(vec![b'y']))
+            .expect_err("exceeding HOLDER_WRITE_BYTES must return WouldBlock");
+        assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
+
+        // Pop one chunk and verify byte accounting allows pushing again.
+        assert_eq!(
+            q.pop(),
+            Some(ToHolder::Input(vec![b'x'; MAX_COALESCED_INPUT]))
+        );
+        q.try_push(ToHolder::Input(vec![b'z'; MAX_COALESCED_INPUT]))
+            .unwrap();
+        q.abort();
+        assert_eq!(q.pop(), None);
+
+        // 4. Frame count bound (HOLDER_WRITE_QUEUE) still returns WouldBlock for
+        //    non-coalescing frames.
+        let q = ToHolderQueue::new();
+        for _ in 0..HOLDER_WRITE_QUEUE {
+            q.try_push(ToHolder::Signal(HolderSignal::Hangup)).unwrap();
+        }
+        let err = q
+            .try_push(ToHolder::Signal(HolderSignal::Hangup))
+            .expect_err("exceeding HOLDER_WRITE_QUEUE must return WouldBlock");
+        assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
+    }
+
+    #[test]
+    fn to_holder_queue_close_abort_and_push_final_lifecycle() {
+        // 1. try_push returns BrokenPipe after close() and after abort().
+        let q = ToHolderQueue::new();
+        q.close();
+        let err = q
+            .try_push(ToHolder::Input(b"x".to_vec()))
+            .expect_err("push after close must fail");
+        assert_eq!(err.kind(), io::ErrorKind::BrokenPipe);
+
+        let q = ToHolderQueue::new();
+        q.abort();
+        let err = q
+            .try_push(ToHolder::Input(b"x".to_vec()))
+            .expect_err("push after abort must fail");
+        assert_eq!(err.kind(), io::ErrorKind::BrokenPipe);
+
+        // 2. push_final_and_close waits when full, wakes when pop() frees a
+        //    slot, appends the final message, and closes the queue.
+        let q = ToHolderQueue::new();
+        for _ in 0..HOLDER_WRITE_QUEUE {
+            q.try_push(ToHolder::Signal(HolderSignal::Hangup)).unwrap();
+        }
+        let consumer = q.clone();
+        let handle = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(15));
+            assert_eq!(consumer.pop(), Some(ToHolder::Signal(HolderSignal::Hangup)));
+        });
+        q.push_final_and_close(
+            ToHolder::Close,
+            Instant::now() + Duration::from_secs(1),
+            "timed out",
+        )
+        .expect("push_final_and_close should wake once a slot is popped");
+        handle.join().unwrap();
+
+        let mut drained = Vec::new();
+        while let Some(msg) = q.pop() {
+            drained.push(msg);
+        }
+        assert_eq!(drained.len(), HOLDER_WRITE_QUEUE);
+        assert_eq!(drained.last(), Some(&ToHolder::Close));
+
+        // 3. push_final_and_close times out with WouldBlock, clears and closes
+        //    the queue so pop() returns None and future pushes fail.
+        let q = ToHolderQueue::new();
+        for _ in 0..HOLDER_WRITE_QUEUE {
+            q.try_push(ToHolder::Signal(HolderSignal::Hangup)).unwrap();
+        }
+        let err = q
+            .push_final_and_close(
+                ToHolder::Close,
+                Instant::now() + Duration::from_millis(15),
+                "timed out queueing Close",
+            )
+            .expect_err("full queue past deadline must return WouldBlock");
+        assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(q.pop(), None);
+        assert_eq!(
+            q.try_push(ToHolder::Close).unwrap_err().kind(),
+            io::ErrorKind::BrokenPipe
+        );
+
+        // 4. push_final_and_close waiting on a full queue wakes with BrokenPipe
+        //    when abort() is called (e.g. writer thread exits).
+        let q = ToHolderQueue::new();
+        for _ in 0..HOLDER_WRITE_QUEUE {
+            q.try_push(ToHolder::Signal(HolderSignal::Hangup)).unwrap();
+        }
+        let aborter = q.clone();
+        let handle = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(15));
+            aborter.abort();
+        });
+        let err = q
+            .push_final_and_close(
+                ToHolder::Going { snapshot_seq: 42 },
+                Instant::now() + Duration::from_secs(1),
+                "timed out",
+            )
+            .expect_err("abort while waiting must return BrokenPipe");
+        handle.join().unwrap();
+        assert_eq!(err.kind(), io::ErrorKind::BrokenPipe);
     }
 }
