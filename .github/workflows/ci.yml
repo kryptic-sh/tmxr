@@ -153,6 +153,12 @@ jobs:
           cargo nextest run --workspace --all-features --locked --no-fail-fast
           --no-tests=warn
       - run: cargo test --workspace --doc --all-features --locked
+      - name: e2e with pane-holders enabled
+        env:
+          TMXR_E2E_PANE_HOLDERS: '1'
+        run:
+          cargo nextest run -p tmxr-cli --test e2e --all-features --locked
+          --no-fail-fast --no-tests=warn
 
   # The fuzz crate (fuzz/, its own workspace) on stable: formatted, lint
   # clean, and every committed seed and regression input through its target,

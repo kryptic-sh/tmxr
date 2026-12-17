@@ -64,12 +64,38 @@ impl Tmxr {
         // default command, so a pane's shell is not a login shell: a login
         // shell reads the machine's profile, which on macOS reorders PATH
         // (`path_helper`) and sets a longer prompt.
+        let pane_holders = if std::env::var_os("TMXR_E2E_PANE_HOLDERS").is_some_and(|v| v == "1") {
+            "pane-holders = true\n"
+        } else {
+            ""
+        };
         std::fs::write(
             &config,
-            format!("default-shell = {shell:?}\ndefault-command = {shell:?}\nset-clipboard = \"off\"\nassume-paste-time = 0\n[resurrect]\nrestore-on-start = false\nauto-save-minutes = 0\n"),
+            format!("{pane_holders}default-shell = {shell:?}\ndefault-command = {shell:?}\nset-clipboard = \"off\"\nassume-paste-time = 0\n[resurrect]\nrestore-on-start = false\nauto-save-minutes = 0\n"),
         )
         .unwrap();
         Self { dir, label, config }
+    }
+
+    /// Enable `pane-holders = true` with `pane-holder-timeout = timeout_secs`
+    /// in the test config without duplicating keys if already present.
+    fn enable_pane_holders(&self, timeout_secs: u64) {
+        let base = std::fs::read_to_string(&self.config).unwrap();
+        let filtered: String = base
+            .lines()
+            .filter(|l| {
+                !matches!(
+                    l.split_once('=').map(|(k, _)| k.trim()),
+                    Some("pane-holders" | "pane-holder-timeout")
+                )
+            })
+            .map(|l| format!("{l}\n"))
+            .collect();
+        std::fs::write(
+            &self.config,
+            format!("pane-holders = true\npane-holder-timeout = {timeout_secs}\n{filtered}"),
+        )
+        .unwrap();
     }
 
     fn env(&self) -> Vec<(String, String)> {

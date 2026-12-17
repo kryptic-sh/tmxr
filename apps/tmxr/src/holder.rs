@@ -1168,7 +1168,7 @@ impl Holder {
                 self.send_hello();
             }
             Err(e) => {
-                let error = format!("could not start {:?}: {e}", spec.argv);
+                let error = format!("could not start pane: {e}");
                 self.send(FromHolder::Error(error));
             }
         }

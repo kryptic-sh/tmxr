@@ -1019,11 +1019,7 @@ fn a_synchronized_redraw_reaches_the_terminal_whole() {
 #[test]
 fn pane_holders_run_commands_resize_and_close_cleanly() {
     let t = Tmxr::new("holders");
-    let cfg = format!(
-        "pane-holders = true\npane-holder-timeout = 0\n{}",
-        std::fs::read_to_string(&t.config).unwrap()
-    );
-    std::fs::write(&t.config, cfg).unwrap();
+    t.enable_pane_holders(0);
 
     t.run(&["new-session", "-d", "-s", "h"]);
     assert_eq!(t.run(&["show-options", "-sv", "pane-holders"]).trim(), "on");
@@ -1140,11 +1136,7 @@ fn pane_holders_survive_server_restart_via_adoption() {
     };
 
     let t = Tmxr::new("adopt");
-    let cfg = format!(
-        "pane-holders = true\npane-holder-timeout = 0\n{}",
-        std::fs::read_to_string(&t.config).unwrap()
-    );
-    std::fs::write(&t.config, cfg).unwrap();
+    t.enable_pane_holders(0);
 
     let sock_dir = t.dir.path().join("sock");
     std::fs::create_dir_all(&sock_dir).unwrap();
@@ -1445,11 +1437,7 @@ fn pane_holders_upgrade_handoff_preserves_running_pane() {
     use tmxr_proto::socket::Endpoint;
 
     let t = Tmxr::new("upgrade");
-    let cfg = format!(
-        "pane-holders = true\npane-holder-timeout = 0\n{}",
-        std::fs::read_to_string(&t.config).unwrap()
-    );
-    std::fs::write(&t.config, cfg).unwrap();
+    t.enable_pane_holders(0);
 
     let sock_dir = t.dir.path().join("sock");
     std::fs::create_dir_all(&sock_dir).unwrap();
@@ -1620,11 +1608,7 @@ fn pane_holders_pipe_pane_survives_upgrade_handoff() {
         format!("powershell.exe -NoProfile -NonInteractive -EncodedCommand {encoded}")
     };
 
-    let cfg = format!(
-        "pane-holders = true\npane-holder-timeout = 0\n{}",
-        std::fs::read_to_string(&t.config).unwrap()
-    );
-    std::fs::write(&t.config, cfg).unwrap();
+    t.enable_pane_holders(0);
 
     let sock_dir = t.dir.path().join("sock");
     std::fs::create_dir_all(&sock_dir).unwrap();
@@ -1908,11 +1892,7 @@ fn print_marker_cmd(a: &str, b: &str) -> String {
 #[test]
 fn pane_holders_respawn_pane_reuses_same_holder_process() {
     let t = Tmxr::new("hrespawn");
-    let cfg = format!(
-        "pane-holders = true\npane-holder-timeout = 0\n{}",
-        std::fs::read_to_string(&t.config).unwrap()
-    );
-    std::fs::write(&t.config, cfg).unwrap();
+    t.enable_pane_holders(0);
 
     t.run(&["new-session", "-d", "-s", "rs"]);
     t.wait_prompt("rs:0.0");
@@ -2005,11 +1985,7 @@ fn pane_holders_orphan_timeout_on_vs_off() {
     // Part 1: `pane-holder-timeout = 2` -> orphaned holder exits after ~2s.
     {
         let t = Tmxr::new("htimeout-on");
-        let cfg = format!(
-            "pane-holders = true\npane-holder-timeout = 2\n{}",
-            std::fs::read_to_string(&t.config).unwrap()
-        );
-        std::fs::write(&t.config, cfg).unwrap();
+        t.enable_pane_holders(2);
 
         let sock_dir = t.dir.path().join("sock");
         std::fs::create_dir_all(&sock_dir).unwrap();
@@ -2089,11 +2065,7 @@ fn pane_holders_orphan_timeout_on_vs_off() {
     // adopted with output written during the gap preserved.
     {
         let t = Tmxr::new("htimeout-off");
-        let cfg = format!(
-            "pane-holders = true\npane-holder-timeout = 0\n{}",
-            std::fs::read_to_string(&t.config).unwrap()
-        );
-        std::fs::write(&t.config, cfg).unwrap();
+        t.enable_pane_holders(0);
 
         let sock_dir = t.dir.path().join("sock");
         std::fs::create_dir_all(&sock_dir).unwrap();
@@ -2184,11 +2156,7 @@ fn pane_holders_abrupt_server_death_adopts_gap_output() {
     use tmxr_proto::socket::Endpoint;
 
     let t = Tmxr::new("hcrash");
-    let cfg = format!(
-        "pane-holders = true\npane-holder-timeout = 0\n{}",
-        std::fs::read_to_string(&t.config).unwrap()
-    );
-    std::fs::write(&t.config, cfg).unwrap();
+    t.enable_pane_holders(0);
 
     let sock_dir = t.dir.path().join("sock");
     std::fs::create_dir_all(&sock_dir).unwrap();
