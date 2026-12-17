@@ -290,14 +290,9 @@ impl Endpoint {
     fn bind(&self, access: Access) -> io::Result<Listener> {
         use interprocess::os::windows::local_socket::ListenerOptionsExt;
         use interprocess::os::windows::security_descriptor::SecurityDescriptor;
-        // Protected DACL: full access for the pipe's owner (the user running
-        // the server) and SYSTEM, and with `Users` read and write for
-        // authenticated users; inherited ACEs ignored.
-        let sddl = match access {
-            Access::Owner => "D:P(A;;GA;;;OW)(A;;GA;;;SY)",
-            Access::Users => "D:P(A;;GA;;;OW)(A;;GA;;;SY)(A;;GRGW;;;AU)",
-        };
-        let sddl = widestring::U16CString::from_str(sddl)
+        let owner_sid = current_user()?;
+        let sddl = pipe_sddl(access, &owner_sid);
+        let sddl = widestring::U16CString::from_str(&sddl)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
         ListenerOptions::new()
             .name(self.name()?)
@@ -307,6 +302,21 @@ impl Endpoint {
 
     fn name(&self) -> io::Result<interprocess::local_socket::Name<'static>> {
         self.path.clone().to_fs_name::<GenericFilePath>()
+    }
+}
+
+/// Protected Windows named-pipe SDDL for `access`: full access for `owner_sid`
+/// (the process token's user SID) and SYSTEM, plus read/write for authenticated
+/// users under [`Access::Users`]; inherited ACEs are ignored.
+///
+/// Naming `owner_sid` explicitly avoids `OW` (Owner Rights), which resolves to
+/// the object's owner — typically the `Administrators` group for an elevated
+/// administrator rather than the user's own SID.
+#[cfg(any(windows, test))]
+fn pipe_sddl(access: Access, owner_sid: &str) -> String {
+    match access {
+        Access::Owner => format!("D:P(A;;GA;;;{owner_sid})(A;;GA;;;SY)"),
+        Access::Users => format!("D:P(A;;GA;;;{owner_sid})(A;;GA;;;SY)(A;;GRGW;;;AU)"),
     }
 }
 
@@ -945,5 +955,20 @@ mod tests {
         assert_eq!(&buf, b"ok");
         server.join().unwrap();
         let _ = holder_ep.release();
+    }
+
+    #[test]
+    fn windows_pipe_sddl_grants_explicit_owner_sid_not_ow() {
+        let sid = "S-1-5-21-3623811015-3361044348-30300820-1013";
+        let owner = pipe_sddl(Access::Owner, sid);
+        assert_eq!(owner, format!("D:P(A;;GA;;;{sid})(A;;GA;;;SY)"));
+        assert!(!owner.contains("OW"), "Owner SDDL must not use OW: {owner}");
+
+        let users = pipe_sddl(Access::Users, sid);
+        assert_eq!(
+            users,
+            format!("D:P(A;;GA;;;{sid})(A;;GA;;;SY)(A;;GRGW;;;AU)")
+        );
+        assert!(!users.contains("OW"), "Users SDDL must not use OW: {users}");
     }
 }

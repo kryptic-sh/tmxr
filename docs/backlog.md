@@ -193,17 +193,10 @@ named were checked by reading; the runs were not repeated.
   is smaller than the window); a screen switch there and back within one read
   does not end the hold; after copy mode tmxr goes back to the held frame where
   tmux shows the live screen.
-- **Synchronized output not covered by a test**: no test fails if `render.rs`'s
-  `cursor_style` / `cursor_colour` / `window_offset` go back to the live screen.
-  (Windows' built-in ConPTY forwards `?2026h`, build 26300, 2026-11-04:
-  `a_synchronized_redraw_reaches_the_terminal_whole` runs there too.)
 - **A drag into another pane with `mouse off`** (_read_): tmux places a drag at
   the previous event's cell (`lx` / `ly`) and drops it outside that pane, so the
   first motion into a new pane is lost; tmxr sends it.
-- **Not covered by a test**: with `mouse off`, the copy-mode check in
-  `pass_through` for a pane other than the active one, read-only clients, a menu
-  or another overlay, the `fire_double_clicks` guard, and a capture change on a
-  second client or after a session switch. The full-queue resends were shown
+- **Not covered by a test**: with `mouse off`, the full-queue resends were shown
   only by manual SIGSTOP runs (client stopped while the pane printed 4000
   screens, then asked for the mouse, or set its cursor's shape: `?1003h` and
   `CSI 5 q` reached the terminal with the fixes, never without), not by a test.
@@ -573,12 +566,6 @@ plan 18 sections here.
   toolchain). Kept: if cargo is ever missing, every check job is skipped and
   `tag-release-status` turns red, so it cannot pass silently. Running the
   workspace case only on pull requests would remove the dependency on tags.
-- **Windows: the owner-only pipe DACL's `OW` may not be the user** (same review,
-  `socket.rs`). `OW` is Owner Rights; with no owner in the descriptor the pipe's
-  owner is the token's default owner, which for an elevated administrator is
-  usually the Administrators group. Read from documentation, not tested. Plan 19
-  phase 3's SID-named pipes and peer checks are the fix for holders; the
-  server's own pipe would need the same.
 - **The handoff job's "Provide unzip on Windows" step is a workaround**
   (2026-12-12). The `windows-latest` image dropped `unzip`
   (actions/runner-images#15504, open), and `rhysd/action-setup-vim` runs it to

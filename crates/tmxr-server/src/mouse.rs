@@ -1206,4 +1206,416 @@ mod tests {
         );
         wait_popup(&mut srv, "^[[<0;4;3M");
     }
+
+    #[test]
+    fn mouse_off_pass_through_checks_hit_pane_copy_mode() {
+        let (mut srv, sid, p1) = attached_server();
+        let p2 = srv
+            .split(
+                p1,
+                true,
+                false,
+                false,
+                None,
+                std::path::PathBuf::from("/"),
+                None,
+                &[],
+                true,
+            )
+            .unwrap();
+        // Both panes ask for mouse events; p2 is active, p1 is inactive.
+        assert_eq!(srv.active_pane_of_session(sid), Some(p2));
+        for pid in [p1, p2] {
+            srv.panes
+                .get_mut(&pid)
+                .unwrap()
+                .emu
+                .process(b"\x1b[?1000h\x1b[?1006h");
+        }
+        srv.cfg.session.mouse = false;
+
+        let p1_rect = srv.panes[&p1].rect;
+        let p2_rect = srv.panes[&p2].rect;
+        let click_p1 = mouse_ev(
+            MouseEventKind::Down(MouseButton::Left),
+            p1_rect.x + 1,
+            p1_rect.y + 1,
+        );
+        let click_p2 = mouse_ev(
+            MouseEventKind::Down(MouseButton::Left),
+            p2_rect.x + 1,
+            p2_rect.y + 1,
+        );
+
+        // Copy mode on the INACTIVE pane (p1): clicking p1 must NOT forward,
+        // while clicking the active pane (p2) still forwards.
+        crate::copy::enter(&mut srv, p1, false);
+        srv.sessions.get_mut(&sid).unwrap().key_at = None;
+        handle(&mut srv, 1, click_p1);
+        assert!(
+            srv.sessions[&sid].key_at.is_none(),
+            "click on inactive pane in copy mode must not pass through"
+        );
+        handle(&mut srv, 1, click_p2);
+        assert!(
+            srv.sessions[&sid].key_at.is_some(),
+            "click on active pane not in copy mode must pass through"
+        );
+
+        // Conversely, copy mode on the ACTIVE pane (p2) only blocks clicks on
+        // p2; clicking the inactive pane (p1, not in copy mode) passes through.
+        crate::copy::leave(&mut srv, p1);
+        crate::copy::enter(&mut srv, p2, false);
+        srv.sessions.get_mut(&sid).unwrap().key_at = None;
+        handle(&mut srv, 1, click_p2);
+        assert!(
+            srv.sessions[&sid].key_at.is_none(),
+            "click on active pane in copy mode must not pass through"
+        );
+        handle(&mut srv, 1, click_p1);
+        assert!(
+            srv.sessions[&sid].key_at.is_some(),
+            "click on inactive pane not in copy mode must pass through"
+        );
+    }
+
+    #[test]
+    fn mouse_off_read_only_client_does_not_forward() {
+        let (mut srv, sid, pid) = attached_server();
+        srv.cfg.session.mouse = false;
+        srv.panes
+            .get_mut(&pid)
+            .unwrap()
+            .emu
+            .process(b"\x1b[?1000h\x1b[?1006h");
+
+        // Attach-flag read-only client cannot forward clicks to the pane.
+        srv.clients.get_mut(&1).unwrap().attach_read_only = true;
+        srv.sessions.get_mut(&sid).unwrap().key_at = None;
+        handle(
+            &mut srv,
+            1,
+            mouse_ev(MouseEventKind::Down(MouseButton::Left), 5, 5),
+        );
+        assert!(
+            srv.sessions[&sid].key_at.is_none(),
+            "attach_read_only client must not pass mouse events through"
+        );
+
+        // User-ACL read-only client cannot forward clicks either.
+        srv.clients.get_mut(&1).unwrap().attach_read_only = false;
+        srv.clients.get_mut(&1).unwrap().user_read_only = true;
+        handle(
+            &mut srv,
+            1,
+            mouse_ev(MouseEventKind::Down(MouseButton::Left), 5, 5),
+        );
+        assert!(
+            srv.sessions[&sid].key_at.is_none(),
+            "user_read_only client must not pass mouse events through"
+        );
+
+        // Once writable, the same click forwards.
+        srv.clients.get_mut(&1).unwrap().user_read_only = false;
+        handle(
+            &mut srv,
+            1,
+            mouse_ev(MouseEventKind::Down(MouseButton::Left), 5, 5),
+        );
+        assert!(
+            srv.sessions[&sid].key_at.is_some(),
+            "writable client should pass mouse events through"
+        );
+    }
+
+    #[test]
+    fn mouse_off_with_menu_and_picker_overlays() {
+        let (mut srv, sid, pid) = attached_server();
+        srv.cfg.session.mouse = false;
+        srv.panes
+            .get_mut(&pid)
+            .unwrap()
+            .emu
+            .process(b"\x1b[?1000h\x1b[?1006h");
+
+        // Menu overlay: capture is Any even with `mouse off`, and mouse events
+        // go to the menu (not passed through to the pane beneath).
+        let menu = crate::menu::Menu {
+            title: "Test".into(),
+            items: vec![
+                crate::menu::MenuItem::Command {
+                    name: "First".into(),
+                    key: None,
+                    cmd: "display-message ok".into(),
+                    disabled: false,
+                },
+                crate::menu::MenuItem::Command {
+                    name: "Second".into(),
+                    key: None,
+                    cmd: "display-message two".into(),
+                    disabled: false,
+                },
+            ],
+            selected: None,
+            look: BoxLook::default(),
+            at: Some((10, 5)),
+            pane: Some(pid),
+            mouse: None,
+            mouse_mode: true,
+            stay_open: false,
+        };
+        srv.clients
+            .get_mut(&1)
+            .unwrap()
+            .att
+            .as_mut()
+            .unwrap()
+            .overlay = Some(Overlay::Menu(Box::new(menu)));
+        assert_eq!(capture(&srv, 1), MouseMode::Any);
+
+        // Moving over the first item selects it in the menu without forwarding.
+        srv.sessions.get_mut(&sid).unwrap().key_at = None;
+        handle(&mut srv, 1, mouse_ev(MouseEventKind::Moved, 12, 6));
+        match srv.clients[&1].att.as_ref().unwrap().overlay.as_ref() {
+            Some(Overlay::Menu(m)) => assert_eq!(m.selected, Some(0)),
+            _ => panic!("expected menu overlay"),
+        }
+        assert!(
+            srv.sessions[&sid].key_at.is_none(),
+            "menu motion must not pass through to the pane"
+        );
+
+        // Clicking outside the menu (press + release) closes it without
+        // forwarding to the pane.
+        handle(
+            &mut srv,
+            1,
+            mouse_ev(MouseEventKind::Down(MouseButton::Left), 0, 0),
+        );
+        handle(
+            &mut srv,
+            1,
+            mouse_ev(MouseEventKind::Up(MouseButton::Left), 0, 0),
+        );
+        assert!(
+            srv.clients[&1].att.as_ref().unwrap().overlay.is_none(),
+            "clicking outside the menu should close it"
+        );
+        assert!(
+            srv.sessions[&sid].key_at.is_none(),
+            "menu click must not pass through to the pane"
+        );
+
+        // Non-menu/non-popup overlay (Picker): capture is Off under `mouse off`,
+        // and clicks are handled by the picker rather than passing through.
+        srv.clients
+            .get_mut(&1)
+            .unwrap()
+            .att
+            .as_mut()
+            .unwrap()
+            .overlay = Some(Overlay::test_picker(
+            vec!["row0".into(), "row1".into()],
+            false,
+        ));
+        assert_eq!(capture(&srv, 1), MouseMode::Off);
+        srv.sessions.get_mut(&sid).unwrap().key_at = None;
+        handle(
+            &mut srv,
+            1,
+            mouse_ev(MouseEventKind::Down(MouseButton::Left), 5, 5),
+        );
+        assert!(
+            srv.sessions[&sid].key_at.is_none(),
+            "picker click must not pass through to the pane"
+        );
+    }
+
+    #[test]
+    fn fire_double_clicks_skips_when_mouse_turned_off() {
+        let (mut srv, _sid, pid) = attached_server();
+        srv.cfg.session.mouse = true;
+        let down = mouse_ev(MouseEventKind::Down(MouseButton::Left), 5, 5);
+
+        // Two clicks under `mouse on` queue a pending DoubleClick.
+        handle(&mut srv, 1, down);
+        handle(&mut srv, 1, down);
+        {
+            let click = srv
+                .clients
+                .get_mut(&1)
+                .unwrap()
+                .att
+                .as_mut()
+                .unwrap()
+                .click
+                .as_mut()
+                .unwrap();
+            assert!(click.double.is_some(), "second click must queue double");
+            click.at = Instant::now() - CLICK_TIME - Duration::from_millis(10);
+        }
+
+        // Turn `mouse off` before the timer fires: the pending DoubleClick is
+        // drained and its bind (which enters copy mode) must NOT run.
+        srv.cfg.session.mouse = false;
+        fire_double_clicks(&mut srv);
+        assert!(
+            srv.clients[&1]
+                .att
+                .as_ref()
+                .unwrap()
+                .click
+                .as_ref()
+                .unwrap()
+                .double
+                .is_none()
+        );
+        assert!(
+            srv.panes[&pid].copy.is_none(),
+            "DoubleClick bind must not fire after mouse is turned off"
+        );
+
+        // Control: with `mouse on`, the same queued DoubleClick fires the bind.
+        srv.cfg.session.mouse = true;
+        srv.clients.get_mut(&1).unwrap().att.as_mut().unwrap().click = None;
+        handle(&mut srv, 1, down);
+        handle(&mut srv, 1, down);
+        srv.clients
+            .get_mut(&1)
+            .unwrap()
+            .att
+            .as_mut()
+            .unwrap()
+            .click
+            .as_mut()
+            .unwrap()
+            .at = Instant::now() - CLICK_TIME - Duration::from_millis(10);
+        fire_double_clicks(&mut srv);
+        assert!(
+            srv.panes[&pid].copy.is_some(),
+            "DoubleClick bind should fire when mouse stays on"
+        );
+    }
+
+    #[test]
+    fn mouse_capture_updates_second_client_and_after_session_switch() {
+        use std::sync::mpsc;
+        use tmxr_proto::{Hello, PROTOCOL_VERSION, ServerMsg, TerminalInfo};
+
+        let (mut srv, rx1) = crate::server::testing::attached(false);
+        let sid_a = srv
+            .new_session(
+                Some("a".into()),
+                std::path::PathBuf::from("/"),
+                Environment::default(),
+                None,
+                None,
+                (80, 24),
+            )
+            .unwrap();
+        let sid_b = srv
+            .new_session(
+                Some("b".into()),
+                std::path::PathBuf::from("/"),
+                Environment::default(),
+                None,
+                None,
+                (80, 24),
+            )
+            .unwrap();
+        let pane_a = srv.active_pane_of_session(sid_a).unwrap();
+        let pane_b = srv.active_pane_of_session(sid_b).unwrap();
+        srv.cfg.session.mouse = false;
+
+        // Connect and attach a second client to session A alongside client 1.
+        let (tx2, rx2) = mpsc::sync_channel(64);
+        let hello2 = Hello {
+            protocol: PROTOCOL_VERSION,
+            version: String::new(),
+            cwd: String::new(),
+            pid: 0,
+            env: Vec::new(),
+            terminal: Some(TerminalInfo {
+                cols: 80,
+                rows: 24,
+                xpixel: 0,
+                ypixel: 0,
+                term: "xterm-256color".into(),
+                job_control: false,
+                tty: String::new(),
+                colour_answers: false,
+            }),
+        };
+        srv.clients.insert(
+            2,
+            crate::server::Client {
+                id: 2,
+                tx: tx2,
+                hello: Some(hello2),
+                att: None,
+                user: String::new(),
+                user_read_only: false,
+                attach_read_only: false,
+                ignore_size: false,
+                no_detach_on_destroy: false,
+                stdin: None,
+                created: std::time::SystemTime::now(),
+                terminal_colours: (None, None),
+                theme: None,
+                colours_asked: None,
+                control: false,
+            },
+        );
+        srv.attach(1, sid_a);
+        srv.attach(2, sid_a);
+
+        let drain_mouse = |rx: &mpsc::Receiver<ServerMsg>| -> Vec<MouseMode> {
+            let mut modes = Vec::new();
+            while let Ok(msg) = rx.try_recv() {
+                if let ServerMsg::Mouse(m) = msg {
+                    modes.push(m);
+                }
+            }
+            modes
+        };
+        let redraw_all = |srv: &mut Server| {
+            for cid in [1, 2] {
+                if let Some(att) = srv.clients.get_mut(&cid).and_then(|c| c.att.as_mut()) {
+                    att.dirty = true;
+                }
+            }
+            crate::server::testing::redraw(srv);
+        };
+
+        // Baseline render: both clients start at MouseMode::Off.
+        redraw_all(&mut srv);
+        let _ = drain_mouse(&rx1);
+        let _ = drain_mouse(&rx2);
+
+        // Pane A turns on ButtonMotion (?1002h): both clients must receive it.
+        srv.panes
+            .get_mut(&pane_a)
+            .unwrap()
+            .emu
+            .process(b"\x1b[?1002h");
+        redraw_all(&mut srv);
+        assert_eq!(drain_mouse(&rx1), vec![MouseMode::Button]);
+        assert_eq!(drain_mouse(&rx2), vec![MouseMode::Button]);
+
+        // Pane B wants AnyMotion (?1003h). Switching client 1 to session B
+        // sends MouseMode::Any to client 1 without changing client 2.
+        srv.panes
+            .get_mut(&pane_b)
+            .unwrap()
+            .emu
+            .process(b"\x1b[?1003h");
+        srv.switch_client(1, sid_b);
+        redraw_all(&mut srv);
+        assert_eq!(drain_mouse(&rx1), vec![MouseMode::Any]);
+        assert!(
+            drain_mouse(&rx2).is_empty(),
+            "client 2 stayed on session A and must not receive a redundant Mouse update"
+        );
+        assert_eq!(capture(&srv, 2), MouseMode::Button);
+    }
 }

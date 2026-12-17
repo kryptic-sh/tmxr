@@ -2086,4 +2086,123 @@ mod tests {
             "literal buffer preview mangled:\n{all}"
         );
     }
+
+    fn server_with_pane() -> (Server, SessionId, PaneId) {
+        let (mut srv, _rx) = crate::server::testing::attached(false);
+        let sid = srv
+            .new_session(
+                Some("sync".into()),
+                std::path::PathBuf::from("/"),
+                crate::model::Environment::default(),
+                None,
+                None,
+                (80, 24),
+            )
+            .unwrap();
+        srv.attach(1, sid);
+        let pid = srv.active_pane_of_session(sid).unwrap();
+        (srv, sid, pid)
+    }
+
+    #[test]
+    fn synchronized_output_holds_cursor_style() {
+        let (mut srv, _sid, pid) = server_with_pane();
+        // Set steady block (Ps=2) before entering synchronized output.
+        srv.panes.get_mut(&pid).unwrap().emu.process(b"\x1b[2 q");
+        assert_eq!(cursor_style(&srv, 1), 2);
+
+        // During `?2026h`, changing to steady bar (Ps=6) on the live screen
+        // must not leak through `cursor_style`.
+        srv.panes
+            .get_mut(&pid)
+            .unwrap()
+            .emu
+            .process(b"\x1b[?2026h\x1b[6 q");
+        assert_eq!(srv.panes[&pid].emu.cursor_style(), 6);
+        assert_eq!(cursor_style(&srv, 1), 2);
+
+        // Ending `?2026l` exposes the new live cursor style.
+        srv.panes.get_mut(&pid).unwrap().emu.process(b"\x1b[?2026l");
+        assert_eq!(cursor_style(&srv, 1), 6);
+    }
+
+    #[test]
+    fn synchronized_output_holds_cursor_colour() {
+        let (mut srv, _sid, pid) = server_with_pane();
+        srv.panes
+            .get_mut(&pid)
+            .unwrap()
+            .emu
+            .process(b"\x1b]12;#112233\x07");
+        assert_eq!(cursor_colour(&srv, 1), Some(0x11_22_33));
+
+        // During `?2026h`, OSC 12 on the live screen must not leak through
+        // `cursor_colour`.
+        srv.panes
+            .get_mut(&pid)
+            .unwrap()
+            .emu
+            .process(b"\x1b[?2026h\x1b]12;#aabbcc\x07");
+        assert_eq!(srv.panes[&pid].emu.cursor_colour(), Some(0xaa_bb_cc));
+        assert_eq!(cursor_colour(&srv, 1), Some(0x11_22_33));
+
+        // Ending `?2026l` exposes the new live cursor colour.
+        srv.panes.get_mut(&pid).unwrap().emu.process(b"\x1b[?2026l");
+        assert_eq!(cursor_colour(&srv, 1), Some(0xaa_bb_cc));
+    }
+
+    #[test]
+    fn synchronized_output_holds_window_offset() {
+        let (mut srv, sid, pid) = server_with_pane();
+        // Shrink the client viewport below the 80x23 window so `window_offset`
+        // tracks the active pane's cursor.
+        let att = srv.clients.get_mut(&1).unwrap().att.as_mut().unwrap();
+        att.cols = 40;
+        att.rows = 12;
+        assert!(srv.windows[&srv.sessions[&sid].current_window().unwrap()].cols > 40);
+
+        // Empty panes start with the cursor hidden; show it so `window_offset`
+        // follows its position.
+        srv.panes.get_mut(&pid).unwrap().emu.process(b"\x1b[?25h");
+
+        // Cursor starts at (0, 0) -> offset (0, 0).
+        let att = srv.clients[&1].att.as_ref().unwrap();
+        assert_eq!(window_offset(&srv, att), (0, 0));
+
+        // During `?2026h`, moving the live cursor to (row 20, col 70) must not
+        // shift `window_offset` away from the held screen's cursor.
+        srv.panes
+            .get_mut(&pid)
+            .unwrap()
+            .emu
+            .process(b"\x1b[?2026h\x1b[20;70H");
+        assert_eq!(srv.panes[&pid].emu.screen().cursor_position(), (19, 69));
+        let att = srv.clients[&1].att.as_ref().unwrap();
+        assert_eq!(window_offset(&srv, att), (0, 0));
+
+        // Ending `?2026l` shifts the viewport to follow the live cursor.
+        srv.panes.get_mut(&pid).unwrap().emu.process(b"\x1b[?2026l");
+        let att = srv.clients[&1].att.as_ref().unwrap();
+        let shifted = window_offset(&srv, att);
+        assert!(
+            shifted.0 > 0 && shifted.1 > 0,
+            "expected non-zero offset after ?2026l, got {shifted:?}"
+        );
+
+        // During a second `?2026h`, hiding the cursor on the live screen must
+        // keep the held screen's offset rather than snapping back to (0, 0).
+        srv.panes
+            .get_mut(&pid)
+            .unwrap()
+            .emu
+            .process(b"\x1b[?2026h\x1b[?25l");
+        assert!(srv.panes[&pid].emu.screen().hide_cursor());
+        let att = srv.clients[&1].att.as_ref().unwrap();
+        assert_eq!(window_offset(&srv, att), shifted);
+
+        // Ending `?2026l` exposes the hidden cursor and resets the offset.
+        srv.panes.get_mut(&pid).unwrap().emu.process(b"\x1b[?2026l");
+        let att = srv.clients[&1].att.as_ref().unwrap();
+        assert_eq!(window_offset(&srv, att), (0, 0));
+    }
 }
