@@ -3,6 +3,26 @@
 Work raised and not finished, decisions still open, and gaps in what has been
 verified. Delete an entry when it ships; `git log` keeps the history.
 
+## Resurrect: confirm restarting previous pane command (2026-12-18)
+
+- **Prompt yes/no before restarting a pane's previous command after reboot /
+  session restore** (requested by the owner 2026-12-18). Today `resurrect.rs`
+  silently re-runs programs matched by `resurrect.programs` (and optional
+  `resurrect.restore-args` / `match->command` rules) and drops all other
+  previously running commands back to a plain shell. Wanted: when a restored
+  pane had a command running before close or reboot (for example, a `c` alias
+  running `claude`), ask the user yes/no whether to start that command again
+  instead of silently restarting or silently dropping it.
+  - Design notes to settle when building:
+    - `/proc/<pid>/cmdline` (and macOS/Windows equivalents) only reports the
+      expanded executable and arguments (`claude ...`), not the shell alias
+      (`c`), so alias display/restart either builds on `resurrect.programs`
+      `match->command` mappings or captures the typed command via shell
+      integration (e.g. OSC 133 / shell hooks).
+    - Decide whether the confirmation is per-pane in the restored shell/overlay
+      or a single prompt listing restored pane commands, and whether
+      `resurrect.programs` entries auto-restart or also prompt.
+
 ## Where the implementation stands (2026-10-10)
 
 Milestones M1–M7 are in code, and every tmux 3.x command is in the command
