@@ -35,10 +35,6 @@ pub struct Popup {
     /// `-k`: any key closes the popup once its command has exited.
     pub any_key: bool,
     pub exited: bool,
-    /// The `extended-keys` option, for encoding keys as for a pane.
-    pub extended_keys: tmxr_term::ExtendedKeys,
-    /// The `extended-keys-format` option, likewise.
-    pub extended_keys_format: tmxr_term::ExtendedKeysFormat,
     /// A paste buffer being edited in this popup's program.
     pub edit: Option<BufferEdit>,
 }
@@ -144,7 +140,12 @@ impl Popup {
     /// whose command has exited, or one its command's exit would not close
     /// (no `-E`); with `-k` any key closes it once the command has exited.
     /// The rest go to the command while it runs.
-    pub fn key(&mut self, ev: &KeyEvent) -> OverlayAction {
+    pub fn key(
+        &mut self,
+        ev: &KeyEvent,
+        extended_keys: tmxr_term::ExtendedKeys,
+        extended_keys_format: tmxr_term::ExtendedKeysFormat,
+    ) -> OverlayAction {
         let escape = (ev.key == KeyCode::Esc && ev.modifiers.is_empty())
             || (ev.key == KeyCode::Char('c') && ev.modifiers == KeyModifiers::CONTROL);
         if escape && (self.exited || self.close_on_exit == 0) {
@@ -157,18 +158,23 @@ impl Popup {
                 OverlayAction::Keep
             };
         }
-        self.send_key(ev);
+        self.send_key(ev, extended_keys, extended_keys_format);
         OverlayAction::Keep
     }
 
     /// Send `ev` to the command, encoded as its terminal modes ask: a key
     /// [`Popup::key`] passed on, or that key's release.
-    pub fn send_key(&mut self, ev: &KeyEvent) {
+    pub fn send_key(
+        &mut self,
+        ev: &KeyEvent,
+        extended_keys: tmxr_term::ExtendedKeys,
+        extended_keys_format: tmxr_term::ExtendedKeysFormat,
+    ) {
         let bytes = encode_key(
             ev,
             self.emu.input_modes(),
-            self.extended_keys,
-            self.extended_keys_format,
+            extended_keys,
+            extended_keys_format,
         );
         if !bytes.is_empty() {
             let _ = self.pty.write(&bytes);
@@ -254,11 +260,12 @@ impl Server {
     pub fn popup_output(&mut self, id: PaneId, spawn: u64) {
         // A popup is in no window: tmux's has the global window options.
         let cursor_style = self.cfg.window.cursor_style.ps();
+        let extended_keys = self.extended_keys();
         let Some((client, p)) = self.popup_mut(id, spawn) else {
             return;
         };
         let bytes = p.output.0.take();
-        p.emu.set_extended_keys(p.extended_keys);
+        p.emu.set_extended_keys(extended_keys);
         p.emu.set_cursor_style_option(cursor_style);
         let replies = p.emu.process(&bytes);
         if !replies.is_empty() {
@@ -327,8 +334,6 @@ impl Server {
             close_on_exit: spec.close_on_exit,
             any_key: spec.any_key,
             exited: false,
-            extended_keys: self.extended_keys(),
-            extended_keys_format: self.extended_keys_format(),
             edit: spec.edit,
         };
         if let Some(att) = self.clients.get_mut(&client).and_then(|c| c.att.as_mut()) {
@@ -415,5 +420,142 @@ impl Server {
         if !text.is_empty() {
             buffer.data = text;
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use tmxr_config::CursorStyle;
+
+    use super::*;
+    use crate::model::{Environment, SessionId};
+    use crate::overlay::BoxLook;
+
+    fn attached_server() -> (Server, SessionId) {
+        let (mut srv, _rx) = crate::server::testing::attached(false);
+        let sid = srv
+            .new_session(
+                Some("s".into()),
+                std::path::PathBuf::from("/"),
+                Environment::default(),
+                None,
+                None,
+                (80, 24),
+            )
+            .unwrap();
+        srv.attach(1, sid);
+        (srv, sid)
+    }
+
+    fn open_shell_popup(srv: &mut Server, sid: SessionId, cmd: &str) -> (PaneId, u64) {
+        let spec = PopupSpec {
+            rect: Rect::new(2, 2, 60, 10),
+            border: true,
+            title: String::new(),
+            look: BoxLook::default(),
+            close_on_exit: 0,
+            any_key: false,
+            session: sid,
+            argv: vec!["/bin/sh".into(), "-c".into(), cmd.into()],
+            cwd: std::path::PathBuf::from("/"),
+            env: Vec::new(),
+            edit: None,
+        };
+        srv.open_popup(1, spec).unwrap();
+        match srv.clients[&1].att.as_ref().unwrap().overlay.as_ref() {
+            Some(Overlay::Popup(p)) => (p.id, p.spawn),
+            _ => panic!("expected popup"),
+        }
+    }
+
+    fn wait_popup(srv: &mut Server, id: PaneId, spawn: u64, needle: &str) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            srv.popup_output(id, spawn);
+            let text = match srv.clients[&1].att.as_ref().unwrap().overlay.as_ref() {
+                Some(Overlay::Popup(p)) => p.emu.screen().contents(),
+                _ => String::new(),
+            };
+            if text.contains(needle) {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for {needle:?} in popup screen: {text:?}"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn popup_reads_extended_keys_and_format_live() {
+        let (mut srv, sid) = attached_server();
+        srv.cfg.extended_keys = "off".into();
+        srv.cfg.extended_keys_format = "xterm".into();
+        let (id, spawn) =
+            open_shell_popup(&mut srv, sid, "stty raw -echo; printf 'ready'; exec cat -v");
+        wait_popup(&mut srv, id, spawn, "ready");
+
+        let shift_enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT);
+
+        // Opened with `extended-keys off`: Shift+Enter arrives as legacy CR.
+        srv.client_key(1, shift_enter.clone(), false);
+        wait_popup(&mut srv, id, spawn, "^M");
+
+        // Changing `extended-keys` to `always` while open takes effect on the next key.
+        srv.cfg.extended_keys = "always".into();
+        srv.client_key(1, shift_enter.clone(), false);
+        wait_popup(&mut srv, id, spawn, "^[[27;2;13~");
+
+        // Changing `extended-keys-format` to `csi-u` while open takes effect immediately too.
+        srv.cfg.extended_keys_format = "csi-u".into();
+        srv.client_key(1, shift_enter, false);
+        wait_popup(&mut srv, id, spawn, "^[[13;2u");
+    }
+
+    #[test]
+    fn popup_output_applies_cursor_style_option() {
+        let (mut srv, sid) = attached_server();
+        srv.cfg.window.cursor_style = CursorStyle::BlinkingBar;
+        let (id, spawn) = open_shell_popup(
+            &mut srv,
+            sid,
+            "stty raw -echo; printf '\\033[?12$p'; exec cat -v",
+        );
+        // With `cursor-style blinking-bar` (Ps=5), DECRQM ?12 reports set (1).
+        wait_popup(&mut srv, id, spawn, "^[[?12;1$y");
+
+        // Switching to a steady `cursor-style` (Ps=6) updates the reply live.
+        srv.cfg.window.cursor_style = CursorStyle::Bar;
+        if let Some(Overlay::Popup(p)) = srv
+            .clients
+            .get_mut(&1)
+            .and_then(|c| c.att.as_mut())
+            .and_then(|a| a.overlay.as_mut())
+        {
+            p.output.0.push(b"\x1b[?12$p");
+        }
+        wait_popup(&mut srv, id, spawn, "^[[?12;2$y");
+    }
+
+    #[test]
+    fn popup_emulator_does_not_hold_sync_output() {
+        let (mut srv, sid) = attached_server();
+        let (id, spawn) = open_shell_popup(
+            &mut srv,
+            sid,
+            "stty raw -echo; printf '\\033[?2026hhello\\033[?2026$p'; exec cat -v",
+        );
+        // Because `open_popup` calls `set_holds_sync(false)`, ?2026h does not
+        // hold the frame and DECRQM ?2026 reports reset (2).
+        wait_popup(&mut srv, id, spawn, "^[[?2026;2$y");
+        let Some(Overlay::Popup(p)) = srv.clients[&1].att.as_ref().unwrap().overlay.as_ref() else {
+            panic!("expected popup");
+        };
+        assert!(p.emu.sync_until().is_none());
+        assert!(matches!(p.emu.shown(), tmxr_term::sync::Shown::Live(_)));
+        assert!(p.emu.screen().contents().contains("hello"));
     }
 }

@@ -479,6 +479,11 @@ pub fn encode_mouse(
             for v in [code + 32, x + 32, y + 32] {
                 match encoding {
                     MouseProtocolEncoding::Utf8 => {
+                        // tmux's input_key_get_mouse drops positions past
+                        // 0x7ff - 0x21 (MOUSE_PARAM_UTF8_MAX).
+                        if v > 0x7ff {
+                            return Vec::new();
+                        }
                         let Some(c) = char::from_u32(v) else {
                             return Vec::new();
                         };
@@ -1107,5 +1112,13 @@ mod tests {
         assert_eq!(one_byte(223, 0), b"\x1b[M \xff!");
         assert_eq!(one_byte(300, 400), b"\x1b[M \xff\xff");
         assert_eq!(one_byte(221, 223), b"\x1b[M \xfe\xff");
+        // UTF-8 (1005) drops positions past 0x7ff - 0x21, as tmux's
+        // input_key_get_mouse.
+        let utf8 = |col, row| encode_mouse(&down, col, row, pr, MouseProtocolEncoding::Utf8);
+        let max = 0x7ff - 0x21;
+        assert_eq!(utf8(max, 0), b"\x1b[M \xdf\xbf!");
+        assert!(utf8(max + 1, 0).is_empty());
+        assert_eq!(utf8(0, max), b"\x1b[M !\xdf\xbf");
+        assert!(utf8(0, max + 1).is_empty());
     }
 }

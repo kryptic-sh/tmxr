@@ -151,6 +151,15 @@ const SCENARIOS: &[Scenario] = &[
         },
     },
     Scenario {
+        name: "lines taken back from history, then alternate screen",
+        size: (2, 10, 10),
+        steps: |e| {
+            feed(e, b"a\r\nb\r\nc\r\nd");
+            e.resize(3, 10);
+            feed(e, b"\x1b[?1049hvim");
+        },
+    },
+    Scenario {
         name: "a full history losing lines off its top",
         size: (2, 10, 3),
         steps: |e| {
@@ -529,15 +538,21 @@ fn busy() -> Emulator {
     e
 }
 
+/// `e`'s snapshot with its v2 body changed by `change`.
+fn broken_v2(e: &Emulator, change: impl FnOnce(&mut BodyV2<'static>)) -> Vec<u8> {
+    let bytes = e.snapshot().unwrap();
+    let (version, body) = read_header(&bytes).unwrap();
+    assert_eq!(version, SNAPSHOT_VERSION);
+    let mut v2: BodyV2<'static> = postcard::from_bytes(body).unwrap();
+    change(&mut v2);
+    let mut out = header();
+    out.extend(postcard::to_stdvec(&v2).unwrap());
+    out
+}
+
 /// `e`'s snapshot with its body changed by `change`.
 fn broken(e: &Emulator, change: impl FnOnce(&mut Body<'static>)) -> Vec<u8> {
-    let bytes = e.snapshot().unwrap();
-    let body = read_header(&bytes).unwrap();
-    let mut body: Body<'static> = postcard::from_bytes(body).unwrap();
-    change(&mut body);
-    let mut out = header();
-    out.extend(postcard::to_stdvec(&body).unwrap());
-    out
+    broken_v2(e, |v2| change(&mut v2.body))
 }
 
 fn refusal(bytes: &[u8]) -> SnapshotError {
@@ -589,6 +604,61 @@ fn the_history_limit_is_checked_on_the_alternate_screen() {
             other => panic!("{limit}: refused as {other}"),
         }
     }
+    for bad_end in [
+        e.parser.callbacks().dropped - 1,
+        e.parser.callbacks().dropped + e.scrollback + 1,
+    ] {
+        match refusal(&broken_v2(&e, |v2| v2.history_end = bad_end)) {
+            SnapshotError::Invalid(why) => assert_eq!(why, "the history end is out of range"),
+            other => panic!("{bad_end}: refused as {other}"),
+        }
+    }
+}
+
+/// Growing the screen takes lines back from history while keeping their
+/// timestamps past `history_end`; snapshotting on the alternate screen and
+/// reloading must preserve both `history_end` and those timestamps.
+#[test]
+fn alt_screen_snapshot_preserves_lines_taken_back_from_history() {
+    let mut e = Emulator::new(2, 10, 100);
+    feed(&mut e, b"a\r\nb\r\nc\r\nd");
+    assert_eq!(e.history_size(), 2);
+    e.times = VecDeque::from([10, 20]);
+    // Grow by 1 row: `b` moves back onto the normal screen, keeping its time.
+    e.resize(3, 10);
+    assert_eq!(e.history_size(), 1);
+    assert_eq!(e.times.len(), 2);
+    assert_eq!((e.line_time(0), e.line_time(1)), (10, 20));
+
+    // Enter alternate screen, snapshot, and reload.
+    feed(&mut e, b"\x1b[?1049hvim");
+    assert!(e.screen().alternate_screen());
+    let mut reloaded = reload(&e);
+    assert_eq!(state(&reloaded, true), state(&e, true));
+
+    // Leave alternate screen: both history line `a` and taken-back screen line
+    // `b` keep their original timestamps without truncation.
+    feed(&mut e, b"\x1b[?1049l");
+    feed(&mut reloaded, b"\x1b[?1049l");
+    assert_eq!(state(&reloaded, true), state(&e, true));
+    assert_eq!((reloaded.line_time(0), reloaded.line_time(1)), (10, 20));
+    assert_eq!(reloaded.line_time(2), 0);
+}
+
+/// A v1 snapshot (v0.19.0, without `history_end`) still loads cleanly.
+#[test]
+fn v1_snapshot_still_loads() {
+    let e = golden_pane();
+    let v2_bytes = e.snapshot().unwrap();
+    let (_, v2_body) = read_header(&v2_bytes).unwrap();
+    let v2: BodyV2<'static> = postcard::from_bytes(v2_body).unwrap();
+    let mut v1_bytes = MAGIC.to_vec();
+    v1_bytes.extend(SNAPSHOT_VERSION_V1.to_le_bytes());
+    v1_bytes.push(VT1K_VERSION_LEN);
+    v1_bytes.extend(vt1k::VERSION.as_bytes());
+    v1_bytes.extend(postcard::to_stdvec(&v2.body).unwrap());
+    let loaded = Emulator::from_snapshot(&v1_bytes).unwrap();
+    assert_eq!(state(&loaded, true), state(&e, true));
 }
 
 /// A pane with most of what a snapshot keeps set, but no hold (its time
@@ -786,6 +856,10 @@ fn state_no_emulator_holds_is_refused() {
             SnapshotError::Invalid(got) => assert_eq!(got, why),
             other => panic!("{why}: refused as {other}"),
         }
+    }
+    match refusal(&broken_v2(&e, |v2| v2.history_end += 1)) {
+        SnapshotError::Invalid(got) => assert_eq!(got, "the history end is not the screen's"),
+        other => panic!("history_end mismatch: refused as {other}"),
     }
 }
 

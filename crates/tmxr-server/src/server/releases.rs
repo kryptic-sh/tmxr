@@ -203,6 +203,8 @@ impl Server {
                 }
             }
             Reached::Popup(popup) => {
+                let (extended_keys, extended_keys_format) =
+                    (self.extended_keys(), self.extended_keys_format());
                 if let Some(Overlay::Popup(p)) = self
                     .clients
                     .get_mut(&id)
@@ -211,7 +213,7 @@ impl Server {
                     && p.id == *popup
                     && !p.exited
                 {
-                    p.send_key(ev);
+                    p.send_key(ev, extended_keys, extended_keys_format);
                 }
             }
         }

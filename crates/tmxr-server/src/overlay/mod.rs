@@ -666,7 +666,12 @@ impl Overlay {
         match self {
             Self::Prompt(p) => p.key(ev),
             Self::Menu(m) => m.key(ev),
-            Self::Popup(p) => p.key(ev),
+            // `Server::client_key` dispatches `Popup` directly with live `extended-keys` options.
+            Self::Popup(p) => p.key(
+                ev,
+                tmxr_term::ExtendedKeys::Off,
+                tmxr_term::ExtendedKeysFormat::Xterm,
+            ),
             Self::Picker(p) => p.key(ev),
             Self::Confirm {
                 cmd,

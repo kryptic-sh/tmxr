@@ -203,10 +203,9 @@ named were checked by reading; the runs were not repeated.
   is smaller than the window); a screen switch there and back within one read
   does not end the hold; after copy mode tmxr goes back to the held frame where
   tmux shows the live screen.
-- **Synchronized output not covered by a test**: no test fails if
-  `set_holds_sync(false)` leaves `popup.rs`, or if `render.rs`'s `cursor_style`
-  / `cursor_colour` / `window_offset` go back to the live screen. (Windows'
-  built-in ConPTY forwards `?2026h`, build 26300, 2026-11-04:
+- **Synchronized output not covered by a test**: no test fails if `render.rs`'s
+  `cursor_style` / `cursor_colour` / `window_offset` go back to the live screen.
+  (Windows' built-in ConPTY forwards `?2026h`, build 26300, 2026-11-04:
   `a_synchronized_redraw_reaches_the_terminal_whole` runs there too.)
 - **A drag into another pane with `mouse off`** (_read_): tmux places a drag at
   the previous event's cell (`lx` / `ly`) and drops it outside that pane, so the
@@ -223,9 +222,6 @@ named were checked by reading; the runs were not repeated.
   (the kryptic-sh fork in `Cargo.lock`) fails to parse any button past 7
   (`parse_cb`: "We do not support other buttons"), so the client never sees
   them. Blocked on crossterm.
-- **The UTF-8 (1005) mouse form has no position limit** (_read_): `encode_mouse`
-  drops only values that are not chars, where tmux's `input_key_get_mouse` drops
-  a position past `0x7ff - 0x21`. Matters only past about 2000 columns.
 - **Extended keys: what the 2026-11-02 change left** (slice-5 review):
   - Windows is not verified: a ConPTY pane under `extended-keys always` gets
     extended keys only when its program asks (`InputModes::key_level`, so
@@ -236,8 +232,6 @@ named were checked by reading; the runs were not repeated.
   - Popups and `send-keys` (`copyline.rs` `key_to_one_pane`) never call
     `conpty_key`, so C-h / C-j there reach a Windows program as raw 0x08 / 0x0a,
     not win32 input events (older than this change).
-  - A popup keeps the `extended-keys` / `extended-keys-format` it opened with;
-    tmux's `input_key_extended` reads the option on every key.
 - **Query replies that still differ from tmux 3.8** (_reproduced_ by the slice-3
   reviewer, 2026-11-02, `Hooks::private_mode` / `cursor_blinks` in
   `emulator.rs`):
@@ -248,8 +242,6 @@ named were checked by reading; the runs were not repeated.
     `?12l` from mode 12 never set.
   - `CSI ?1:2$p` (a colon parameter) gets an answer; tmux's `input_get` refuses
     it. `CSI ?70000$p` echoes 65535 (vt1k keeps parameters as `u16`).
-  - Nothing tests the popup's `cursor-style` wiring (`Server::popup_output`);
-    the pane path is tested.
 
 Checked by the reviewer and matching tmux: the one-byte, 1005 and 1006 mouse
 encodings (1015 ignored by both), mouse into a pane off the window's origin and
@@ -655,10 +647,6 @@ plan 18 sections here.
   reading; a fix is parked, unreviewed and with its gate not re-run, on vt1k
   branch `park/alt-screen-fixes` (a5779f8), as 0.2.3 material. tmxr needs that
   vt1k release, then a test of its own.
-- **The alternate screen re-stamps history times** (existing behaviour, seen
-  while writing the snapshot): entering it truncates the history times and
-  leaving it stamps every history line with the current time, so `[1, 1, 0]`
-  became `[1795929296, 1795929296, 0]` in a probe. tmux keeps them.
 - **The fuzz crate does not build on Windows**
   (`LNK1561: entry point must be defined` for every target: libfuzzer-sys
   provides `main` only where it is supported), so the replay of seeds and

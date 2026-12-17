@@ -637,6 +637,12 @@ impl Emulator {
         if self.times.is_empty() {
             self.times_from = dropped;
         }
+        // The alternate screen has no history of its own: keep the normal
+        // screen's times intact until it returns, as tmux does.
+        if self.parser.screen().alternate_screen() {
+            self.history_end = self.history_end.max(dropped);
+            return;
+        }
         let end = dropped + self.history;
         if end < self.history_end && !resized {
             self.times.truncate(end.saturating_sub(self.times_from));
@@ -665,6 +671,9 @@ impl Emulator {
     /// starting there); 0 for one a rewrap made, and for a line of the
     /// screen unless the screen took it back from the history.
     pub fn line_time(&self, line: usize) -> u64 {
+        if self.parser.screen().alternate_screen() {
+            return 0;
+        }
         let number = self.parser.callbacks().dropped + line;
         number
             .checked_sub(self.times_from)
@@ -1305,6 +1314,38 @@ mod tests {
         assert_eq!(e.history_size(), 3);
         assert!((0..3).all(|l| e.line_time(l) > 0));
         assert_eq!(e.line_time(3), 0);
+    }
+
+    #[test]
+    fn the_alternate_screen_keeps_history_times() {
+        let mut e = Emulator::new(2, 10, 100);
+        e.process(b"a\r\nb\r\nc\r\nd");
+        assert_eq!(e.history_size(), 2);
+        // Pin distinct timestamps so any re-stamp with `now` is caught immediately.
+        e.times = std::collections::VecDeque::from([1, 2]);
+        assert_eq!((e.line_time(0), e.line_time(1)), (1, 2));
+
+        // Entering the alternate screen hides history without wiping its times.
+        e.process(b"\x1b[?1049hvim\r\nmore");
+        assert!(e.screen().alternate_screen());
+        assert_eq!(e.history_size(), 0);
+        assert_eq!(e.line_time(0), 0);
+
+        // Snapshotting while on the alternate screen preserves them too.
+        let mut reloaded = Emulator::from_snapshot(&e.snapshot().unwrap()).unwrap();
+        assert!(reloaded.screen().alternate_screen());
+        assert_eq!(reloaded.line_time(0), 0);
+
+        // Leaving the alternate screen restores the normal screen's timestamps.
+        e.process(b"\x1b[?1049l");
+        assert!(!e.screen().alternate_screen());
+        assert_eq!(e.history_size(), 2);
+        assert_eq!((e.line_time(0), e.line_time(1)), (1, 2));
+        assert_eq!(e.line_time(2), 0);
+
+        reloaded.process(b"\x1b[?1049l");
+        assert_eq!(reloaded.history_size(), 2);
+        assert_eq!((reloaded.line_time(0), reloaded.line_time(1)), (1, 2));
     }
 
     #[test]

@@ -953,8 +953,6 @@ mod tests {
             close_on_exit: 0,
             any_key: false,
             exited: false,
-            extended_keys: tmxr_term::ExtendedKeys::Off,
-            extended_keys_format: tmxr_term::ExtendedKeysFormat::Xterm,
             edit: None,
         }
     }

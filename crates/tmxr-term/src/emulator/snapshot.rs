@@ -10,12 +10,13 @@
 //! replays the pane's output instead.
 //!
 //! The state is vt1k's screen and what the emulator keeps beside it: the
-//! palette, the history's limit and times, and every [`Hooks`] field that
-//! outlives a call. Left out are what a call leaves for the server to take
-//! (replies, queries, the bell, clipboard writes, passthrough, a rename,
-//! shell marks), which must be taken first, and what loading derives again: the
-//! history's length (the screen's), the line numbers the times start and
-//! the history ends at (from the lines the history lost), and whether
+//! palette, the history's limit, times and end (`history_end` in v2's
+//! [`BodyV2`]), and every [`Hooks`] field that outlives a call. Left out are
+//! what a call leaves for the server to take (replies, queries, the bell,
+//! clipboard writes, passthrough, a rename, shell marks), which must be taken
+//! first, and what loading derives again: the history's length (the screen's),
+//! the line number the times start at (`times_from`, from the lines the
+//! history lost; v1 snapshots also derive `history_end` on load), and whether
 //! passthrough is split, which is the host's ([`passthrough_supported`]).
 
 use std::borrow::Cow;
@@ -36,9 +37,14 @@ use crate::sync::{Frame, Hold, MAX_DECSCUSR, SYNC_TIMEOUT};
 const MAGIC: [u8; 8] = *b"tmxr-emu";
 
 /// This format's version, after [`MAGIC`]: a snapshot of another is
-/// refused. Any change to what [`Body`] holds or how it is checked moves
-/// it on.
-const SNAPSHOT_VERSION: u16 = 1;
+/// refused (aside from [`SNAPSHOT_VERSION_V1`], kept readable for upgrades
+/// from v0.19.0). Any change to what [`Body`] holds or how it is checked
+/// moves it on.
+const SNAPSHOT_VERSION: u16 = 2;
+
+/// Previous snapshot format version (v0.19.0), before `history_end` was
+/// recorded beside [`Body`].
+const SNAPSHOT_VERSION_V1: u16 = 1;
 
 /// [`vt1k::VERSION`]'s length, the header's byte before it.
 const VT1K_VERSION_LEN: u8 = {
@@ -137,6 +143,15 @@ struct Body<'a> {
     hold: Option<(Cow<'a, Frame>, Duration)>,
 }
 
+/// Format v2 body: [`Body`] plus `history_end`, which cannot be derived from
+/// `vt1k::Screen` while the alternate screen is showing and the normal screen
+/// took lines back from history.
+#[derive(Serialize, Deserialize)]
+struct BodyV2<'a> {
+    body: Body<'a>,
+    history_end: usize,
+}
+
 /// `ExtendedKeys` as a snapshot keeps it.
 fn extended_keys_number(option: ExtendedKeys) -> u8 {
     match option {
@@ -163,8 +178,8 @@ fn header() -> Vec<u8> {
     out
 }
 
-/// The body after a header this emulator reads.
-fn read_header(bytes: &[u8]) -> Result<&[u8], SnapshotError> {
+/// The format version and body after a header this emulator reads.
+fn read_header(bytes: &[u8]) -> Result<(u16, &[u8]), SnapshotError> {
     let rest = bytes
         .strip_prefix(&MAGIC)
         .ok_or(SnapshotError::NotASnapshot)?;
@@ -172,27 +187,27 @@ fn read_header(bytes: &[u8]) -> Result<&[u8], SnapshotError> {
         return Err(SnapshotError::Invalid("the header is cut short"));
     };
     let version = u16::from_le_bytes([*lo, *hi]);
-    if version != SNAPSHOT_VERSION {
+    if version != SNAPSHOT_VERSION && version != SNAPSHOT_VERSION_V1 {
         return Err(SnapshotError::FormatVersion(version));
     }
-    let Some((version, body)) = rest
+    let Some((vt1k_ver, body)) = rest
         .split_first()
         .and_then(|(&len, rest)| rest.split_at_checked(usize::from(len)))
     else {
         return Err(SnapshotError::Invalid("the header is cut short"));
     };
-    if version != vt1k::VERSION.as_bytes() {
-        let version = String::from_utf8_lossy(version).into_owned();
-        return Err(SnapshotError::Vt1kVersion(version));
+    if vt1k_ver != vt1k::VERSION.as_bytes() {
+        let vt1k_ver = String::from_utf8_lossy(vt1k_ver).into_owned();
+        return Err(SnapshotError::Vt1kVersion(vt1k_ver));
     }
-    Ok(body)
+    Ok((version, body))
 }
 
 impl Body<'_> {
     /// It is state an emulator could hold, as far as vt1k's own checks of
     /// its screen leave it: what [`Hooks`] keeps about the screen agrees
     /// with it, and the rest is in the range its own code keeps it.
-    fn check(&self) -> Result<(), SnapshotError> {
+    fn check(&self, history_end: usize) -> Result<(), SnapshotError> {
         let invalid = |why| Err(SnapshotError::Invalid(why));
         let screen = &*self.screen;
         let (rows, cols) = super::screen_size(screen);
@@ -203,9 +218,19 @@ impl Body<'_> {
         if self.dropped > MAX_LINE {
             return invalid("the lines the history lost are too many");
         }
+        if screen.alternate_screen() {
+            if history_end < self.dropped
+                || history_end > self.dropped.saturating_add(self.scrollback)
+            {
+                return invalid("the history end is out of range");
+            }
+        } else if history_end != self.dropped.saturating_add(history) {
+            return invalid("the history end is not the screen's");
+        }
         // Lines the screen took back from the history keep their times,
         // but never more of them than a screen has rows.
-        if self.times.len() > history.saturating_add(usize::from(u16::MAX)) {
+        let normal_history = history_end - self.dropped;
+        if self.times.len() > normal_history.saturating_add(usize::from(u16::MAX)) {
             return invalid("more history times than lines");
         }
         // A mark goes on a line of the history or the screen, so its number
@@ -270,14 +295,14 @@ impl Body<'_> {
 
     /// The emulator this state is, checked ([`Body::check`]), its
     /// passthrough split as this host splits it.
-    fn load(mut self) -> Result<Emulator, SnapshotError> {
+    fn load(mut self, history_end: usize) -> Result<Emulator, SnapshotError> {
         // vt1k refuses a rewrap no resize could give, but one it could is
         // still not this emulator's: it takes each as it happens, and the
         // next call would apply this one to lines the hooks never had.
         if self.screen.to_mut().take_reflow().is_some() {
             return Err(SnapshotError::Invalid("a rewrap not taken"));
         }
-        self.check()?;
+        self.check(history_end)?;
         let extended_keys = extended_keys_option(self.extended_keys).ok_or(
             SnapshotError::Invalid("an extended-keys option there is not"),
         )?;
@@ -333,9 +358,9 @@ impl Body<'_> {
             times: self.times.into_owned(),
             // As the history's count leaves them after every call: the
             // times start at the first line kept, and the history ends
-            // where its lines do.
+            // where `history_end` says.
             times_from: self.dropped,
-            history_end: self.dropped + history,
+            history_end,
         })
     }
 }
@@ -408,6 +433,10 @@ impl Emulator {
                 (Cow::Borrowed(&hold.frame), left)
             }),
         };
+        let body = BodyV2 {
+            body,
+            history_end: self.history_end,
+        };
         let body = postcard::to_stdvec(&body).map_err(SnapshotError::Encode)?;
         let mut out = header();
         out.extend(body);
@@ -420,13 +449,26 @@ impl Emulator {
     /// could have. Its size and history limit are the snapshot's; whether
     /// it splits passthrough is this host's ([`passthrough_supported`]).
     pub fn from_snapshot(bytes: &[u8]) -> Result<Self, SnapshotError> {
-        let body = read_header(bytes)?;
-        let (body, rest) =
-            postcard::take_from_bytes::<Body<'_>>(body).map_err(SnapshotError::Decode)?;
+        let (version, body) = read_header(bytes)?;
+        let (body, history_end, rest) = if version == SNAPSHOT_VERSION {
+            let (v2, rest) =
+                postcard::take_from_bytes::<BodyV2<'_>>(body).map_err(SnapshotError::Decode)?;
+            (v2.body, v2.history_end, rest)
+        } else {
+            let (body, rest) =
+                postcard::take_from_bytes::<Body<'_>>(body).map_err(SnapshotError::Decode)?;
+            let history_end = if body.screen.alternate_screen() {
+                body.dropped
+                    .saturating_add(body.times.len().min(body.scrollback))
+            } else {
+                body.dropped.saturating_add(body.screen.scrollback_len())
+            };
+            (body, history_end, rest)
+        };
         if !rest.is_empty() {
             return Err(SnapshotError::Invalid("bytes follow the body"));
         }
-        body.load()
+        body.load(history_end)
     }
 }
 

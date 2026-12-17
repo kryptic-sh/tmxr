@@ -544,6 +544,8 @@ impl Server {
                     self.buffers.front().map(|b| b.data.clone()),
                 )
             });
+        let (extended_keys, extended_keys_format) =
+            (self.extended_keys(), self.extended_keys_format());
         let Some(att) = self.clients.get_mut(&id).and_then(|c| c.att.as_mut()) else {
             return;
         };
@@ -558,7 +560,10 @@ impl Server {
                 p.completions = completions;
             }
             let peeked = ov.peeked();
-            let action = ov.key(&ev);
+            let action = match &mut ov {
+                Overlay::Popup(p) => p.key(&ev, extended_keys, extended_keys_format),
+                _ => ov.key(&ev),
+            };
             // A popup keeps a key its running program took.
             let popup = match &ov {
                 Overlay::Popup(p) if !p.exited && action == OverlayAction::Keep => Some(p.id),
