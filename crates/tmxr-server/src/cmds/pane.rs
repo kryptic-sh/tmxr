@@ -250,21 +250,54 @@ pub(super) fn run(
             };
             let shell = srv.session_options(sid).default_shell.clone();
             let env = srv.child_env(Some(sid));
-            let (events, id) = (srv.events.clone(), srv.next_pipe);
-            srv.next_pipe += 1;
-            let p = srv.panes.get_mut(&pid).ok_or("no such pane")?;
-            // An open pipe always closes first; -o makes the command a toggle.
-            let had = p.pipe.take().is_some();
-            if let Some(line) = line.filter(|_| !(a.has('o') && had)) {
-                let pipe = crate::pipe::PanePipe::open(
-                    id,
-                    (&line, shell.as_deref(), &env),
-                    dir,
-                    pid,
-                    events,
-                )
-                .map_err(|e| format!("pipe-pane: {line}: {e}"))?;
-                p.pipe = Some(pipe);
+            let events = srv.events.clone();
+            let is_holder = srv.panes.get(&pid).ok_or("no such pane")?.pty.is_holder();
+            if is_holder {
+                let p = srv.panes.get_mut(&pid).ok_or("no such pane")?;
+                // An open pipe always closes first; -o makes the command a toggle.
+                let had = p.holder_piping;
+                if had {
+                    p.holder_piping = false;
+                    let _ = p.pty.stop_pipe();
+                }
+                if let Some(line) = line.filter(|_| !(a.has('o') && had)) {
+                    let argv = crate::util::shell_command(&line, shell.as_deref());
+                    let req = tmxr_proto::holder::PipeRequest {
+                        argv,
+                        cwd: None,
+                        env: env.set,
+                        out: dir.output,
+                        input: dir.input,
+                    };
+                    p.pty
+                        .start_pipe(req)
+                        .map_err(|e| format!("pipe-pane: {line}: {e}"))?;
+                    p.holder_piping = true;
+                }
+            } else {
+                // An open pipe always closes first; -o makes the command a toggle.
+                let had = srv
+                    .panes
+                    .get_mut(&pid)
+                    .ok_or("no such pane")?
+                    .pipe
+                    .take()
+                    .is_some();
+                if let Some(line) = line.filter(|_| !(a.has('o') && had)) {
+                    let id = srv.next_pipe;
+                    srv.next_pipe += 1;
+                    let pipe = crate::pipe::PanePipe::open(
+                        id,
+                        (&line, shell.as_deref(), &env),
+                        dir,
+                        pid,
+                        events,
+                    )
+                    .map_err(|e| format!("pipe-pane: {line}: {e}"))?;
+                    if let Some(p) = srv.panes.get_mut(&pid) {
+                        p.pipe = Some(pipe);
+                    }
+                }
             }
         }
         "clear-history" => {

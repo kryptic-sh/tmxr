@@ -784,106 +784,114 @@ impl Server {
                 .map_or((0, 0), |w| (w.xpixel, w.ypixel));
             let pane_options = restore_own_options(&p.options, &p.user_options, &self.cfg.window);
 
-            let (pty, output, mut emu, dead, dead_time, dead_signal) = if let Some(ref ep_str) =
-                p.holder_endpoint
-                && p.dead.is_none()
-            {
-                let holder_ep = Endpoint::resolve(Some(Path::new(ep_str)), None);
-                let output = OutputHandle::default();
-                let from_seq = snap_emu.as_ref().and(p.snapshot_seq);
-                match holder_ep.map_err(|e| e.to_string()).and_then(|ep| {
-                    HolderClient::connect_existing(
-                        &ep,
-                        self.holder_token,
-                        p.id,
-                        p.spawn_id,
-                        from_seq,
-                        orphan_timeout_ms,
-                        Arc::clone(&output.0),
-                        self.events.clone(),
-                    )
-                }) {
-                    Ok(adopted) => {
-                        let mut emu = match (snap_emu, adopted.needs_fresh_emulator) {
-                            (Some(mut emu), false) => {
-                                let (r, c) = tmxr_term::screen_size(emu.screen());
-                                if r != p.rows || c != p.cols {
-                                    emu.resize(p.rows.max(1), p.cols.max(1));
+            let (pty, output, mut emu, dead, dead_time, dead_signal, holder_piping) =
+                if let Some(ref ep_str) = p.holder_endpoint
+                    && p.dead.is_none()
+                {
+                    let holder_ep = Endpoint::resolve(Some(Path::new(ep_str)), None);
+                    let output = OutputHandle::default();
+                    let from_seq = snap_emu.as_ref().and(p.snapshot_seq);
+                    match holder_ep.map_err(|e| e.to_string()).and_then(|ep| {
+                        HolderClient::connect_existing(
+                            &ep,
+                            self.holder_token,
+                            p.id,
+                            p.spawn_id,
+                            from_seq,
+                            orphan_timeout_ms,
+                            Arc::clone(&output.0),
+                            self.events.clone(),
+                        )
+                    }) {
+                        Ok(adopted) => {
+                            let mut emu = match (snap_emu, adopted.needs_fresh_emulator) {
+                                (Some(mut emu), false) => {
+                                    let (r, c) = tmxr_term::screen_size(emu.screen());
+                                    if r != p.rows || c != p.cols {
+                                        emu.resize(p.rows.max(1), p.cols.max(1));
+                                    }
+                                    emu
                                 }
-                                emu
-                            }
-                            _ => {
+                                _ => {
+                                    let mut emu = self.new_emulator(
+                                        p.rows.max(1),
+                                        p.cols.max(1),
+                                        history_limit,
+                                    );
+                                    if let Some((_, ref modes)) = adopted.modes {
+                                        let effective =
+                                            pane_options.over(self.window_options(p.window));
+                                        apply_modes_record(
+                                            &mut emu,
+                                            modes,
+                                            effective.alternate_screen,
+                                            self.extended_keys(),
+                                            self.cfg.kitty_keys,
+                                        );
+                                    }
+                                    if let Some(ref title) = p.title {
+                                        emu.set_title(title.clone());
+                                    }
+                                    emu
+                                }
+                            };
+                            emu.set_passthrough_supported(adopted.client.bundled_conpty());
+                            let holder_piping = adopted.client.initial_piping();
+                            (
+                                PaneIo::Holder(adopted.client),
+                                output,
+                                emu,
+                                None,
+                                None,
+                                None,
+                                holder_piping,
+                            )
+                        }
+                        Err(e) => {
+                            warn!(pane = p.id, "could not adopt pane holder: {e}");
+                            let emu = snap_emu.unwrap_or_else(|| {
                                 let mut emu =
                                     self.new_emulator(p.rows.max(1), p.cols.max(1), history_limit);
-                                if let Some((_, ref modes)) = adopted.modes {
-                                    let effective =
-                                        pane_options.over(self.window_options(p.window));
-                                    apply_modes_record(
-                                        &mut emu,
-                                        modes,
-                                        effective.alternate_screen,
-                                        self.extended_keys(),
-                                        self.cfg.kitty_keys,
-                                    );
-                                }
                                 if let Some(ref title) = p.title {
                                     emu.set_title(title.clone());
                                 }
                                 emu
-                            }
-                        };
-                        emu.set_passthrough_supported(adopted.client.bundled_conpty());
-                        (
-                            PaneIo::Holder(adopted.client),
-                            output,
-                            emu,
-                            None,
-                            None,
-                            None,
-                        )
+                            });
+                            (
+                                PaneIo::empty(),
+                                OutputHandle::default(),
+                                emu,
+                                Some(None),
+                                Some(SystemTime::now()),
+                                None,
+                                false,
+                            )
+                        }
                     }
-                    Err(e) => {
-                        warn!(pane = p.id, "could not adopt pane holder: {e}");
-                        let emu = snap_emu.unwrap_or_else(|| {
-                            let mut emu =
-                                self.new_emulator(p.rows.max(1), p.cols.max(1), history_limit);
-                            if let Some(ref title) = p.title {
-                                emu.set_title(title.clone());
-                            }
-                            emu
-                        });
-                        (
-                            PaneIo::empty(),
-                            OutputHandle::default(),
-                            emu,
-                            Some(None),
-                            Some(SystemTime::now()),
-                            None,
-                        )
-                    }
-                }
-            } else {
-                let emu = snap_emu.unwrap_or_else(|| {
-                    let mut emu = self.new_emulator(p.rows.max(1), p.cols.max(1), history_limit);
-                    if let Some(ref title) = p.title {
-                        emu.set_title(title.clone());
-                    }
-                    emu
-                });
-                let dead = if p.empty { None } else { p.dead.or(Some(None)) };
-                let dead_time = p
-                    .dead_time_unix_secs
-                    .map(from_unix_secs)
-                    .or_else(|| dead.map(|_| SystemTime::now()));
-                (
-                    PaneIo::empty(),
-                    OutputHandle::default(),
-                    emu,
-                    dead,
-                    dead_time,
-                    p.dead_signal,
-                )
-            };
+                } else {
+                    let emu = snap_emu.unwrap_or_else(|| {
+                        let mut emu =
+                            self.new_emulator(p.rows.max(1), p.cols.max(1), history_limit);
+                        if let Some(ref title) = p.title {
+                            emu.set_title(title.clone());
+                        }
+                        emu
+                    });
+                    let dead = if p.empty { None } else { p.dead.or(Some(None)) };
+                    let dead_time = p
+                        .dead_time_unix_secs
+                        .map(from_unix_secs)
+                        .or_else(|| dead.map(|_| SystemTime::now()));
+                    (
+                        PaneIo::empty(),
+                        OutputHandle::default(),
+                        emu,
+                        dead,
+                        dead_time,
+                        p.dead_signal,
+                        false,
+                    )
+                };
 
             emu.set_cell_pixel_size(cell_pixels.0, cell_pixels.1);
             self.panes.insert(
@@ -910,6 +918,7 @@ impl Server {
                     focused: false,
                     output,
                     pipe: None,
+                    holder_piping,
                     hooks: p.hooks,
                     options: pane_options,
                     scrollbar_shown_until: None,
@@ -1259,6 +1268,7 @@ mod tests {
                 focused: false,
                 output: OutputHandle::default(),
                 pipe: None,
+                holder_piping: false,
                 hooks: HookTable::new(),
                 options: pane_opts,
                 scrollbar_shown_until: None,

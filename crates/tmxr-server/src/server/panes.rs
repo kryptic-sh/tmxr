@@ -115,6 +115,7 @@ impl Server {
                 focused: false,
                 output: started.output,
                 pipe: None,
+                holder_piping: false,
                 hooks: crate::hooks::HookTable::new(),
                 options: tmxr_config::OwnOptions::default(),
                 scrollbar_shown_until: None,
@@ -443,6 +444,7 @@ impl Server {
                 self.remove_pane_from_window(wid, pid);
                 return Err(e);
             }
+            old.holder_piping = holder.initial_piping();
             old.pty = PaneIo::Holder(holder);
             old.spawn = spawn;
             old.argv = argv;
@@ -591,6 +593,7 @@ impl Server {
                     focused: false,
                     output: crate::output::OutputHandle::default(),
                     pipe: None,
+                    holder_piping: false,
                     hooks: crate::hooks::HookTable::new(),
                     options: tmxr_config::OwnOptions::default(),
                     scrollbar_shown_until: None,

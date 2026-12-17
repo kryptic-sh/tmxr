@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 
 use interprocess::local_socket::Stream;
 use tmxr_proto::holder::{
-    FromHolder, HOLDER_PROTOCOL_VERSION, HolderCaps, HolderSignal, ModesRecord, SpawnRequest,
-    ToHolder, read_holder_msg, write_holder_msg,
+    FromHolder, HOLDER_PROTOCOL_VERSION, HolderCaps, HolderSignal, ModesRecord, PipeRequest,
+    SpawnRequest, ToHolder, read_holder_msg, write_holder_msg,
 };
 use tmxr_proto::socket::{Endpoint, verify_peer_is_owner};
 use tmxr_term::{Emulator, Pty, PtyEvent};
@@ -131,6 +131,26 @@ impl PaneIo {
         }
     }
 
+    /// Start a `pipe-pane` child inside a holder-backed pane.
+    pub fn start_pipe(&mut self, req: PipeRequest) -> io::Result<()> {
+        match self {
+            Self::Direct(_) => Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "pane is not backed by a holder",
+            )),
+            Self::Holder(holder) => holder.start_pipe(req),
+        }
+    }
+
+    /// Stop any active `pipe-pane` child inside a holder-backed pane (no-op
+    /// for direct PTYs).
+    pub fn stop_pipe(&mut self) -> io::Result<()> {
+        match self {
+            Self::Direct(_) => Ok(()),
+            Self::Holder(holder) => holder.stop_pipe(),
+        }
+    }
+
     /// Process id of the pane's root program.
     pub fn pid(&self) -> Option<u32> {
         match self {
@@ -226,6 +246,7 @@ pub struct HolderClient {
     pid: Option<u32>,
     tty: Option<String>,
     bundled_conpty: bool,
+    piping: bool,
     consumed_seq: u64,
     last_modes: ModesRecord,
 }
@@ -289,7 +310,7 @@ impl HolderClient {
         let result = (|| -> Result<AdoptedHolder, String> {
             write_holder_msg(&mut &*stream, &ToHolder::TakeFrom { seq: request_seq })
                 .map_err(|e| format!("holder TakeFrom write failed: {e}"))?;
-            let (oldest, next) = read_take_from_reply(&mut &*stream)?;
+            let (oldest, next, pipe_ended) = read_take_from_reply(&mut &*stream)?;
             if let Some(seq) = from_seq
                 && oldest > seq
             {
@@ -305,6 +326,7 @@ impl HolderClient {
                 .as_ref()
                 .map(|(_, m)| m.clone())
                 .unwrap_or_default();
+            let piping = info.piping && !pipe_ended;
 
             let client = Self {
                 pane_id,
@@ -315,6 +337,7 @@ impl HolderClient {
                 pid: info.pid,
                 tty: info.tty,
                 bundled_conpty: info.bundled_conpty,
+                piping,
                 consumed_seq,
                 last_modes,
             };
@@ -324,7 +347,7 @@ impl HolderClient {
                 ring_oldest: oldest,
                 ring_next: next,
                 modes: info.modes,
-                piping: info.piping,
+                piping,
                 spawn_id: info.spawn_id,
                 needs_fresh_emulator,
             })
@@ -458,7 +481,7 @@ impl HolderClient {
             let start_seq = after_spawn.ring_next;
             write_holder_msg(&mut &*stream, &ToHolder::TakeFrom { seq: start_seq })
                 .map_err(|e| format!("holder TakeFrom write failed: {e}"))?;
-            let (oldest, _next) = read_take_from_reply(&mut &*stream)?;
+            let (oldest, _next, pipe_ended) = read_take_from_reply(&mut &*stream)?;
 
             // Everything produced after our synchronous Spawn is live output.
             let live_from = start_seq;
@@ -481,6 +504,7 @@ impl HolderClient {
                 pid: after_spawn.pid,
                 tty: after_spawn.tty,
                 bundled_conpty: after_spawn.bundled_conpty,
+                piping: after_spawn.piping && !pipe_ended,
                 consumed_seq,
                 last_modes: ModesRecord::default(),
             })
@@ -527,6 +551,21 @@ impl HolderClient {
 
     pub const fn bundled_conpty(&self) -> bool {
         self.bundled_conpty
+    }
+
+    /// Whether the holder reported an active `pipe-pane` child during the
+    /// initial handshake (`FromHolder::Hello.piping`). Live pipe state is
+    /// tracked on `Pane::holder_piping`.
+    pub const fn initial_piping(&self) -> bool {
+        self.piping
+    }
+
+    pub fn start_pipe(&self, req: PipeRequest) -> io::Result<()> {
+        self.send(ToHolder::Pipe(req))
+    }
+
+    pub fn stop_pipe(&self) -> io::Result<()> {
+        self.send(ToHolder::Unpipe)
     }
 
     pub fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
@@ -801,12 +840,17 @@ fn read_hello_or_error<R: io::Read>(stream: &mut R, stage: &str) -> Result<Hello
     }
 }
 
-fn read_take_from_reply<R: io::Read>(stream: &mut R) -> Result<(u64, u64), String> {
+fn read_take_from_reply<R: io::Read>(stream: &mut R) -> Result<(u64, u64, bool), String> {
+    let mut pipe_ended = false;
     loop {
         match read_holder_msg::<_, FromHolder>(stream) {
-            Ok(Some(FromHolder::TakeFromReply { oldest, next })) => return Ok((oldest, next)),
+            Ok(Some(FromHolder::TakeFromReply { oldest, next })) => {
+                return Ok((oldest, next, pipe_ended));
+            }
             Ok(Some(FromHolder::Error(msg))) => return Err(msg),
-            Ok(Some(FromHolder::PipeEnded)) => {}
+            Ok(Some(FromHolder::PipeEnded)) => {
+                pipe_ended = true;
+            }
             Ok(Some(other)) => {
                 return Err(format!(
                     "unexpected holder message after TakeFrom: {other:?}"
@@ -1486,6 +1530,7 @@ mod tests {
                 focused: false,
                 output: crate::output::OutputHandle::default(),
                 pipe: None,
+                holder_piping: false,
                 hooks: crate::hooks::HookTable::new(),
                 options: tmxr_config::OwnOptions::default(),
                 scrollbar_shown_until: None,
@@ -1684,5 +1729,115 @@ mod tests {
             resolve_unix_holder_exe(gone_deleted, Some(bin_dir.as_os_str())),
             installed
         );
+    }
+
+    #[test]
+    fn holder_piping_drives_pane_pipe_and_clears_on_holder_pipe_ended() {
+        let (mut srv, _rx) = crate::server::testing::with_client(None);
+        let (sid, wid, pid, spawn) = (0, 0, 0, 7);
+        let mut windows = std::collections::BTreeMap::new();
+        windows.insert(0, wid);
+        srv.sessions.insert(
+            sid,
+            Session {
+                id: sid,
+                name: "s".into(),
+                windows,
+                current: 0,
+                stack: Vec::new(),
+                cwd: PathBuf::from("/"),
+                env: crate::model::Environment::default(),
+                hooks: crate::hooks::HookTable::new(),
+                options: tmxr_config::OwnSessionOptions::default(),
+                created: std::time::SystemTime::now(),
+                last_used: Instant::now(),
+                activity: std::time::SystemTime::now(),
+                last_attached: None,
+                key_at: None,
+                pasting: false,
+                seen: Instant::now(),
+            },
+        );
+        srv.windows.insert(
+            wid,
+            Window {
+                id: wid,
+                name: "w".into(),
+                layout: hjkl_layout::LayoutTree::Leaf(pid as usize),
+                order: Vec::new(),
+                active: pid,
+                last_panes: Vec::new(),
+                latest: None,
+                zoomed: false,
+                bell: std::collections::BTreeSet::new(),
+                cols: 80,
+                rows: 24,
+                xpixel: 0,
+                ypixel: 0,
+                preset: 0,
+                old_layout: None,
+                options: tmxr_config::OwnOptions::default(),
+                activity: std::collections::BTreeSet::new(),
+                silence: std::collections::BTreeSet::new(),
+                silence_raised: false,
+                last_output: Instant::now(),
+                hooks: crate::hooks::HookTable::new(),
+            },
+        );
+        srv.panes.insert(
+            pid,
+            Pane {
+                id: pid,
+                window: wid,
+                pty: PaneIo::empty(),
+                emu: Emulator::new(24, 80, 100),
+                rect: hjkl_layout::LayoutRect::new(0, 0, 80, 24),
+                start_cwd: PathBuf::from("/"),
+                copy: None,
+                saved_copy: None,
+                last_search: None,
+                spawn,
+                argv: Vec::new(),
+                dead: None,
+                dead_time: None,
+                dead_signal: None,
+                dead_line_at: None,
+                clock: false,
+                view: None,
+                input_off: false,
+                focused: false,
+                output: crate::output::OutputHandle::default(),
+                pipe: None,
+                holder_piping: false,
+                hooks: crate::hooks::HookTable::new(),
+                options: tmxr_config::OwnOptions::default(),
+                scrollbar_shown_until: None,
+            },
+        );
+
+        let pane_pipe_var = |srv: &crate::server::Server| {
+            let vars = crate::vars::Vars::for_pane(srv, Some(pid), None);
+            tmxr_command::format::expand("#{pane_pipe}", &vars)
+        };
+
+        assert!(!srv.panes[&pid].is_piping());
+        assert_eq!(pane_pipe_var(&srv), "0");
+
+        srv.panes.get_mut(&pid).unwrap().holder_piping = true;
+        assert!(srv.panes[&pid].is_piping());
+        assert_eq!(pane_pipe_var(&srv), "1");
+
+        // Stale spawn id must not clear the current pipe state.
+        srv.handle_event(Event::HolderPipeEnded {
+            pane: pid,
+            spawn: spawn - 1,
+        });
+        assert!(srv.panes[&pid].is_piping());
+        assert_eq!(pane_pipe_var(&srv), "1");
+
+        // Matching spawn id clears holder_piping and #{pane_pipe}.
+        srv.handle_event(Event::HolderPipeEnded { pane: pid, spawn });
+        assert!(!srv.panes[&pid].is_piping());
+        assert_eq!(pane_pipe_var(&srv), "0");
     }
 }

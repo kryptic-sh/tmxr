@@ -1127,7 +1127,7 @@ impl<'a> Context for Vars<'a> {
             "selection_end_y" => pane?.copy.as_ref()?.selection_bounds()?.1.0.to_string(),
             "pane_in_mode" => flag(pane?.copy.is_some() || pane?.clock),
             "history_size" => pane?.emu.history_size().to_string(),
-            "pane_pipe" => flag(pane?.pipe.is_some()),
+            "pane_pipe" => flag(pane?.is_piping()),
             "mouse_any_flag" => {
                 flag(pane?.emu.screen().mouse_protocol_mode() != vt1k::MouseProtocolMode::None)
             }

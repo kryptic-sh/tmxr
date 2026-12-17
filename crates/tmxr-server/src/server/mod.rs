@@ -760,6 +760,11 @@ impl Server {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn handle_event(&mut self, ev: Event) {
+        self.handle(ev);
+    }
+
     fn handle(&mut self, ev: Event) {
         match ev {
             Event::Connected {
@@ -864,7 +869,7 @@ impl Server {
                 if let Some(p) = self.panes.get_mut(&pane)
                     && p.spawn == spawn
                 {
-                    p.pipe = None;
+                    p.holder_piping = false;
                 }
             }
             Event::JobDone(done) => self.job_done(*done),

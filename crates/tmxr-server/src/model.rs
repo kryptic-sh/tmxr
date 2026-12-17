@@ -66,6 +66,8 @@ pub struct Pane {
     pub output: crate::output::OutputHandle,
     /// `pipe-pane`: the command this pane's output is copied to.
     pub pipe: Option<crate::pipe::PanePipe>,
+    /// `pipe-pane` running inside a pane holder ([`crate::pane_io::PaneIo::Holder`]).
+    pub holder_piping: bool,
     /// `set-hook -p`: hooks for events in this pane.
     pub hooks: crate::hooks::HookTable,
     /// `set-option -p`: options set on this pane, over its window's.
@@ -73,6 +75,14 @@ pub struct Pane {
     /// When an overlay scrollbar (`modal` or `auto-hide`) hides again,
     /// `pane-scrollbars-timeout` ms after the last scroll or hover.
     pub scrollbar_shown_until: Option<Instant>,
+}
+
+impl Pane {
+    /// Whether a `pipe-pane` command is active on this pane (either in-process
+    /// for a direct PTY or inside its holder process).
+    pub const fn is_piping(&self) -> bool {
+        self.pipe.is_some() || self.holder_piping
+    }
 }
 
 /// An environment as tmux keeps one: variables set, names removed from new

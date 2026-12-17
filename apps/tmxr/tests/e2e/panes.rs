@@ -1589,3 +1589,204 @@ fn pane_holders_upgrade_handoff_preserves_running_pane() {
         std::thread::sleep(Duration::from_millis(25));
     }
 }
+
+/// `pipe-pane` on a holder-backed pane runs inside the holder process so it
+/// survives an upgrade handoff without losing or duplicating output, keeps
+/// `#{pane_pipe}` accurate across adoption, and stops cleanly on empty
+/// `pipe-pane`.
+#[test]
+fn pane_holders_pipe_pane_survives_upgrade_handoff() {
+    use std::path::Path;
+    use tmxr_proto::PROTOCOL_VERSION;
+    use tmxr_proto::control::{ControlOp, ControlReply, read_control_reply, write_control_op};
+    use tmxr_proto::socket::Endpoint;
+
+    let t = Tmxr::new("upgradepipe");
+    let log = t.dir.path().join("holder-pipe.log");
+    #[cfg(unix)]
+    let pipe_cmd = format!("cat >> '{}'", log.display());
+    #[cfg(windows)]
+    let pipe_cmd = {
+        let escaped = log.to_string_lossy().replace('\'', "''");
+        let script = format!(
+            "$in = [Console]::OpenStandardInput(); \
+             $out = [IO.FileStream]::new('{escaped}', [IO.FileMode]::Append, [IO.FileAccess]::Write, [IO.FileShare]::ReadWrite); \
+             $buf = New-Object byte[] 4096; \
+             try {{ while (($r = $in.Read($buf, 0, $buf.Length)) -gt 0) {{ $out.Write($buf, 0, $r); $out.Flush() }} }} \
+             finally {{ $out.Dispose() }}"
+        );
+        let utf16: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let encoded = tmxr_server::util::base64(&utf16);
+        format!("powershell.exe -NoProfile -NonInteractive -EncodedCommand {encoded}")
+    };
+
+    let cfg = format!(
+        "pane-holders = true\npane-holder-timeout = 0\n{}",
+        std::fs::read_to_string(&t.config).unwrap()
+    );
+    std::fs::write(&t.config, cfg).unwrap();
+
+    let sock_dir = t.dir.path().join("sock");
+    std::fs::create_dir_all(&sock_dir).unwrap();
+    #[cfg(unix)]
+    let server_sock = sock_dir.join("upgrade-pipe.sock").display().to_string();
+    #[cfg(windows)]
+    let server_sock = format!(r"\\.\pipe\tmxr-upgrade-pipe-srv-{}", std::process::id());
+    let server_ep = Endpoint::resolve(Some(Path::new(&server_sock)), None).unwrap();
+
+    let run_at = |args: &[&str]| {
+        let out = t.output_at(&server_sock, args);
+        assert!(
+            out.status.success(),
+            "{args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+
+    let wait_capture = |needle: &str| {
+        let dl = Instant::now() + Duration::from_secs(10);
+        loop {
+            let text = run_at(&["capture-pane", "-p", "-t", "upgp:0.0"]);
+            if text.contains(needle) {
+                return text;
+            }
+            assert!(
+                Instant::now() < dl,
+                "timed out waiting for {needle:?} in pane:\n{text}"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+
+    let wait_log = |needle: &str| {
+        let dl = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Ok(content) = std::fs::read_to_string(&log)
+                && content.contains(needle)
+            {
+                return content;
+            }
+            assert!(
+                Instant::now() < dl,
+                "timed out waiting for {needle:?} in pipe log: {:?}",
+                std::fs::read_to_string(&log)
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+
+    let piped = || {
+        run_at(&["display-message", "-p", "-t", "upgp:0.0", "#{pane_pipe}"])
+            .trim()
+            .to_owned()
+    };
+
+    let wait_prompt = || {
+        let dl = Instant::now() + Duration::from_secs(10);
+        loop {
+            let text = run_at(&["capture-pane", "-p", "-t", "upgp:0.0"]);
+            if text
+                .lines()
+                .rev()
+                .find(|l| !l.trim().is_empty())
+                .is_some_and(|l| l.trim_end().ends_with(['>', '$', '#']))
+            {
+                return;
+            }
+            assert!(
+                Instant::now() < dl,
+                "timed out waiting for shell prompt in pane:\n{text}"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+
+    #[cfg(unix)]
+    let print_marker = |a: &str, b: &str| format!("printf '%s-%s\\n' {a} {b}");
+    #[cfg(windows)]
+    let print_marker = |a: &str, b: &str| format!("echo {a}^-{b}");
+
+    run_at(&["new-session", "-d", "-s", "upgp"]);
+    wait_prompt();
+    assert_eq!(piped(), "0");
+
+    run_at(&["pipe-pane", "-t", "upgp:0.0", &pipe_cmd]);
+    assert_eq!(piped(), "1");
+
+    let before_cmd = print_marker("HPIPE", "BEFORE1");
+    run_at(&["send-keys", "-t", "upgp:0.0", &before_cmd, "Enter"]);
+    wait_capture("HPIPE-BEFORE1");
+    wait_log("HPIPE-BEFORE1");
+
+    let send_ctrl = |op: &ControlOp| -> ControlReply {
+        let mut s = server_ep.connect().expect("connect for control frame");
+        write_control_op(&mut s, op).expect("write control op");
+        read_control_reply(&mut s).expect("read control reply")
+    };
+
+    // Upgrade handoff: old server exits, replacement server adopts the live holder.
+    assert_eq!(
+        send_ctrl(&ControlOp::Upgrade {
+            client_protocol: PROTOCOL_VERSION + 1,
+        }),
+        ControlReply::Ok
+    );
+    let exit_dl = Instant::now() + Duration::from_secs(10);
+    loop {
+        if server_ep.connect().is_err() {
+            break;
+        }
+        assert!(
+            Instant::now() < exit_dl,
+            "old server did not exit after ControlOp::Upgrade"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+
+    run_at(&["start-server"]);
+    assert_eq!(
+        piped(),
+        "1",
+        "#{{pane_pipe}} must remain 1 after upgrade handoff"
+    );
+
+    let after_cmd = print_marker("HPIPE", "AFTER2");
+    run_at(&["send-keys", "-t", "upgp:0.0", &after_cmd, "Enter"]);
+    wait_capture("HPIPE-AFTER2");
+
+    // Empty pipe-pane stops the pipe cleanly and updates #{pane_pipe}.
+    run_at(&["pipe-pane", "-t", "upgp:0.0"]);
+    assert_eq!(piped(), "0");
+
+    let content = wait_log("HPIPE-AFTER2");
+    assert_eq!(
+        content.matches("HPIPE-BEFORE1").count(),
+        1,
+        "pre-upgrade marker must appear exactly once in pipe log:\n{content}"
+    );
+    assert_eq!(
+        content.matches("HPIPE-AFTER2").count(),
+        1,
+        "post-upgrade marker must appear exactly once in pipe log:\n{content}"
+    );
+
+    // -o toggles open and closed on holder-backed panes too.
+    run_at(&["pipe-pane", "-o", "-t", "upgp:0.0", &pipe_cmd]);
+    assert_eq!(piped(), "1");
+    run_at(&["pipe-pane", "-o", "-t", "upgp:0.0", &pipe_cmd]);
+    assert_eq!(piped(), "0");
+
+    assert_eq!(send_ctrl(&ControlOp::KillServer), ControlReply::Ok);
+    let kill_dl = Instant::now() + Duration::from_secs(10);
+    loop {
+        if server_ep.connect().is_err() {
+            break;
+        }
+        assert!(
+            Instant::now() < kill_dl,
+            "server did not exit after ControlOp::KillServer"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}

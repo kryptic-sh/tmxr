@@ -329,9 +329,9 @@ impl HolderPipe {
             None => None,
         };
 
-        if let Some(mut stdout) = child.stdout.take() {
+        let mut in_reader = if let Some(mut stdout) = child.stdout.take() {
             let input_events = events.clone();
-            std::thread::Builder::new()
+            let handle = std::thread::Builder::new()
                 .name(format!("tmxr-holder-pipe-in-{id}"))
                 .spawn(move || {
                     let mut buf = [0u8; 8192];
@@ -348,7 +348,10 @@ impl HolderPipe {
                     }
                 })
                 .map_err(|e| abandon_pipe(&mut child, e))?;
-        }
+            Some(handle)
+        } else {
+            None
+        };
 
         let stop = Arc::new((Mutex::new(PipeStop::default()), Condvar::new()));
         let child_slot = Arc::new(Mutex::new(Some(child)));
@@ -367,6 +370,9 @@ impl HolderPipe {
                 loop {
                     match child.try_wait() {
                         Ok(Some(_)) | Err(_) => {
+                            if let Some(handle) = in_reader.take() {
+                                let _ = handle.join();
+                            }
                             let _ = events.send(Event::PipeExited(id));
                             return;
                         }
@@ -904,6 +910,7 @@ impl Holder {
                     Err(e) => {
                         let error = format!("could not start pipe {:?}: {e}", req.argv);
                         self.send(FromHolder::Error(error));
+                        self.send(FromHolder::PipeEnded);
                     }
                 }
             }
