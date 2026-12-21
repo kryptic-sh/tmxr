@@ -1,6 +1,6 @@
 # tmxr
 
-A tmux-style terminal multiplexer for Linux, macOS and Windows. Rust binary.
+Tmux-style terminal multiplexer for Linux, macOS and Windows. Rust binary.
 Client/server.
 
 [![CI](https://github.com/kryptic-sh/tmxr/actions/workflows/ci.yml/badge.svg)](https://github.com/kryptic-sh/tmxr/actions/workflows/ci.yml)

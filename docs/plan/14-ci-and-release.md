@@ -88,12 +88,16 @@ ecosystem bumps both), following that repo's migration plan:
   every build leg's files go public together (the `.apk` follows from the
   `alpine` job). The order after it: `publish-crates` (`crates-publish`, in
   `environment: release`) and `alpine` (`alpine-apk`, which needs the release to
-  exist and generates the APKBUILD from the metadata in `ci.yml`'s `env`, so
-  there is no `pkg/alpine/APKBUILD.in`) in parallel, then `aur-bin`, `brew-tap`
-  and `scoop-bucket` (the shared `aur-bin`, `brew-tap` and `scoop-bucket`
-  actions) in `environment: release`, only once the crates are published and the
-  `.apk` is up or skipped (a prerelease has none). A prerelease tag skips all
-  three. The crates come after the release, as they did before the migration.
+  exist and generates the APKBUILD, so there is no `pkg/alpine/APKBUILD.in`) in
+  parallel, then `aur-bin`, `brew-tap` and `scoop-bucket` (the shared `aur-bin`,
+  `brew-tap` and `scoop-bucket` actions) in `environment: release`, only once
+  the crates are published and the `.apk` is up or skipped (a prerelease has
+  none). A prerelease tag skips all three. The crates come after the release, as
+  they did before the migration. The four package actions read the package's
+  metadata (description, license, homepage, maintainer, binaries, and the
+  completions, man page, AUR dependency and Scoop note in
+  `[package.metadata.kryptic]`) from `tmxr-cli`'s `Cargo.toml`, so their jobs
+  check the repository out first.
 - `ci-result` first checks that its `needs` and `ci-scope.py`'s `JOBS` name the
   same jobs, so a check job missing from the script cannot be skipped everywhere
   unseen; then every job the script chose must succeed and an unchosen one may

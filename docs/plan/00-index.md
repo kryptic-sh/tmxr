@@ -1,8 +1,8 @@
 # tmxr plan — index
 
-tmxr is a Rust terminal multiplexer: a tmux alternative built on the kryptic-sh
-house crates, client/server like tmux, on Linux, macOS and Windows, shipping the
-owner's tmux config as its defaults.
+tmxr is a tmux-style terminal multiplexer for Linux, macOS and Windows: a tmux
+alternative built on the kryptic-sh house crates, client/server like tmux,
+shipping the owner's tmux config as its defaults.
 
 Section numbers are document identity. Build order is
 [15-milestones.md](15-milestones.md).

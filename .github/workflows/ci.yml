@@ -21,12 +21,6 @@ env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: '-D warnings'
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
-  # The Alpine package's metadata, for the alpine job and its rehearsal. A
-  # plain single-line scalar: a folded one would end in a newline.
-  APK_DESCRIPTION:
-    A tmux-style terminal multiplexer for Linux, macOS and Windows
-  APK_URL: https://github.com/kryptic-sh/tmxr
-  APK_LICENSE: MIT
 
 # A superseded run is cancelled only where that is safe. Each pull request has
 # one group and pushes to a branch share another, so a newer push cancels the
@@ -82,7 +76,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: kryptic-sh/actions/rust-setup@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
+      - uses: kryptic-sh/actions/rust-setup@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
         with:
           components: rustfmt
           cache: 'false'
@@ -117,7 +111,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: kryptic-sh/actions/machete@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
+      - uses: kryptic-sh/actions/machete@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
 
   deny:
     name: cargo-deny
@@ -126,7 +120,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: kryptic-sh/actions/cargo-deny@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
+      - uses: kryptic-sh/actions/cargo-deny@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
 
   audit:
     name: cargo-audit
@@ -138,7 +132,7 @@ jobs:
       # Fails only on vulnerabilities; unmaintained, unsound and yanked
       # advisories are warnings. The deny job also fails on unmaintained and
       # unsound direct dependencies.
-      - uses: kryptic-sh/actions/cargo-audit@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
+      - uses: kryptic-sh/actions/cargo-audit@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
 
   test:
     name: test ${{ matrix.os }}
@@ -181,7 +175,7 @@ jobs:
       - uses: actions/checkout@v7
       # rust-setup caches the workspace root; this job's cache is the fuzz
       # crate's own workspace, so it sets its own.
-      - uses: kryptic-sh/actions/rust-setup@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
+      - uses: kryptic-sh/actions/rust-setup@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
         with:
           components: clippy,rustfmt
           cache: 'false'
@@ -582,7 +576,7 @@ jobs:
       TMUX_VERSION: '3.8'
     steps:
       - uses: actions/checkout@v7
-      - uses: kryptic-sh/actions/rust-setup@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
+      - uses: kryptic-sh/actions/rust-setup@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
       # neovim: the corpus drives it, as a program that takes the mouse.
       - name: Build tmux ${{ env.TMUX_VERSION }}
         run: |
@@ -665,7 +659,7 @@ jobs:
           print(f"ci-result's needs and ci-scope.py's JOBS agree on {len(run)} jobs")
           PY
       - if: always()
-        uses: kryptic-sh/actions/ci-verdict@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
+        uses: kryptic-sh/actions/ci-verdict@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
         with:
           needs: ${{ toJSON(needs) }}
           allow-skipped: '*'
@@ -699,15 +693,13 @@ jobs:
           TAG: ${{ github.ref_name }}
         shell: bash
         run: |
-          # The workspace version: the root manifest has no [package], so its
-          # first `version` line is [workspace.package]'s.
-          version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name=="tmxr-cli") | .version')
           if [ "v$version" != "$TAG" ]; then
-            echo "::error::tag $TAG does not match workspace.package version v$version"
+            echo "::error::tag $TAG does not match tmxr-cli's Cargo.toml version v$version"
             exit 1
           fi
       - if: startsWith(github.ref, 'refs/tags/v')
-        uses: kryptic-sh/actions/github-release@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
+        uses: kryptic-sh/actions/github-release@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
         with:
           dry-run: 'true'
 
@@ -1036,7 +1028,7 @@ jobs:
           pattern: tmxr-*
           merge-multiple: true
           path: dist
-      - uses: kryptic-sh/actions/github-release@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
+      - uses: kryptic-sh/actions/github-release@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
         with:
           files: dist/*
 
@@ -1078,14 +1070,14 @@ jobs:
           persist-credentials: false
       # crates-publish needs cargo 1.90 or later, which the stable that
       # rust-setup installs is. No cache: the verify builds are one-offs.
-      - uses: kryptic-sh/actions/rust-setup@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
+      - uses: kryptic-sh/actions/rust-setup@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
         with:
           # Empty, so the toolchain action does not add its own warnings
           # setting; the workflow-level `RUSTFLAGS` still applies, so
           # warnings still fail the publish build, as in the check jobs.
           build-warnings: ''
           cache: 'false'
-      - uses: kryptic-sh/actions/crates-publish@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
+      - uses: kryptic-sh/actions/crates-publish@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
         with:
           token: ${{ secrets.CARGO_REGISTRY_TOKEN }}
       # The action returns once the sparse index lists the version; this
@@ -1123,13 +1115,13 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: kryptic-sh/actions/alpine-apk@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
+      # For Cargo.toml, which the package's metadata comes from.
+      - uses: actions/checkout@v7
         with:
-          description: ${{ env.APK_DESCRIPTION }}
-          url: ${{ env.APK_URL }}
-          license: ${{ env.APK_LICENSE }}
-          completions: 'true'
-          man: 'true'
+          persist-credentials: false
+      - uses: kryptic-sh/actions/alpine-apk@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
+        with:
+          package: tmxr-cli
 
   # The AUR, Homebrew and Scoop jobs, by the shared aur-bin, brew-tap and
   # scoop-bucket actions. They read the release's .sha256 files and push over
@@ -1151,20 +1143,16 @@ jobs:
     permissions:
       contents: read
     steps:
-      # For the LICENSE and .gitignore the AUR repository keeps.
+      # For Cargo.toml, which the package's metadata comes from, and the
+      # .gitignore the AUR repository keeps.
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: kryptic-sh/actions/aur-bin@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
+      - uses: kryptic-sh/actions/aur-bin@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
         with:
           ssh-key: ${{ secrets.AUR_SSH_KEY }}
-          description:
-            tmux-style terminal multiplexer for Linux, macOS and Windows (binary
-            release)
-          license: ${{ env.APK_LICENSE }}
-          completions: 'true'
-          man: 'true'
-          files: pkg/aur/LICENSE pkg/aur/.gitignore
+          package: tmxr-cli
+          files: pkg/aur/.gitignore
 
   brew-tap:
     name: Publish Homebrew formula
@@ -1180,14 +1168,14 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: kryptic-sh/actions/brew-tap@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
+      # For Cargo.toml, which the formula's metadata comes from.
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: kryptic-sh/actions/brew-tap@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
         with:
           ssh-key: ${{ secrets.BREW_SSH_KEY }}
-          description:
-            Tmux-style terminal multiplexer for Linux, macOS and Windows
-          license: ${{ env.APK_LICENSE }}
-          completions: 'true'
-          man: 'true'
+          package: tmxr-cli
 
   scoop-bucket:
     name: Publish Scoop manifest
@@ -1203,14 +1191,14 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: kryptic-sh/actions/scoop-bucket@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
+      # For Cargo.toml, which the manifest's metadata and notes come from.
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: kryptic-sh/actions/scoop-bucket@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
         with:
           ssh-key: ${{ secrets.SCOOP_SSH_KEY }}
-          description: ${{ env.APK_DESCRIPTION }}
-          license: ${{ env.APK_LICENSE }}
-          notes: >-
-            Enable PowerShell completions: add 'tmxr --completions powershell |
-            Out-String | Invoke-Expression' to your $PROFILE.
+          package: tmxr-cli
 
   # Rehearses the release on every push to main, and on a manual run from
   # main; only a v* tag publishes. The changelog must hold the
@@ -1239,7 +1227,7 @@ jobs:
           persist-credentials: false
       # Same setting as publish-crates, so the rehearsal builds with the same
       # flags.
-      - uses: kryptic-sh/actions/rust-setup@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
+      - uses: kryptic-sh/actions/rust-setup@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
         with:
           build-warnings: ''
           cache: 'false'
@@ -1249,11 +1237,11 @@ jobs:
           crate=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name=="tmxr-cli") | .version')
           echo "tag=v$crate" >> "$GITHUB_OUTPUT"
           echo "version=$crate" >> "$GITHUB_OUTPUT"
-      - uses: kryptic-sh/actions/github-release@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
+      - uses: kryptic-sh/actions/github-release@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
         with:
           tag: ${{ steps.version.outputs.tag }}
           dry-run: 'true'
-      - uses: kryptic-sh/actions/crates-publish@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
+      - uses: kryptic-sh/actions/crates-publish@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
         with:
           dry-run: 'true'
       # A stand-in for the release's musl tarball: alpine-apk only installs
@@ -1273,7 +1261,7 @@ jobs:
           cp README.md LICENSE stub/
           tar -czf "tmxr-$TAG-x86_64-unknown-linux-musl.tar.gz" -C stub .
       - if: ${{ !contains(steps.version.outputs.version, '-') }}
-        uses: kryptic-sh/actions/alpine-apk@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
+        uses: kryptic-sh/actions/alpine-apk@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
         with:
           dry-run: 'true'
           tarball:
@@ -1281,11 +1269,7 @@ jobs:
             }}-x86_64-unknown-linux-musl.tar.gz
           tag: ${{ steps.version.outputs.tag }}
           version: ${{ steps.version.outputs.version }}
-          description: ${{ env.APK_DESCRIPTION }}
-          url: ${{ env.APK_URL }}
-          license: ${{ env.APK_LICENSE }}
-          completions: 'true'
-          man: 'true'
+          package: tmxr-cli
       # The package channels' dry runs read the .sha256 files of the release
       # of the current version, so they run once that release exists: the
       # bump commit's own run, before its tag, skips them. A prerelease has no
@@ -1315,37 +1299,24 @@ jobs:
               ;;
           esac
       - if: steps.released.outputs.exists == 'true'
-        uses: kryptic-sh/actions/aur-bin@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
+        uses: kryptic-sh/actions/aur-bin@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
         with:
           dry-run: 'true'
           tag: ${{ steps.version.outputs.tag }}
-          description:
-            tmux-style terminal multiplexer for Linux, macOS and Windows (binary
-            release)
-          license: ${{ env.APK_LICENSE }}
-          completions: 'true'
-          man: 'true'
-          files: pkg/aur/LICENSE pkg/aur/.gitignore
+          package: tmxr-cli
+          files: pkg/aur/.gitignore
       - if: steps.released.outputs.exists == 'true'
-        uses: kryptic-sh/actions/brew-tap@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
+        uses: kryptic-sh/actions/brew-tap@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
         with:
           dry-run: 'true'
           tag: ${{ steps.version.outputs.tag }}
-          description:
-            Tmux-style terminal multiplexer for Linux, macOS and Windows
-          license: ${{ env.APK_LICENSE }}
-          completions: 'true'
-          man: 'true'
+          package: tmxr-cli
       - if: steps.released.outputs.exists == 'true'
-        uses: kryptic-sh/actions/scoop-bucket@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
+        uses: kryptic-sh/actions/scoop-bucket@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
         with:
           dry-run: 'true'
           tag: ${{ steps.version.outputs.tag }}
-          description: ${{ env.APK_DESCRIPTION }}
-          license: ${{ env.APK_LICENSE }}
-          notes: >-
-            Enable PowerShell completions: add 'tmxr --completions powershell |
-            Out-String | Invoke-Expression' to your $PROFILE.
+          package: tmxr-cli
 
   # The release's own verdict: every check and release job must succeed on a
   # tag. The jobs allowed to skip are alpine and the package-channel jobs,
@@ -1384,7 +1355,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: kryptic-sh/actions/ci-verdict@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
+      - uses: kryptic-sh/actions/ci-verdict@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
         with:
           needs: ${{ toJSON(needs) }}
           allow-skipped: alpine aur-bin brew-tap scoop-bucket

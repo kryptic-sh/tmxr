@@ -6,6 +6,25 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- The package description is now "Tmux-style terminal multiplexer for Linux,
+  macOS and Windows" on crates.io (`tmxr-cli`), Scoop, Alpine and the `.deb` and
+  `.rpm` packages, and that text followed by " (binary release)" on the AUR, all
+  read from `Cargo.toml`. `tmxr --help` opens with the same text, in place of "A
+  tmux-style terminal multiplexer".
+- The AUR, Homebrew, Scoop and Alpine packages and the `.deb` and `.rpm`
+  packages name <https://www.kryptic.sh/projects/tmxr/> as tmxr's homepage, in
+  place of the GitHub repository, and every crate on crates.io now lists it as
+  its homepage.
+- The AUR package's maintainer changed from
+  `kryptic.sh <hello at kryptic dot sh>` to `mxaddict <mxaddict@kryptic.sh>`,
+  and the AUR repository's `LICENSE` is now the 0BSD license that Arch puts AUR
+  package sources under, in place of a copy of tmxr's MIT license; tmxr itself
+  is still MIT.
+- The AUR package (`tmxr-bin`) depends on `glibc>=2.28`, the glibc the Linux
+  release binaries are built against.
+
 ### Removed
 
 - **Intel macOS (`x86_64-apple-darwin`) is no longer built or packaged.** The

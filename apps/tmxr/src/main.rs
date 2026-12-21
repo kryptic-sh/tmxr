@@ -1,4 +1,4 @@
-//! `tmxr` — a tmux-style terminal multiplexer.
+//! `tmxr` — tmux-style terminal multiplexer for Linux, macOS and Windows.
 //!
 //! The same binary is the client (`tmxr [command]`) and, run as
 //! `tmxr -S <socket> __server`, the server a client starts on demand, and,
@@ -16,11 +16,13 @@ mod holder;
 
 /// Command-line interface, modelled on tmux's:
 /// `tmxr [-L label | -S socket] [-f config] [command [flags] [args]]`.
+/// Its `--help` summary is the package `description` in `Cargo.toml` (`about`
+/// with no value), not this comment.
 #[derive(Debug, Parser)]
 #[command(
     name = "tmxr",
     version,
-    about = "A tmux-style terminal multiplexer",
+    about,
     after_help = "With no command, tmxr starts a new session (like tmux).\n\
                   Commands use tmux's names and flags; `tmxr list-commands` lists them.\n\
                   Separate several commands with a `\\;` argument."

@@ -1,7 +1,7 @@
 [package]
 # `tmxr` on crates.io is another project; the binary is still `tmxr`.
 name = "tmxr-cli"
-description = "A tmux-style terminal multiplexer for Linux, macOS and Windows."
+description = "Tmux-style terminal multiplexer for Linux, macOS and Windows"
 keywords = ["tmux", "terminal", "multiplexer", "tui", "pty"]
 categories = ["command-line-utilities"]
 version.workspace = true
@@ -9,14 +9,30 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
 authors.workspace = true
 readme.workspace = true
 
+# Package channel values Cargo has no field for, read by the kryptic-sh/actions
+# packaging actions (alpine-apk, aur-bin, brew-tap, scoop-bucket).
+[package.metadata.kryptic]
+completions = true # `tmxr --completions bash|zsh|fish`
+man = true # `tmxr --man`
+
+# The glibc the linux-gnu release binaries are built against: the
+# `zigbuild_target` of the build matrix in .github/workflows/ci.yml. Keep the
+# two the same.
+[package.metadata.kryptic.aur]
+depends = ["glibc>=2.28"]
+
+[package.metadata.kryptic.scoop]
+notes = "Enable PowerShell completions: add 'tmxr --completions powershell | Out-String | Invoke-Expression' to your $PROFILE."
+
+# The maintainer and copyright are cargo-deb's defaults, from `authors`, and
+# the summary line is `description`: this is only what follows it.
 [package.metadata.deb]
 name = "tmxr"
-maintainer = "mxaddict <mxaddict@kryptic.sh>"
-copyright = "2026, mxaddict <mxaddict@kryptic.sh>"
-extended-description = "tmxr: a tmux-style terminal multiplexer with tmux's commands and key bindings, a client/server design, session save and restore, and a vi copy mode."
+extended-description = "It has tmux's commands and key bindings, a client/server design, session save and restore, and a vi copy mode."
 section = "utils"
 priority = "optional"
 assets = [
