@@ -190,7 +190,7 @@ Or download the archive for your platform from
 (`tmxr.exe` on Windows) on your `PATH`. Each file has a `.sha256` beside it.
 There are builds for Linux (x86_64 and aarch64, glibc 2.28+ or static musl, and
 `.deb` / `.rpm` packages, which install completions and a man page), macOS
-(Apple silicon and Intel) and Windows (x86_64).
+(Apple silicon) and Windows (x86_64).
 
 The Windows zip also carries `conpty.dll` and `OpenConsole.exe`, Microsoft's
 ConPTY (MIT, `ConPTY-LICENSE.txt`); keep them beside `tmxr.exe`. Windows' own

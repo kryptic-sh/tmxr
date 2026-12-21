@@ -49,10 +49,11 @@ with the `--completions` / `--man` flags; the crates.io, AUR, Homebrew, Scoop
 and Alpine jobs followed after v0.2.3. The app crate is `tmxr-cli` on crates.io
 (`tmxr` is taken there); the binary, `.deb` and `.rpm` are still `tmxr`.
 
-- `build` — 7 targets: `x86_64`/`aarch64` `unknown-linux-gnu` (zigbuild, glibc
-  2.28), `x86_64`/`aarch64` `unknown-linux-musl`, `x86_64-pc-windows-msvc`,
-  `aarch64-apple-darwin` (11.0), `x86_64-apple-darwin` (10.15); `.tar.gz` /
-  `.zip` archives with their `.sha256`; `.deb` / `.rpm` for the gnu targets.
+- `build` — `x86_64`/`aarch64` `unknown-linux-gnu` (zigbuild, glibc 2.28),
+  `x86_64`/`aarch64` `unknown-linux-musl`, `x86_64-pc-windows-msvc` and
+  `aarch64-apple-darwin` (11.0); the x86_64 macOS build was dropped after
+  v0.20.0, so macOS is Apple silicon only. `.tar.gz` / `.zip` archives with
+  their `.sha256`; `.deb` / `.rpm` for the gnu targets.
 - `pkg/` templates: `aur/PKGBUILD-bin.in`, `homebrew/tmxr.rb.in`,
   `scoop/tmxr.json.in` (since replaced by the generated output of the shared
   actions, below).

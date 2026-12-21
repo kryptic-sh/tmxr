@@ -6,6 +6,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Removed
+
+- **Intel macOS (`x86_64-apple-darwin`) is no longer built or packaged.** The
+  release has no `tmxr-<tag>-x86_64-apple-darwin.tar.gz` archive or its
+  `.sha256`, and the Homebrew formula (`kryptic-sh/tap/tmxr`) installs on Apple
+  silicon only (`depends_on arch: :arm64`). From this release on, macOS builds
+  are Apple silicon only; on an Intel Mac, build from source with
+  `cargo install --locked tmxr-cli`.
+
 ## [0.20.0] - 2026-12-17
 
 ### Added
