@@ -22,9 +22,11 @@ from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parents[2]
 
-# Every check job in ci.yml, in its order there. ci-result fails the run when
-# its needs and this list differ, so a new job must be added to both; one
-# gated on a name missing here would read null and be skipped on every event.
+# The check jobs this script chooses, in their order in ci.yml. ci-result
+# fails the run when its needs, minus the event-gated jobs that ci.yml's guard
+# step lists apart, differ from this list. A new scoped check job goes in both
+# places; an event-gated one goes only in ci.yml. A job gated on a name missing
+# here would read null and be skipped on every event.
 JOBS = [
     "fmt",
     "clippy",

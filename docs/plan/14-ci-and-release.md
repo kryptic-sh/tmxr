@@ -30,12 +30,12 @@ still sets `TMXR_TMPDIR` and the XDG roots to its own temp directory; the guard
 is what catches one that does not.
 
 Conventions carried over from hrdr: `RUSTFLAGS=-D warnings`,
-`CARGO_TERM_COLOR=always`, `FORCE_JAVASCRIPT_ACTIONS_TO_NODE24`, concurrency
-group cancelling superseded non-tag runs, `fail-fast: false` matrices,
-`actions/checkout@v7`, `actions-rust-lang/setup-rust-toolchain` with
-`toolchain: stable` + `rustup update`, `Swatinem/rust-cache@v2`,
-`taiki-e/install-action` for nextest (machete, deny and audit are now the shared
-actions of Phase 2b).
+`CARGO_TERM_COLOR=always`, `FORCE_JAVASCRIPT_ACTIONS_TO_NODE24`, a concurrency
+group cancelling a superseded pull request or branch push run (never a tag or
+manual run), `fail-fast: false` matrices, `actions/checkout@v7`,
+`actions-rust-lang/setup-rust-toolchain` with `toolchain: stable` +
+`rustup update`, `Swatinem/rust-cache@v2`, `taiki-e/install-action` for nextest
+(machete, deny and audit are now the shared actions of Phase 2b).
 
 Also: `.github/workflows/cron.yml` (Monday 06:00 UTC `cargo deny` — the sibling
 repos' schedule), `.github/dependabot.yml` (the standard cargo + actions form),
@@ -62,9 +62,9 @@ and Alpine jobs followed after v0.2.3. The app crate is `tmxr-cli` on crates.io
 ## Phase 2b — the shared actions
 
 The checks and the release now call the shared composite actions of
-[kryptic-sh/actions](https://github.com/kryptic-sh/actions), pinned to an exact
-tag (Dependabot's `github-actions` ecosystem bumps it), following that repo's
-migration plan:
+[kryptic-sh/actions](https://github.com/kryptic-sh/actions), pinned by commit
+with the release in a trailing `# vX.Y.Z` comment (Dependabot's `github-actions`
+ecosystem bumps both), following that repo's migration plan:
 
 - Checks: `cargo-deny`, `cargo-audit` and `machete` replace the hand-run tools;
   `rust-setup` replaces the toolchain steps on the Linux-only jobs (`fmt`,
@@ -74,32 +74,39 @@ migration plan:
   one may be skipped, `changes` must succeed) and `tag-release status` (every
   job succeeds on a tag, only `alpine`, `aur-bin`, `brew-tap` and `scoop-bucket`
   may be skipped, for a prerelease).
-- Release, on a `v*` ref only (a `workflow_dispatch` from a tag runs it only if
-  the tag has no release yet, and from a branch publishes nothing; to recover a
-  release, use "Re-run failed jobs"). `preflight` checks the tag against the
-  workspace version and dry-runs `github-release`. `build` needs `preflight` and
-  every check job, and each leg only uploads a workflow artifact (archive,
-  `.deb` / `.rpm`, `.sha256` files, plus a `completions-man` tarball from the
-  x86_64 gnu leg). `github-release` then downloads them all and creates the
-  release with the changelog's notes and every file in one step, so every build
-  leg's files go public together (the `.apk` follows from the `alpine` job). The
-  order after it: `publish-crates` (`crates-publish`, in `environment: release`)
-  and `alpine` (`alpine-apk`, which needs the release to exist and generates the
-  APKBUILD from the metadata in `ci.yml`'s `env`, so there is no
-  `pkg/alpine/APKBUILD.in`) in parallel, then `aur-bin`, `brew-tap` and
-  `scoop-bucket` (the shared `aur-bin`, `brew-tap` and `scoop-bucket` actions)
-  in `environment: release`, only once the crates are published and the `.apk`
-  is up or skipped (a prerelease has none). A prerelease tag skips all three.
-  The crates come after the release, as they did before the migration.
+- Release: published on a `v*` ref only (a `workflow_dispatch` from a tag runs
+  it only if the tag has no release yet, and from a branch publishes nothing; to
+  recover a release, use "Re-run failed jobs"). `preflight`, `build` and
+  `install-packages` run on every run but a pull request, so packaging is proved
+  before a tag; the jobs after them are the publishing ones. `preflight` checks
+  the tag against the workspace version and dry-runs `github-release`. `build`
+  needs `preflight` and every check job, and each leg only uploads a workflow
+  artifact (archive, `.deb` / `.rpm`, `.sha256` files, plus a `completions-man`
+  tarball from the x86_64 gnu leg). `github-release` then downloads them all and
+  creates the release with the changelog's notes and every file in one step, so
+  every build leg's files go public together (the `.apk` follows from the
+  `alpine` job). The order after it: `publish-crates` (`crates-publish`, in
+  `environment: release`) and `alpine` (`alpine-apk`, which needs the release to
+  exist and generates the APKBUILD from the metadata in `ci.yml`'s `env`, so
+  there is no `pkg/alpine/APKBUILD.in`) in parallel, then `aur-bin`, `brew-tap`
+  and `scoop-bucket` (the shared `aur-bin`, `brew-tap` and `scoop-bucket`
+  actions) in `environment: release`, only once the crates are published and the
+  `.apk` is up or skipped (a prerelease has none). A prerelease tag skips all
+  three. The crates come after the release, as they did before the migration.
 - `ci-result` first checks that its `needs` and `ci-scope.py`'s `JOBS` name the
   same jobs, so a check job missing from the script cannot be skipped everywhere
   unseen; then every job the script chose must succeed and an unchosen one may
-  be skipped.
-- `rehearse-release` runs on every push to `main`: `github-release`,
-  `crates-publish` and `alpine-apk` in dry-run mode (the last from a stand-in
-  tarball), so a packaging or changelog problem shows before a tag. Once the
-  current version's release exists, `aur-bin`, `brew-tap` and `scoop-bucket`
-  dry-run against it too; the bump commit's run, before its tag, skips them.
+  be skipped. The jobs the event chooses rather than the script (`preflight`,
+  `build`, `install-packages` and `rehearse-release`) are in its `needs` too,
+  outside that comparison but checked to be present, and must succeed wherever
+  they run: on every run but a pull request, and `rehearse-release` on `main`.
+  The publish jobs stay out of it.
+- `rehearse-release` runs on every push to `main` (and a manual run from it):
+  `github-release`, `crates-publish` and `alpine-apk` in dry-run mode (the last
+  from a stand-in tarball), so a packaging or changelog problem shows before a
+  tag. Once the current version's release exists, `aur-bin`, `brew-tap` and
+  `scoop-bucket` dry-run against it too; the bump commit's run, before its tag,
+  skips them.
 
 The publishable crates are the workspace's own, in dependency order from
 `cargo metadata`: a new library crate needs no list edited.
