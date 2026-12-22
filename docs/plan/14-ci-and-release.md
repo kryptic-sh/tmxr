@@ -18,19 +18,19 @@ queues for one each time. The shared `rust-checks` action (Phase 2b) runs most
 of them; the rest are steps after it, which run even when one of its checks
 failed.
 
-| Check        | Runs in                       | What                                                                              |
-| ------------ | ----------------------------- | --------------------------------------------------------------------------------- |
-| formatting   | `linux`                       | `cargo fmt --all -- --check`                                                      |
-| clippy       | `linux` / `windows` / `macos` | `cargo clippy --workspace --all-targets --locked --all-features -- -D warnings`   |
-| tests        | `linux` / `windows` / `macos` | `cargo nextest run --workspace --locked --all-features --no-fail-fast` + doctests |
-| pane holders | `linux` / `windows` / `macos` | the e2e tests again with `TMXR_E2E_PANE_HOLDERS=1`                                |
-| smoke        | `linux` / `windows` / `macos` | build, `tmxr --version`, `tmxr --help`                                            |
-| leak guard   | `linux` / `windows` / `macos` | the suite again with a sentinel home (below)                                      |
-| handoff      | `linux` / `windows` / `macos` | hjkl and nvim hand their edge to tmxr                                             |
-| access       | `linux` / `windows` / `macos` | the socket (Windows: the pipe) admits only named users                            |
-| machete      | `linux`                       | unused dependencies                                                               |
-| deny         | `linux`                       | `cargo deny --all-features check` (licenses, bans, sources, advisories)           |
-| audit        | `linux`                       | `cargo audit`                                                                     |
+| Check        | Runs in                       | What                                                                                                           |
+| ------------ | ----------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| formatting   | `linux`                       | `cargo fmt --all -- --check`                                                                                   |
+| clippy       | `linux` / `windows` / `macos` | `cargo clippy --workspace --all-targets --locked --all-features -- -D warnings`                                |
+| tests        | `linux` / `windows` / `macos` | `cargo nextest run --workspace --locked --all-features --no-fail-fast` + doctests                              |
+| pane holders | `linux` / `windows` / `macos` | the e2e tests again with `TMXR_E2E_PANE_HOLDERS=1`                                                             |
+| smoke        | `linux` / `windows` / `macos` | build, `tmxr --version`, `--help`, `--completions` for every shell, `--man`; on Windows, PowerShell's pipe too |
+| leak guard   | `linux` / `windows` / `macos` | the suite again with a sentinel home (below)                                                                   |
+| handoff      | `linux` / `windows` / `macos` | hjkl and nvim hand their edge to tmxr                                                                          |
+| access       | `linux` / `windows` / `macos` | the socket (Windows: the pipe) admits only named users                                                         |
+| machete      | `linux`                       | unused dependencies                                                                                            |
+| deny         | `linux`                       | `cargo deny --all-features check` (licenses, bans, sources, advisories)                                        |
+| audit        | `linux`                       | `cargo audit`                                                                                                  |
 
 `fuzz-replay`, `oracle` and `test-conpty` are jobs of their own. The last is the
 Windows suite on the bundled ConPTY: its files stay in `target/`, where every

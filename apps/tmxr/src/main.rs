@@ -40,12 +40,12 @@ struct Cli {
     #[arg(short = 'f', value_name = "FILE")]
     config: Option<PathBuf>,
 
-    /// Print shell completions to stdout and exit (for packaging).
-    #[arg(long, value_enum, value_name = "SHELL", hide = true)]
+    /// Print shell completions to stdout and exit.
+    #[arg(long, value_enum, value_name = "SHELL", exclusive = true)]
     completions: Option<CompletionShell>,
 
-    /// Print the man page (troff) to stdout and exit (for packaging).
-    #[arg(long, hide = true)]
+    /// Print the man page (troff) to stdout and exit.
+    #[arg(long, exclusive = true)]
     man: bool,
 
     /// Print FILE, a tmux.conf, as a tmxr config file and exit: its global
@@ -116,6 +116,13 @@ impl CompletionShell {
     }
 }
 
+/// `--man`: the man page, `tmxr.1`. tmxr's commands are not clap subcommands,
+/// so it is the only page.
+fn write_man(out: &mut dyn std::io::Write) -> std::io::Result<()> {
+    use clap::CommandFactory;
+    clap_mangen::Man::new(Cli::command()).render(out)
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     if let Some(shell) = cli.completions {
@@ -123,8 +130,7 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     if cli.man {
-        use clap::CommandFactory;
-        return match clap_mangen::Man::new(Cli::command()).render(&mut std::io::stdout()) {
+        return match write_man(&mut std::io::stdout()) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("tmxr: {e}");
@@ -236,6 +242,36 @@ mod cli_tests {
         let cli = Cli::parse_from(["tmxr", "new", "--man"]);
         assert!(!cli.man);
         assert_eq!(cli.command, ["new", "--man"]);
+    }
+
+    #[test]
+    fn man_page_is_roff_and_lists_the_packaging_flags() {
+        let mut out = Vec::new();
+        write_man(&mut out).unwrap();
+        let page = String::from_utf8(out).unwrap();
+        assert!(page.starts_with('.'), "not a roff page: {page}");
+        assert!(page.contains("\n.TH tmxr 1 "), "{page}");
+        // roff escapes each hyphen; a hidden flag is left out of the page.
+        assert!(page.contains(r"\-\-completions"), "{page}");
+        assert!(page.contains(r"\-\-man"), "{page}");
+    }
+
+    #[test]
+    fn packaging_flags_take_no_other_argument() {
+        for args in [
+            &["tmxr", "--completions", "bash", "--man"][..],
+            &["tmxr", "--man", "-L", "work"],
+            &["tmxr", "--man", "new"],
+            &["tmxr", "--completions", "bash", "kill-server"],
+            &["tmxr", "--import-tmux-conf", "tmux.conf", "--man"],
+        ] {
+            let err = Cli::try_parse_from(args).unwrap_err();
+            assert_eq!(
+                err.kind(),
+                clap::error::ErrorKind::ArgumentConflict,
+                "{args:?}"
+            );
+        }
     }
 
     #[test]

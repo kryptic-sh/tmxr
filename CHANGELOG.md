@@ -8,6 +8,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- `--completions` and `--man` are listed in `tmxr --help` and the man page, and
+  refuse any other argument, each other included, instead of silently ignoring
+  it. The `.deb`, `.rpm`, AUR, Alpine and Homebrew packages still install the
+  man page and the completions for bash, zsh and fish; Scoop only prints how to
+  enable PowerShell completions through `$PROFILE`.
 - The package description is now "Tmux-style terminal multiplexer for Linux,
   macOS and Windows" on crates.io (`tmxr-cli`), Scoop, Alpine and the `.deb` and
   `.rpm` packages, and that text followed by " (binary release)" on the AUR, all
