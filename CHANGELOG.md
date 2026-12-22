@@ -6,6 +6,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-12-23
+
+### Added
+
+- Every tmxr crate on crates.io now carries the MIT `LICENSE` file and lists
+  <https://www.kryptic.sh/projects/tmxr/> as its homepage.
+- The Alpine package names `mxaddict <mxaddict@kryptic.sh>` as its maintainer;
+  it named none before.
+
 ### Changed
 
 - `--completions` and `--man` are listed in `tmxr --help` and the man page, and
@@ -16,12 +25,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The package description is now "Tmux-style terminal multiplexer for Linux,
   macOS and Windows" on crates.io (`tmxr-cli`), Scoop, Alpine and the `.deb` and
   `.rpm` packages, and that text followed by " (binary release)" on the AUR, all
-  read from `Cargo.toml`. `tmxr --help` opens with the same text, in place of "A
-  tmux-style terminal multiplexer".
+  read from `Cargo.toml`. `tmxr --help` and the man page give the same text, in
+  place of "A tmux-style terminal multiplexer".
 - The AUR, Homebrew, Scoop and Alpine packages and the `.deb` and `.rpm`
   packages name <https://www.kryptic.sh/projects/tmxr/> as tmxr's homepage, in
-  place of the GitHub repository, and every crate on crates.io now lists it as
-  its homepage.
+  place of the GitHub repository.
 - The AUR package's maintainer changed from
   `kryptic.sh <hello at kryptic dot sh>` to `mxaddict <mxaddict@kryptic.sh>`,
   and the AUR repository's `LICENSE` is now the 0BSD license that Arch puts AUR
@@ -38,6 +46,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   silicon only (`depends_on arch: :arm64`). From this release on, macOS builds
   are Apple silicon only; on an Intel Mac, build from source with
   `cargo install --locked tmxr-cli`.
+
+### Fixed
+
+- **The `.deb` packages depend on `libc6 (>= 2.28)`, the glibc the binary
+  needs.** The amd64 package asked for 2.34, so apt refused it on Debian 10 and
+  11 and Ubuntu 20.04, and the arm64 package declared no dependency at all.
 
 ## [0.20.0] - 2026-12-17
 
@@ -2972,7 +2986,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   published to GitHub Releases with `.sha256` files, and shell completions and a
   man page from the hidden `tmxr --completions <shell>` and `tmxr --man`.
 
-[Unreleased]: https://github.com/kryptic-sh/tmxr/compare/v0.20.0...HEAD
+[Unreleased]: https://github.com/kryptic-sh/tmxr/compare/v0.21.0...HEAD
+[0.21.0]: https://github.com/kryptic-sh/tmxr/compare/v0.20.0...v0.21.0
 [0.20.0]: https://github.com/kryptic-sh/tmxr/compare/v0.19.0...v0.20.0
 [0.19.0]: https://github.com/kryptic-sh/tmxr/compare/v0.18.1...v0.19.0
 [0.18.1]: https://github.com/kryptic-sh/tmxr/compare/v0.18.0...v0.18.1
