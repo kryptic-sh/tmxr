@@ -172,7 +172,7 @@ wins over what tmxr reads from the process.
 # AUR (Arch Linux)
 yay -S tmxr-bin
 
-# Homebrew (macOS)
+# Homebrew (macOS, Apple silicon)
 brew install kryptic-sh/tap/tmxr
 
 # Scoop (Windows)
