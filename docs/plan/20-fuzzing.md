@@ -25,8 +25,8 @@ and the frame codec. They stay; fuzzing adds to them.
 - **`fuzz/regressions/<target>/`**: every input a fuzzer ever crashed on,
   minimized, committed with the fix.
 - **`fuzz/tests/replay.rs`**: runs every seed and regression through its
-  target's function, on stable, in CI's test job, so a fixed crash stays fixed
-  without a fuzzer.
+  target's function, on stable, in CI's `fuzz-replay` job, so a fixed crash
+  stays fixed without a fuzzer.
 - The grown corpus is not committed (it churns); CI keeps it in the Actions
   cache between runs.
 
@@ -100,7 +100,7 @@ too.
 - A crash fails the job and uploads the crashing input as an artifact; the fix
   commits the minimized input under `fuzz/regressions/<target>/`.
 - The run lengths are workflow variables, not numbers scattered through steps.
-- The replay test runs in the normal CI test job, on stable.
+- The replay test runs in `ci.yml`'s `fuzz-replay` job, on stable.
 
 ## Phases
 

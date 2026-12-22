@@ -1,14 +1,16 @@
 name: CI
 
-# fmt, clippy, tests and a smoke run on Linux, macOS and Windows, plus
-# dependency hygiene. Every run but a pull request also builds the release
-# binaries and packages and installs them in containers, and a push to main (or
-# a manual run from it) rehearses the release; a `v*` tag publishes it: the
-# GitHub Release with its notes and every archive and package, then crates.io
-# and the Alpine package, then the AUR, Homebrew and Scoop. The checks and the
-# release steps that have one are the shared actions of kryptic-sh/actions,
-# pinned by commit with the release in a trailing comment; see
-# docs/plan/14-ci-and-release.md.
+# The checks that run on every OS (clippy, tests, a smoke run and more) are one
+# job each for Linux, Windows and macOS, with formatting and dependency hygiene
+# in the Linux one; the fuzz replay, the suite on the bundled ConPTY and the
+# tmux oracle are jobs of their own. Every run but a pull request also builds
+# the release binaries and packages and installs them in containers, and a push
+# to main (or a manual run from it) rehearses the release; a `v*` tag publishes
+# it: the GitHub Release with its notes and every archive and package, then
+# crates.io and the Alpine package, then the AUR, Homebrew and Scoop. The checks
+# and the release steps that have one are the shared actions of
+# kryptic-sh/actions, pinned by commit with the release in a trailing comment;
+# see docs/plan/14-ci-and-release.md.
 
 on:
   pull_request:
@@ -40,11 +42,12 @@ concurrency:
     github.ref_type == 'branch') }}
 
 jobs:
-  # Which check jobs this run needs. A pull request runs the jobs whose
-  # inputs its changed files touch (.github/scripts/ci-scope.py has the
-  # rules, and the run summary lists every job with why it ran or skipped);
-  # every other event runs them all, so a tag is checked in full before
-  # tag-release-status reads the results.
+  # Which check jobs this run needs, and which of the steps in them that are
+  # chosen on their own. A pull request runs the jobs and steps whose inputs
+  # its changed files touch (.github/scripts/ci-scope.py has the rules, and
+  # the run summary lists every job with why it ran or skipped and the checks
+  # it left out); every other event runs them all, so a tag is checked in full
+  # before tag-release-status reads the results.
   changes:
     name: choose jobs
     runs-on: ubuntu-latest
@@ -69,157 +72,90 @@ jobs:
           echo "$run"
           echo "run=$run" >> "$GITHUB_OUTPUT"
 
-  fmt:
-    name: rustfmt
+  # The checks that run on every OS are one job per OS, because macOS runners
+  # are scarce and a job per check queues for one each time. `rust-checks` runs
+  # clippy, the build, the tests and the doc tests; the steps after it run even
+  # when one of those failed, each when `changes` chose it. Rustfmt,
+  # cargo-machete, cargo-deny and cargo-audit give the same verdict on every OS,
+  # so only this job runs them. cargo-audit fails only on vulnerabilities;
+  # unmaintained, unsound and yanked advisories are warnings. cargo-deny also
+  # fails on unmaintained and unsound direct dependencies.
+  #
+  # The steps that change the machine come last: the handoff puts programs on
+  # PATH, which the tests must not find, and the access check adds a user and
+  # runs a server with the real home, which the leak guard looks through.
+  linux:
+    name:
+      Linux (fmt, clippy, tests, machete, deny, audit, smoke, leak guard,
+      handoff, socket access)
     needs: [changes]
-    if: fromJSON(needs.changes.outputs.run)['fmt']
+    if: fromJSON(needs.changes.outputs.run).jobs['linux']
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: kryptic-sh/actions/rust-setup@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
+      # The leak guard looks for files newer than this in tmxr's directories under
+      # the real home. It is made before the first test run, not in the guard: a
+      # test that writes a file only when it is missing (a staged pane holder,
+      # say) would write it in `rust-checks` and nothing the second time.
+      - &leak-marker
+        name: Mark the start for the leak guard
+        shell: bash
+        run: touch "$RUNNER_TEMP/leak-marker"
+      - id: checks
+        uses: kryptic-sh/actions/rust-checks@65098181195a7b93a1ff7e4c8ce8c8332a4591e5 # v0.8.1
         with:
-          components: rustfmt
-          cache: 'false'
-      - run: cargo fmt --all --check
-
-  clippy:
-    name: clippy ${{ matrix.os }}
-    needs: [changes]
-    if: fromJSON(needs.changes.outputs.run)['clippy']
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions-rust-lang/setup-rust-toolchain@v2
-        with:
-          toolchain: stable
-          components: clippy
-          cache: false
-      - run: rustup update --no-self-update stable
-      - uses: Swatinem/rust-cache@v2
-      - run:
-          cargo clippy --workspace --all-targets --all-features --locked -- -D
-          warnings
-
-  machete:
-    name: cargo-machete (unused deps)
-    needs: [changes]
-    if: fromJSON(needs.changes.outputs.run)['machete']
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: kryptic-sh/actions/machete@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
-
-  deny:
-    name: cargo-deny
-    needs: [changes]
-    if: fromJSON(needs.changes.outputs.run)['deny']
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: kryptic-sh/actions/cargo-deny@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
-
-  audit:
-    name: cargo-audit
-    needs: [changes]
-    if: fromJSON(needs.changes.outputs.run)['audit']
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      # Fails only on vulnerabilities; unmaintained, unsound and yanked
-      # advisories are warnings. The deny job also fails on unmaintained and
-      # unsound direct dependencies.
-      - uses: kryptic-sh/actions/cargo-audit@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
-
-  test:
-    name: test ${{ matrix.os }}
-    needs: [changes]
-    if: fromJSON(needs.changes.outputs.run)['test']
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions-rust-lang/setup-rust-toolchain@v2
-        with:
-          toolchain: stable
-          cache: false
-      - run: rustup update --no-self-update stable
-      - uses: Swatinem/rust-cache@v2
-      - uses: taiki-e/install-action@nextest
-      - run:
-          cargo nextest run --workspace --all-features --locked --no-fail-fast
-          --no-tests=warn
-      - run: cargo test --workspace --doc --all-features --locked
-      - name: e2e with pane-holders enabled
+          all-features: 'true'
+          extra-clippy-args: --all-features
+          nextest-args: --no-fail-fast --no-tests=warn
+          cache-on-failure: 'false'
+          fmt: 'true'
+          machete: 'true'
+          deny: ${{ fromJSON(needs.changes.outputs.run).checks['deny'] }}
+          audit: ${{ fromJSON(needs.changes.outputs.run).checks['audit'] }}
+      - &pane-holders
+        name: e2e with pane-holders enabled
+        if: >-
+          !cancelled() && steps.checks.outputs.setup-ok == 'true' &&
+          fromJSON(needs.changes.outputs.run).checks['pane-holders']
         env:
           TMXR_E2E_PANE_HOLDERS: '1'
         run:
           cargo nextest run -p tmxr-cli --test e2e --all-features --locked
           --no-fail-fast --no-tests=warn
-
-  # The fuzz crate (fuzz/, its own workspace) on stable: formatted, lint
-  # clean, and every committed seed and regression input through its target,
-  # so a crash a fuzzer found stays fixed. The fuzzing is fuzz.yml.
-  fuzz-replay:
-    name: fuzz targets replay
-    needs: [changes]
-    if: fromJSON(needs.changes.outputs.run)['fuzz-replay']
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      # rust-setup caches the workspace root; this job's cache is the fuzz
-      # crate's own workspace, so it sets its own.
-      - uses: kryptic-sh/actions/rust-setup@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
-        with:
-          components: clippy,rustfmt
-          cache: 'false'
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: fuzz
-      - run: cargo fmt --manifest-path fuzz/Cargo.toml --all --check
-      - run:
-          cargo clippy --manifest-path fuzz/Cargo.toml --all-targets --locked --
-          -D warnings
-      - run: cargo test --manifest-path fuzz/Cargo.toml --locked
-
-  # No test may write the user's real state. The whole suite again, with
-  # $HOME and the XDG roots aimed at an empty sentinel directory: what a test
-  # writes to tmxr's places there (the XDG roots and their home-relative
-  # fallbacks) would have landed in a real home. Windows finds the home
-  # folder through the shell, not $HOME / USERPROFILE, so tmxr's directories
-  # under the real one are checked for new files too. Programs the tests run
-  # keep their own state there (PowerShell's under AppData), as cargo does.
-  leak-guard:
-    name: no test writes real user state ${{ matrix.os }}
-    needs: [changes]
-    if: fromJSON(needs.changes.outputs.run)['leak-guard']
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions-rust-lang/setup-rust-toolchain@v2
-        with:
-          toolchain: stable
-          cache: false
-      - run: rustup update --no-self-update stable
-      - uses: Swatinem/rust-cache@v2
-      # nextest, as the test job: it runs the PTY tests one at a time, and
-      # macOS runs out of pseudo-terminals when they all run at once.
-      - uses: taiki-e/install-action@nextest
-      - shell: bash
+      # Built with `-p`, as the release is, so with no other member's features.
+      # The handoff and access steps run target/debug/tmxr too, which the leak
+      # guard's build of the workspace may have written again by then.
+      - &smoke
+        name: Build tmxr and run it
+        if: >-
+          !cancelled() && steps.checks.outputs.setup-ok == 'true' &&
+          fromJSON(needs.changes.outputs.run).checks['smoke']
+        shell: bash
+        run: |
+          cargo build --locked -p tmxr-cli
+          cargo run --locked -p tmxr-cli -- --version
+          cargo run --locked -p tmxr-cli -- --help
+      # No test may write the user's real state. The whole suite again, with
+      # $HOME and the XDG roots aimed at an empty sentinel directory: what a
+      # test writes to tmxr's places there (the XDG roots and their
+      # home-relative fallbacks) would have landed in a real home. Windows
+      # finds the home folder through the shell, not $HOME / USERPROFILE, so
+      # tmxr's directories under the real one are checked too, for files newer
+      # than the marker: from this run or any step since the marker was made.
+      # Programs the tests run keep their own state there (PowerShell's under
+      # AppData), as cargo does. nextest, as in `rust-checks`: it runs the PTY
+      # tests one at a time, and macOS runs out of pseudo-terminals when they
+      # all run at once.
+      - &leak-guard
+        name: No test writes real user state
+        if: >-
+          !cancelled() && steps.checks.outputs.setup-ok == 'true' &&
+          fromJSON(needs.changes.outputs.run).checks['leak-guard']
+        shell: bash
         run: |
           set -euo pipefail
           sentinel=$(mktemp -d)
-          marker=$(mktemp)
+          marker="$RUNNER_TEMP/leak-marker"
           if command -v cygpath >/dev/null; then sentinel=$(cygpath -m "$sentinel"); fi
           # cargo and rustup find their own homes through $HOME: pin the real ones.
           export CARGO_HOME=${CARGO_HOME:-$HOME/.cargo} RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}
@@ -237,115 +173,193 @@ jobs:
             if [ -e "$real_home/$d" ]; then leaked+=$(find "$real_home/$d" -newer "$marker"); fi
           done
           if [ -n "$leaked" ]; then
-            echo "tests wrote outside their own directories:" >&2
+            echo "the tests or the smoke run wrote outside their own directories:" >&2
             echo "$leaked" >&2
             exit 1
           fi
           echo "leak guard: nothing written to the sentinel home or tmxr's real dirs"
           exit "$tests"
+      # Real programs in this commit's tmxr handing C-h/j/k/l over at their
+      # edge: hjkl, and nvim with tmxr-navigator.nvim, each at its release.
+      - &handoff-path
+        name: Put this tmxr on PATH
+        if: >-
+          !cancelled() && steps.checks.outputs.setup-ok == 'true' &&
+          fromJSON(needs.changes.outputs.run).checks['handoff']
+        shell: bash
+        run: echo "$GITHUB_WORKSPACE/target/debug" >> "$GITHUB_PATH"
+      - &handoff-nvim
+        name: Install nvim
+        id: nvim
+        if: >-
+          !cancelled() && steps.checks.outputs.setup-ok == 'true' &&
+          fromJSON(needs.changes.outputs.run).checks['handoff']
+        uses: rhysd/action-setup-vim@v1
+        with:
+          neovim: true
+          version: stable
+      - &handoff-navigator
+        name: Check out tmxr-navigator.nvim
+        id: navigator
+        if: >-
+          !cancelled() && steps.checks.outputs.setup-ok == 'true' &&
+          fromJSON(needs.changes.outputs.run).checks['handoff']
+        uses: actions/checkout@v7
+        with:
+          repository: kryptic-sh/tmxr-navigator.nvim
+          ref: v0.1.0
+          path: navigator
+      - &handoff-hjkl
+        name: Install hjkl
+        id: hjkl
+        if: >-
+          !cancelled() && steps.checks.outputs.setup-ok == 'true' &&
+          fromJSON(needs.changes.outputs.run).checks['handoff']
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HJKL_VERSION: v0.42.2
+        run: |
+          case "$RUNNER_OS" in
+            Linux) target=x86_64-unknown-linux-gnu ext=tar.gz ;;
+            macOS) target=aarch64-apple-darwin ext=tar.gz ;;
+            Windows) target=x86_64-pc-windows-msvc ext=zip ;;
+            *) echo "::error::no hjkl archive known for $RUNNER_OS"; exit 1 ;;
+          esac
+          dir="$RUNNER_TEMP/hjkl"
+          archive="hjkl-$HJKL_VERSION-$target.$ext"
+          gh release download "$HJKL_VERSION" -R kryptic-sh/hjkl -p "$archive" -D "$dir"
+          if [ "$ext" = zip ]; then
+            pwsh -NoProfile -Command "
+              Add-Type -AssemblyName System.IO.Compression.FileSystem
+              [IO.Compression.ZipFile]::ExtractToDirectory('$(cygpath -w "$dir/$archive")', '$(cygpath -w "$dir")')"
+          else
+            tar -xzf "$dir/$archive" -C "$dir"
+          fi
+          bin=$(find "$dir" -name 'hjkl' -type f -o -name 'hjkl.exe' -type f | head -1)
+          echo "$(dirname "$bin")" >> "$GITHUB_PATH"
+      # These two run when what they need was installed; an install that failed
+      # has failed the job already.
+      - &handoff-hjkl-test
+        name: hjkl hands its edge to tmxr
+        if: ${{ !cancelled() && steps.hjkl.outcome == 'success' }}
+        shell: bash
+        run: bash apps/tmxr/tests/handoff/hjkl.sh
+      - &handoff-nvim-test
+        name: nvim with tmxr-navigator.nvim hands its edge to tmxr
+        if: >-
+          !cancelled() && steps.nvim.outcome == 'success' &&
+          steps.navigator.outcome == 'success'
+        shell: bash
+        working-directory: navigator
+        run: bash tests/integration.sh
+      # Needs a second account, which only CI has. Not `shell: bash`: its
+      # pipefail would fail a pipe that `grep -q` closes early.
+      - &socket-acl
+        name: The socket admits only named users
+        if: >-
+          !cancelled() && steps.checks.outputs.setup-ok == 'true' &&
+          fromJSON(needs.changes.outputs.run).checks['socket-acl']
+        run: |
+          # -x: a failure names its command (one flaked on ubuntu without
+          # saying which).
+          set -eux
+          if [ "$(uname)" = Darwin ]; then
+            home=/Users/tmxrother
+            sudo sysadminctl -addUser tmxrother -home "$home" \
+              -password "tmxr-$(uuidgen)"
+            sudo createhomedir -c -u tmxrother >/dev/null
+          else
+            home=/home/tmxrother
+            sudo useradd --create-home tmxrother
+          fi
+          # A directory the other user can reach, as tmux asks for -S.
+          dir=$(mktemp -d /tmp/tmxr-acl.XXXXXX)
+          chmod 0755 "$dir"
+          cp target/debug/tmxr "$dir/tmxr"
+          chmod 0755 "$dir/tmxr"
+          other() {
+            sudo -u tmxrother env HOME="$home" "$dir/tmxr" "$@"
+          }
 
-  # The Windows suite again, with Microsoft's ConPTY beside tmxr.exe (as the
-  # release ships it) and beside every compiled workspace test binary, since
-  # bundled_conpty() checks beside current_exe() (the job above covers
-  # Windows' built-in ConPTY).
-  test-conpty:
-    name: test windows-latest, bundled ConPTY
+          # The default socket-access: the socket file itself refuses them.
+          "$dir/tmxr" -S "$dir/private" new-session -d -s owner
+          if other -S "$dir/private" ls 2>"$dir/err"; then
+            echo 'another user listed the sessions'; exit 1
+          fi
+          cat "$dir/err"
+          grep -qi 'permission denied' "$dir/err"
+          "$dir/tmxr" -S "$dir/private" kill-server
+
+          printf 'socket-access = "users"\n' > "$dir/users.toml"
+          sock="$dir/open"
+          "$dir/tmxr" -S "$sock" -f "$dir/users.toml" new-session -d -s owner
+          if other -S "$sock" ls; then
+            echo 'admitted before server-access named the user'; exit 1
+          fi
+          "$dir/tmxr" -S "$sock" server-access -r -a tmxrother
+          other -S "$sock" ls | grep -q '^owner:'
+          if other -S "$sock" kill-server 2>"$dir/err"; then
+            echo 'a read-only user ran kill-server'; exit 1
+          fi
+          grep -q 'read-only' "$dir/err"
+          "$dir/tmxr" -S "$sock" server-access -w tmxrother
+          other -S "$sock" rename-session -t owner renamed
+          "$dir/tmxr" -S "$sock" server-access -d tmxrother
+          if other -S "$sock" ls; then
+            echo 'admitted after server-access -d'; exit 1
+          fi
+          "$dir/tmxr" -S "$sock" kill-server
+
+  # The `linux` job's checks that depend on the OS, with the server's named pipe
+  # in place of its socket. The suite on the bundled ConPTY is `test-conpty`.
+  windows:
+    name: Windows (clippy, tests, smoke, leak guard, handoff, pipe access)
     needs: [changes]
-    if: fromJSON(needs.changes.outputs.run)['test-conpty']
+    if: fromJSON(needs.changes.outputs.run).jobs['windows']
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: actions-rust-lang/setup-rust-toolchain@v2
+      - *leak-marker
+      - id: checks
+        uses: kryptic-sh/actions/rust-checks@65098181195a7b93a1ff7e4c8ce8c8332a4591e5 # v0.8.1
         with:
-          toolchain: stable
-          cache: false
-      - run: rustup update --no-self-update stable
-      - uses: Swatinem/rust-cache@v2
-      - uses: taiki-e/install-action@nextest
-      - name: Fetch ConPTY into target/debug
-        shell: bash
-        run: bash pkg/windows/fetch-conpty.sh target/debug
-      - name: Build workspace test binaries
-        run: cargo nextest run --no-run --workspace --all-features --locked
-      - name: Place bundled ConPTY beside workspace test binaries
+          all-features: 'true'
+          extra-clippy-args: --all-features
+          nextest-args: --no-fail-fast --no-tests=warn
+          cache-on-failure: 'false'
+      - *pane-holders
+      - *smoke
+      - *leak-guard
+      - *handoff-path
+      # The Windows image dropped unzip (actions/runner-images#15504), and
+      # action-setup-vim runs `unzip -q <file>` in its target directory.
+      # Windows' own bsdtar reads zip, so a shim hands that call to it.
+      - name: Provide unzip on Windows
+        if: >-
+          !cancelled() && steps.checks.outputs.setup-ok == 'true' &&
+          fromJSON(needs.changes.outputs.run).checks['handoff']
         shell: bash
         run: |
-          set -euo pipefail
-          json=$(
-            cargo nextest list --list-type binaries-only --message-format json \
-              --workspace --all-features --locked
-          )
-          term_bins=$(
-            jq -r '.["rust-binaries"][] | select(.["binary-id"] == "tmxr-term" or (.["binary-id"] | startswith("tmxr-term::"))) | .["binary-path"]' <<< "$json"
-          )
-          if [ -z "${term_bins//[$'\r\n']/}" ]; then
-            echo "::error::no compiled tmxr-term test binaries found"
-            exit 1
-          fi
-          bins=$(jq -r '.["rust-binaries"][]["binary-path"]' <<< "$json")
-          dirs=$(
-            while IFS= read -r bin; do
-              bin=${bin%$'\r'}
-              [ -n "$bin" ] || continue
-              dirname "$(cygpath -u "$bin")"
-            done <<< "$bins" | sort -u
-          )
-          found=0
-          debug_dir=$(cd target/debug && pwd)
-          while IFS= read -r dir; do
-            [ -n "$dir" ] || continue
-            if [ "$(cd "$dir" && pwd)" != "$debug_dir" ]; then
-              cp target/debug/conpty.dll target/debug/OpenConsole.exe "$dir/"
-            fi
-            echo "Placed bundled ConPTY in $dir"
-            found=$((found + 1))
-          done <<< "$dirs"
-          if [ "$found" -eq 0 ]; then
-            echo "::error::no compiled workspace test binaries found"
-            exit 1
-          fi
-      - run:
-          cargo nextest run --workspace --all-features --locked --no-fail-fast
-          --no-tests=warn
-
-  smoke:
-    name: build + smoke ${{ matrix.os }}
-    needs: [changes]
-    if: fromJSON(needs.changes.outputs.run)['smoke']
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions-rust-lang/setup-rust-toolchain@v2
-        with:
-          toolchain: stable
-          cache: false
-      - run: rustup update --no-self-update stable
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo build --locked -p tmxr-cli
-      - run: cargo run --locked -p tmxr-cli -- --version
-      - run: cargo run --locked -p tmxr-cli -- --help
-
-  # The server's named pipe admits its owner and refuses other users (its
-  # DACL is owner + SYSTEM only). Needs a second account, which only CI has.
-  pipe-acl:
-    name: pipe admits only named users (windows)
-    needs: [changes]
-    if: fromJSON(needs.changes.outputs.run)['pipe-acl']
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions-rust-lang/setup-rust-toolchain@v2
-        with:
-          toolchain: stable
-          cache: false
-      - run: rustup update --no-self-update stable
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo build --locked -p tmxr-cli
-      - name: Connect as the owner and as another user
+          shim="$RUNNER_TEMP/unzip-shim"
+          mkdir -p "$shim"
+          cat > "$shim/unzip.cmd" <<'EOF'
+          @echo off
+          for %%a in (%*) do set "last=%%~a"
+          "%SystemRoot%\System32\tar.exe" -xf "%last%"
+          EOF
+          echo "$(cygpath -w "$shim")" >> "$GITHUB_PATH"
+      - *handoff-nvim
+      - *handoff-navigator
+      - *handoff-hjkl
+      - *handoff-hjkl-test
+      - *handoff-nvim-test
+      # The server's named pipe admits its owner and refuses other users (its
+      # DACL is owner + SYSTEM only). Needs a second account, which only CI has.
+      - name: The pipe admits only named users
+        if: >-
+          !cancelled() && steps.checks.outputs.setup-ok == 'true' &&
+          fromJSON(needs.changes.outputs.run).checks['pipe-acl']
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -410,15 +424,68 @@ jobs:
           & "$dir\tmxr.exe" -S $open kill-server
           net user $name /delete | Out-Null
 
-  socket-acl:
-    name: socket admits only named users (${{ matrix.os }})
+  # The `linux` job's checks that depend on the OS.
+  macos:
+    name: macOS (clippy, tests, smoke, leak guard, handoff, socket access)
     needs: [changes]
-    if: fromJSON(needs.changes.outputs.run)['socket-acl']
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
+    if: fromJSON(needs.changes.outputs.run).jobs['macos']
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - *leak-marker
+      - id: checks
+        uses: kryptic-sh/actions/rust-checks@65098181195a7b93a1ff7e4c8ce8c8332a4591e5 # v0.8.1
+        with:
+          all-features: 'true'
+          extra-clippy-args: --all-features
+          nextest-args: --no-fail-fast --no-tests=warn
+          cache-on-failure: 'false'
+      - *pane-holders
+      - *smoke
+      - *leak-guard
+      - *handoff-path
+      - *handoff-nvim
+      - *handoff-navigator
+      - *handoff-hjkl
+      - *handoff-hjkl-test
+      - *handoff-nvim-test
+      - *socket-acl
+
+  # The fuzz crate (fuzz/, its own workspace) on stable: formatted, lint
+  # clean, and every committed seed and regression input through its target,
+  # so a crash a fuzzer found stays fixed. The fuzzing is fuzz.yml.
+  fuzz-replay:
+    name: fuzz targets replay
+    needs: [changes]
+    if: fromJSON(needs.changes.outputs.run).jobs['fuzz-replay']
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # rust-setup caches the workspace root; this job's cache is the fuzz
+      # crate's own workspace, so it sets its own.
+      - uses: kryptic-sh/actions/rust-setup@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
+        with:
+          components: clippy,rustfmt
+          cache: 'false'
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: fuzz
+      - run: cargo fmt --manifest-path fuzz/Cargo.toml --all --check
+      - run:
+          cargo clippy --manifest-path fuzz/Cargo.toml --all-targets --locked --
+          -D warnings
+      - run: cargo test --manifest-path fuzz/Cargo.toml --locked
+
+  # The Windows suite again, with Microsoft's ConPTY beside tmxr.exe (as the
+  # release ships it) and beside every compiled workspace test binary, since
+  # bundled_conpty() checks beside current_exe(). A job of its own, not steps of
+  # `windows`, which covers Windows' built-in ConPTY: once the files are in
+  # target/, every later run there uses them.
+  test-conpty:
+    name: test windows-latest, bundled ConPTY
+    needs: [changes]
+    if: fromJSON(needs.changes.outputs.run).jobs['test-conpty']
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
       - uses: actions-rust-lang/setup-rust-toolchain@v2
@@ -427,142 +494,52 @@ jobs:
           cache: false
       - run: rustup update --no-self-update stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build --locked -p tmxr-cli
-      - name: Connect as the owner and as another user
-        run: |
-          # -x: a failure names its command (one flaked on ubuntu without
-          # saying which).
-          set -eux
-          if [ "$(uname)" = Darwin ]; then
-            home=/Users/tmxrother
-            sudo sysadminctl -addUser tmxrother -home "$home" \
-              -password "tmxr-$(uuidgen)"
-            sudo createhomedir -c -u tmxrother >/dev/null
-          else
-            home=/home/tmxrother
-            sudo useradd --create-home tmxrother
-          fi
-          # A directory the other user can reach, as tmux asks for -S.
-          dir=$(mktemp -d /tmp/tmxr-acl.XXXXXX)
-          chmod 0755 "$dir"
-          cp target/debug/tmxr "$dir/tmxr"
-          chmod 0755 "$dir/tmxr"
-          other() {
-            sudo -u tmxrother env HOME="$home" "$dir/tmxr" "$@"
-          }
-
-          # The default socket-access: the socket file itself refuses them.
-          "$dir/tmxr" -S "$dir/private" new-session -d -s owner
-          if other -S "$dir/private" ls 2>"$dir/err"; then
-            echo 'another user listed the sessions'; exit 1
-          fi
-          cat "$dir/err"
-          grep -qi 'permission denied' "$dir/err"
-          "$dir/tmxr" -S "$dir/private" kill-server
-
-          printf 'socket-access = "users"\n' > "$dir/users.toml"
-          sock="$dir/open"
-          "$dir/tmxr" -S "$sock" -f "$dir/users.toml" new-session -d -s owner
-          if other -S "$sock" ls; then
-            echo 'admitted before server-access named the user'; exit 1
-          fi
-          "$dir/tmxr" -S "$sock" server-access -r -a tmxrother
-          other -S "$sock" ls | grep -q '^owner:'
-          if other -S "$sock" kill-server 2>"$dir/err"; then
-            echo 'a read-only user ran kill-server'; exit 1
-          fi
-          grep -q 'read-only' "$dir/err"
-          "$dir/tmxr" -S "$sock" server-access -w tmxrother
-          other -S "$sock" rename-session -t owner renamed
-          "$dir/tmxr" -S "$sock" server-access -d tmxrother
-          if other -S "$sock" ls; then
-            echo 'admitted after server-access -d'; exit 1
-          fi
-          "$dir/tmxr" -S "$sock" kill-server
-
-  # Real programs in this commit's tmxr handing C-h/j/k/l over at their edge:
-  # hjkl, and nvim with tmxr-navigator.nvim, each at its release.
-  handoff:
-    name: hjkl and nvim hand off to tmxr (${{ matrix.os }})
-    needs: [changes]
-    if: fromJSON(needs.changes.outputs.run)['handoff']
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
-            archive: tar.gz
-          - os: macos-latest
-            target: aarch64-apple-darwin
-            archive: tar.gz
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-            archive: zip
-    env:
-      HJKL_VERSION: v0.42.2
-      NAVIGATOR_VERSION: v0.1.0
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/checkout@v7
-        with:
-          repository: kryptic-sh/tmxr-navigator.nvim
-          ref: ${{ env.NAVIGATOR_VERSION }}
-          path: navigator
-      - uses: actions-rust-lang/setup-rust-toolchain@v2
-        with:
-          toolchain: stable
-          cache: false
-      - run: rustup update --no-self-update stable
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo build --locked -p tmxr-cli
-      - name: Put this tmxr on PATH
+      - uses: taiki-e/install-action@nextest
+      - name: Fetch ConPTY into target/debug
         shell: bash
-        run: echo "$GITHUB_WORKSPACE/target/debug" >> "$GITHUB_PATH"
-      # The Windows image dropped unzip (actions/runner-images#15504), and
-      # action-setup-vim runs `unzip -q <file>` in its target directory.
-      # Windows' own bsdtar reads zip, so a shim hands that call to it.
-      - name: Provide unzip on Windows
-        if: runner.os == 'Windows'
+        run: bash pkg/windows/fetch-conpty.sh target/debug
+      - name: Build workspace test binaries
+        run: cargo nextest run --no-run --workspace --all-features --locked
+      - name: Place bundled ConPTY beside workspace test binaries
         shell: bash
         run: |
-          shim="$RUNNER_TEMP/unzip-shim"
-          mkdir -p "$shim"
-          cat > "$shim/unzip.cmd" <<'EOF'
-          @echo off
-          for %%a in (%*) do set "last=%%~a"
-          "%SystemRoot%\System32\tar.exe" -xf "%last%"
-          EOF
-          echo "$(cygpath -w "$shim")" >> "$GITHUB_PATH"
-      - uses: rhysd/action-setup-vim@v1
-        with:
-          neovim: true
-          version: stable
-      - name: Install hjkl
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          dir="$RUNNER_TEMP/hjkl"
-          archive="hjkl-$HJKL_VERSION-${{ matrix.target }}.${{ matrix.archive }}"
-          gh release download "$HJKL_VERSION" -R kryptic-sh/hjkl -p "$archive" -D "$dir"
-          if [ "${{ matrix.archive }}" = zip ]; then
-            pwsh -NoProfile -Command "
-              Add-Type -AssemblyName System.IO.Compression.FileSystem
-              [IO.Compression.ZipFile]::ExtractToDirectory('$(cygpath -w "$dir/$archive")', '$(cygpath -w "$dir")')"
-          else
-            tar -xzf "$dir/$archive" -C "$dir"
+          set -euo pipefail
+          json=$(
+            cargo nextest list --list-type binaries-only --message-format json \
+              --workspace --all-features --locked
+          )
+          term_bins=$(
+            jq -r '.["rust-binaries"][] | select(.["binary-id"] == "tmxr-term" or (.["binary-id"] | startswith("tmxr-term::"))) | .["binary-path"]' <<< "$json"
+          )
+          if [ -z "${term_bins//[$'\r\n']/}" ]; then
+            echo "::error::no compiled tmxr-term test binaries found"
+            exit 1
           fi
-          bin=$(find "$dir" -name 'hjkl' -type f -o -name 'hjkl.exe' -type f | head -1)
-          echo "$(dirname "$bin")" >> "$GITHUB_PATH"
-      - name: hjkl hands its edge to tmxr
-        shell: bash
-        run: bash apps/tmxr/tests/handoff/hjkl.sh
-      - name: nvim with tmxr-navigator.nvim hands its edge to tmxr
-        shell: bash
-        working-directory: navigator
-        run: bash tests/integration.sh
+          bins=$(jq -r '.["rust-binaries"][]["binary-path"]' <<< "$json")
+          dirs=$(
+            while IFS= read -r bin; do
+              bin=${bin%$'\r'}
+              [ -n "$bin" ] || continue
+              dirname "$(cygpath -u "$bin")"
+            done <<< "$bins" | sort -u
+          )
+          found=0
+          debug_dir=$(cd target/debug && pwd)
+          while IFS= read -r dir; do
+            [ -n "$dir" ] || continue
+            if [ "$(cd "$dir" && pwd)" != "$debug_dir" ]; then
+              cp target/debug/conpty.dll target/debug/OpenConsole.exe "$dir/"
+            fi
+            echo "Placed bundled ConPTY in $dir"
+            found=$((found + 1))
+          done <<< "$dirs"
+          if [ "$found" -eq 0 ]; then
+            echo "::error::no compiled workspace test binaries found"
+            exit 1
+          fi
+      - run:
+          cargo nextest run --workspace --all-features --locked --no-fail-fast
+          --no-tests=warn
 
   # tmxr against tmux itself (crates/tmxr-compat-oracle): the same steps in
   # both, compared. The corpus is measured against one tmux, built here from
@@ -570,7 +547,7 @@ jobs:
   oracle:
     name: tmux compatibility oracle
     needs: [changes]
-    if: fromJSON(needs.changes.outputs.run)['oracle']
+    if: fromJSON(needs.changes.outputs.run).jobs['oracle']
     runs-on: ubuntu-latest
     env:
       TMUX_VERSION: '3.8'
@@ -614,19 +591,11 @@ jobs:
     needs:
       [
         changes,
-        fmt,
-        clippy,
-        machete,
-        deny,
-        audit,
-        test,
+        linux,
+        windows,
+        macos,
         fuzz-replay,
-        leak-guard,
         test-conpty,
-        smoke,
-        pipe-acl,
-        socket-acl,
-        handoff,
         oracle,
         preflight,
         build,
@@ -649,7 +618,7 @@ jobs:
           event_gated = {"preflight", "build", "install-packages", "rehearse-release"}
           needs = json.loads(os.environ["NEEDS"])
           needs.pop("changes")
-          run = json.loads(os.environ["RUN"])
+          run = json.loads(os.environ["RUN"])["jobs"]
           missing = sorted(event_gated - set(needs))
           if missing:
               sys.exit(f"ci-result's needs lack the event-gated jobs: {missing}")
@@ -713,24 +682,7 @@ jobs:
   # release going public.
   build:
     name: Build ${{ matrix.target }} (dry run; publishes on v* tags)
-    needs:
-      [
-        preflight,
-        fmt,
-        clippy,
-        machete,
-        deny,
-        audit,
-        test,
-        fuzz-replay,
-        leak-guard,
-        test-conpty,
-        smoke,
-        pipe-acl,
-        socket-acl,
-        handoff,
-        oracle,
-      ]
+    needs: [preflight, linux, windows, macos, fuzz-replay, test-conpty, oracle]
     if: github.event_name != 'pull_request'
     runs-on: ${{ matrix.os }}
     permissions:
@@ -1041,19 +993,11 @@ jobs:
     name: Publish to crates.io
     needs:
       [
-        fmt,
-        clippy,
-        machete,
-        deny,
-        audit,
-        test,
+        linux,
+        windows,
+        macos,
         fuzz-replay,
-        leak-guard,
         test-conpty,
-        smoke,
-        pipe-acl,
-        socket-acl,
-        handoff,
         oracle,
         build,
         github-release,
@@ -1216,7 +1160,7 @@ jobs:
   rehearse-release:
     name: Rehearse the release (dry run; publishes on v* tags)
     if: github.ref == 'refs/heads/main'
-    needs: [fmt, clippy, test, deny]
+    needs: [linux, windows, macos]
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -1326,19 +1270,11 @@ jobs:
     needs:
       [
         preflight,
-        fmt,
-        clippy,
-        machete,
-        deny,
-        audit,
-        test,
+        linux,
+        windows,
+        macos,
         fuzz-replay,
-        leak-guard,
         test-conpty,
-        smoke,
-        pipe-acl,
-        socket-acl,
-        handoff,
         oracle,
         build,
         install-packages,

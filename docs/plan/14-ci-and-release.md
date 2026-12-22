@@ -12,30 +12,46 @@ packaging channels they ship; hrdr's set is the superset for a CLI app.
 Checks only, no deploy steps. `.github/workflows/ci.yml`, triggered on
 `pull_request`, `push` to `main` and `v*` tags, and `workflow_dispatch`:
 
-| Job       | Runs on                  | What                                                                                                                    |
-| --------- | ------------------------ | ----------------------------------------------------------------------------------------------------------------------- |
-| `fmt`     | ubuntu                   | `cargo fmt --all --check`                                                                                               |
-| `clippy`  | ubuntu / macos / windows | `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`                                         |
-| `test`    | ubuntu / macos / windows | `cargo nextest run --workspace --all-features --locked --no-fail-fast` + doctests                                       |
-| `smoke`   | ubuntu / macos / windows | build, `tmxr --version`, `tmxr --help`; later, the e2e "client attaches in a real pty" test against the release profile |
-| `machete` | ubuntu                   | unused dependencies                                                                                                     |
-| `deny`    | ubuntu                   | `cargo deny --all-features check` (licenses, bans, sources, advisories)                                                 |
-| `audit`   | ubuntu                   | `cargo audit`                                                                                                           |
+Every check that runs on more than one OS is a step of one job per OS (`linux`,
+`windows` and `macos`), because macOS runners are scarce and a job per check
+queues for one each time. The shared `rust-checks` action (Phase 2b) runs most
+of them; the rest are steps after it, which run even when one of its checks
+failed.
 
-`leak-guard` (ubuntu / macos / windows, after hrdr's) runs the suite again with
-`$HOME` and the XDG roots aimed at an empty sentinel directory, and fails if a
-test wrote to tmxr's places there or to tmxr's directories under the real home
-(Windows finds the home folder through the shell, not `$HOME`). Every e2e test
-still sets `TMXR_TMPDIR` and the XDG roots to its own temp directory; the guard
-is what catches one that does not.
+| Check        | Runs in                       | What                                                                              |
+| ------------ | ----------------------------- | --------------------------------------------------------------------------------- |
+| formatting   | `linux`                       | `cargo fmt --all -- --check`                                                      |
+| clippy       | `linux` / `windows` / `macos` | `cargo clippy --workspace --all-targets --locked --all-features -- -D warnings`   |
+| tests        | `linux` / `windows` / `macos` | `cargo nextest run --workspace --locked --all-features --no-fail-fast` + doctests |
+| pane holders | `linux` / `windows` / `macos` | the e2e tests again with `TMXR_E2E_PANE_HOLDERS=1`                                |
+| smoke        | `linux` / `windows` / `macos` | build, `tmxr --version`, `tmxr --help`                                            |
+| leak guard   | `linux` / `windows` / `macos` | the suite again with a sentinel home (below)                                      |
+| handoff      | `linux` / `windows` / `macos` | hjkl and nvim hand their edge to tmxr                                             |
+| access       | `linux` / `windows` / `macos` | the socket (Windows: the pipe) admits only named users                            |
+| machete      | `linux`                       | unused dependencies                                                               |
+| deny         | `linux`                       | `cargo deny --all-features check` (licenses, bans, sources, advisories)           |
+| audit        | `linux`                       | `cargo audit`                                                                     |
+
+`fuzz-replay`, `oracle` and `test-conpty` are jobs of their own. The last is the
+Windows suite on the bundled ConPTY: its files stay in `target/`, where every
+later run would use them, so it cannot share a job with the built-in ConPTY's.
+
+The leak guard (after hrdr's) runs the suite again with `$HOME` and the XDG
+roots aimed at an empty sentinel directory, and fails if a test wrote to tmxr's
+places there or to tmxr's directories under the real home (Windows finds the
+home folder through the shell, not `$HOME`). Every e2e test still sets
+`TMXR_TMPDIR` and the XDG roots to its own temp directory; the guard is what
+catches one that does not. The handoff and access steps come after it, because
+they change the machine (programs on `PATH`, a second user, a server with the
+real home).
 
 Conventions carried over from hrdr: `RUSTFLAGS=-D warnings`,
 `CARGO_TERM_COLOR=always`, `FORCE_JAVASCRIPT_ACTIONS_TO_NODE24`, a concurrency
 group cancelling a superseded pull request or branch push run (never a tag or
-manual run), `fail-fast: false` matrices, `actions/checkout@v7`,
-`actions-rust-lang/setup-rust-toolchain` with `toolchain: stable` +
-`rustup update`, `Swatinem/rust-cache@v2`, `taiki-e/install-action` for nextest
-(machete, deny and audit are now the shared actions of Phase 2b).
+manual run), `fail-fast: false` matrices, `actions/checkout@v7`, and, in the
+jobs not on a shared action (Phase 2b), `actions-rust-lang/setup-rust-toolchain`
+with `toolchain: stable` + `rustup update`, `Swatinem/rust-cache@v2` and
+`taiki-e/install-action` for nextest.
 
 Also: `.github/workflows/cron.yml` (Monday 06:00 UTC `cargo deny` — the sibling
 repos' schedule), `.github/dependabot.yml` (the standard cargo + actions form),
@@ -67,10 +83,11 @@ The checks and the release now call the shared composite actions of
 with the release in a trailing `# vX.Y.Z` comment (Dependabot's `github-actions`
 ecosystem bumps both), following that repo's migration plan:
 
-- Checks: `cargo-deny`, `cargo-audit` and `machete` replace the hand-run tools;
-  `rust-setup` replaces the toolchain steps on the Linux-only jobs (`fmt`,
-  `fuzz-replay`, `oracle`, and the release jobs). The matrix jobs that include
-  macOS or Windows keep `setup-rust-toolchain` until `rust-setup` supports them.
+- Checks: `rust-checks` sets up the toolchain, the cache and the tools of the
+  `linux`, `windows` and `macos` jobs and runs their standard checks; the weekly
+  `cron.yml` calls `cargo-deny`. `rust-setup` replaces the toolchain steps of
+  the other Linux-only jobs (`fuzz-replay`, `oracle` and the release jobs).
+  `build` and `test-conpty` keep `setup-rust-toolchain`.
 - Verdicts: `ci-verdict` is `CI result` (every chosen job succeeds, an unchosen
   one may be skipped, `changes` must succeed) and `tag-release status` (every
   job succeeds on a tag, only `alpine`, `aur-bin`, `brew-tap` and `scoop-bucket`
@@ -100,12 +117,13 @@ ecosystem bumps both), following that repo's migration plan:
   check the repository out first.
 - `ci-result` first checks that its `needs` and `ci-scope.py`'s `JOBS` name the
   same jobs, so a check job missing from the script cannot be skipped everywhere
-  unseen; then every job the script chose must succeed and an unchosen one may
-  be skipped. The jobs the event chooses rather than the script (`preflight`,
-  `build`, `install-packages` and `rehearse-release`) are in its `needs` too,
-  outside that comparison but checked to be present, and must succeed wherever
-  they run: on every run but a pull request, and `rehearse-release` on `main`.
-  The publish jobs stay out of it.
+  unseen (the script's self-test does the same for the checks it chooses inside
+  each per-OS job); then every job the script chose must succeed and an unchosen
+  one may be skipped. The jobs the event chooses rather than the script
+  (`preflight`, `build`, `install-packages` and `rehearse-release`) are in its
+  `needs` too, outside that comparison but checked to be present, and must
+  succeed wherever they run: on every run but a pull request, and
+  `rehearse-release` on `main`. The publish jobs stay out of it.
 - `rehearse-release` runs on every push to `main` (and a manual run from it):
   `github-release`, `crates-publish` and `alpine-apk` in dry-run mode (the last
   from a stand-in tarball), so a packaging or changelog problem shows before a

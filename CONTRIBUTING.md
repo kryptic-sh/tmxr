@@ -38,10 +38,11 @@ CI runs the same on Linux, macOS and Windows, plus `cargo nextest`,
 local run does not cover the others — CI does.
 
 A pull request runs only the CI jobs whose inputs it changes: a docs-only change
-runs no check job at all, a crate change runs the jobs that build that crate and
-the crates depending on it, and a change to `.github/`, the lockfile or the
-toolchain runs everything. `.github/scripts/ci-scope.py` has the rules, each
-run's summary says why every job ran or skipped, and `CI result` is the one
+runs no check job at all, a crate change runs the jobs, and the steps of the
+Linux, Windows and macOS jobs, that build that crate and the crates depending on
+it, and a change to `.github/`, the lockfile or the toolchain runs everything.
+`.github/scripts/ci-scope.py` has the rules, each run's summary says why every
+job ran or skipped and which checks it left out, and `CI result` is the one
 check that sums them up. Pushes to `main`, release tags and manual runs always
 run every job.
 

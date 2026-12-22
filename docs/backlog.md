@@ -57,10 +57,11 @@ table. What has been verified, and how:
   can be run here too: WSL Ubuntu has cargo and tmux 3.6 (a clone in WSL's own
   filesystem builds fast); `detach_client_p_hangs_up_the_clients_parent` was
   shown to fail there with `hang_up_parent` doing nothing (2026-10-16).
-- **The server's pipe refuses other Windows users**: CI's `pipe-acl` job makes a
-  second local account, whose `tmxr ls` on the owner's pipe fails with
-  `Access is denied. (os error 5)` while the owner's succeeds. Shown to go red
-  (2026-10-09) with Everyone added to the DACL.
+- **The server's pipe refuses other Windows users**: CI's pipe access step
+  (`pipe-acl`, in the `windows` job) makes a second local account, whose
+  `tmxr ls` on the owner's pipe fails with `Access is denied. (os error 5)`
+  while the owner's succeeds. Shown to go red (2026-10-09) with Everyone added
+  to the DACL.
 
 ## Bugs found by review (2026-10-29)
 
@@ -586,7 +587,7 @@ plan 18 sections here.
   toolchain). Kept: if cargo is ever missing, every check job is skipped and
   `tag-release-status` turns red, so it cannot pass silently. Running the
   workspace case only on pull requests would remove the dependency on tags.
-- **The handoff job's "Provide unzip on Windows" step is a workaround**
+- **The `windows` job's "Provide unzip on Windows" step is a workaround**
   (2026-12-12). The `windows-latest` image dropped `unzip`
   (actions/runner-images#15504, open), and `rhysd/action-setup-vim` runs it to
   unpack Neovim, so the step puts an `unzip.cmd` shim in front of `PATH` that
@@ -603,15 +604,11 @@ plan 18 sections here.
   channels against a new version is the real one. Between cuts they do run: main
   run 49179356546 dry-ran all three against v0.18.1, with `aur-bin`'s Arch
   container and `brew style` (through `brew-tap`'s Linuxbrew fallback) green.
-- **`rust-setup` is used on the Linux-only jobs only** (`fmt`, `fuzz-replay`,
-  `oracle`, `publish-crates`, `rehearse-release`). The matrix jobs that include
-  macOS or Windows (`clippy`, `test`, `leak-guard`, `smoke`, `socket-acl`,
-  `handoff`, `build`) and the Windows-only ones (`test-conpty`, `pipe-acl`) keep
+- **`build` and `test-conpty` still set the toolchain up by hand**, with
   `actions-rust-lang/setup-rust-toolchain`, `rustup update` and `rust-cache`:
-  the action's README says Linux runners only, and its `resolve-toolchain.sh`
-  hands a POSIX-style directory (`/d/a/...`) to `setup-rust-toolchain` on
-  Windows, unverified there. Move them once kryptic-sh/actions supports macOS
-  and Windows.
+  they include macOS or Windows, which `rust-setup` did not support when the
+  Linux-only jobs moved to it. Its self-test now covers `windows-latest`, and
+  `rust-checks`, whose setup is the same, macOS too, so they can move.
 - **`tag-release-status` runs only on a `push` of a tag** (pre-existing), so a
   release re-run by a `workflow_dispatch` from a tag gets no verdict job. Fix:
   drop the `github.event_name == 'push'` test from its `if`, once the
@@ -903,9 +900,9 @@ plan 18 sections here.
   could pass for the pane's child. Children created before the pane's process
   are now skipped (`pick_child`, unit-tested). Not confirmed as this failure's
   cause; if it recurs, log which process `current_dir` read.
-- **`server-access` coverage**: a second user is exercised by CI on Windows
-  (`pipe-acl`), Linux and macOS (`socket-acl`), each shown to fail with
-  admission broken. `socket-access` is read at start only (see
+- **`server-access` coverage**: a second user is exercised by CI's `pipe-acl`
+  step on Windows and its `socket-acl` step on Linux and macOS, each shown to
+  fail with admission broken. `socket-access` is read at start only (see
   plan/03-protocol.md for why the pipe cannot change). A Windows peer is
   identified through its process, so a client whose process exits between
   connecting and being checked is refused. A label's socket on Unix sits in
@@ -1249,12 +1246,12 @@ plan 18 sections here.
 - **Handoffs to tmxr** at a program's edge: hjkl 0.42.2 (its `App::nav_step`,
   unit-tested in hjkl's suite) and nvim with
   [tmxr-navigator.nvim](https://github.com/kryptic-sh/tmxr-navigator.nvim)
-  (tested in its own CI against a tmxr release). tmxr's CI job `handoff` runs
-  both against the commit under test on Linux, macOS and Windows:
-  `apps/tmxr/tests/handoff/hjkl.sh` and the plugin's `tests/integration.sh`, at
-  the releases pinned in the job (`HJKL_VERSION`, `NAVIGATOR_VERSION`). The hjkl
-  script fails with hjkl 0.42.1, which has no handoff (checked on Windows,
-  2026-10-11).
+  (tested in its own CI against a tmxr release). tmxr's CI runs both against the
+  commit under test in its `linux`, `macos` and `windows` jobs (the `handoff`
+  steps): `apps/tmxr/tests/handoff/hjkl.sh` and the plugin's
+  `tests/integration.sh`, at the releases pinned in those steps (`HJKL_VERSION`
+  and the plugin checkout's `ref`). The hjkl script fails with hjkl 0.42.1,
+  which has no handoff (checked on Windows, 2026-10-11).
 - **The outer terminal's title** (`set-titles`, `render::title`): on by default,
   where tmux's is off, with a `set-titles-string` that takes the program's
   title, else `#S:#W` (asked for 2026-10-18). "The program set no title" is read
