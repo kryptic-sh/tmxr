@@ -20,8 +20,8 @@ completions = true # `tmxr --completions bash|zsh|fish`
 man = true # `tmxr --man`
 
 # The glibc the linux-gnu release binaries are built against: the
-# `zigbuild_target` of the build matrix in .github/workflows/ci.yml. Keep the
-# two the same.
+# `zigbuild_target` of the build matrix in .github/workflows/ci.yml. Keep it,
+# this list and `depends` in [package.metadata.deb] below the same.
 [package.metadata.kryptic.aur]
 depends = ["glibc>=2.28"]
 
@@ -32,6 +32,10 @@ notes = "Enable PowerShell completions: add 'tmxr --completions powershell | Out
 # the summary line is `description`: this is only what follows it.
 [package.metadata.deb]
 name = "tmxr"
+# Set by hand, to the glibc above: cargo-deb's own list comes from the build
+# host's libraries, which asks for a newer glibc than the binary needs, and is
+# empty for the cross-built aarch64 binary.
+depends = "libc6 (>= 2.28)"
 extended-description = "It has tmux's commands and key bindings, a client/server design, session save and restore, and a vi copy mode."
 section = "utils"
 priority = "optional"
