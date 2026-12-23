@@ -3,53 +3,42 @@
 Work raised and not finished, decisions still open, and gaps in what has been
 verified. Delete an entry when it ships; `git log` keeps the history.
 
-## Write a refactor plan: file sizes, seams and names (asked by the owner, 2026-12-23)
+## Bugs found while planning the refactor (2026-12-23)
 
-`AGENTS.md` now carries the org-wide rules on file size, seams, splitting and
-naming. Write the plan that brings this repo in line with them, as
-`docs/plan/NN-file-splits.md`, listed in `docs/plan/00-index.md`. No split
-starts before the plan is reviewed.
+Found by reading the code; none has been run.
 
-Past the limits (over 1,500 production or 3,000 test lines), measured at
-`5840a50` with inline `#[cfg(test)]` modules counted as tests:
+- **A style item with a non-ASCII character panics the server, under the default
+  options.** `format_draw.rs` `runs` slices whatever stands between `#[` and `]`
+  at byte 6 to look for `range=`, and `#[aaaaa€]` has no character boundary
+  there. In every release from v0.10.0. Text nobody checked reaches it: a
+  program's name (`/proc/<pid>/comm`) through `automatic-rename` to `#W`, with
+  no key pressed; a directory's name through the session name to `#S`, on
+  attach; a pane title, a remote shell's included, at `prefix i`, and at once
+  with `pane-border-status` on or `status 2`. The server has no `catch_unwind`,
+  so every session goes with it. It can repeat after a restart:
+  `sync_live_state` saves the bad name before `render_all` draws it, and
+  resurrect restores titles and names. Fix and tests: slice 1 of
+  [plan 22](plan/22-refactor.md), its own patch release.
+- **Copy mode looks its links up in the live table.** `CopyMode::lines` keeps
+  bare link numbers, looked up in `render.rs`, `mouse_hyperlink` and
+  `copy_cursor_hyperlink`. `copy-mode -s` and view mode take their lines from
+  another screen and look the numbers up in this pane's table: a bug today.
+  `vt1k` 0.3.0 also reuses numbers, which `vt1k = "0.2.2"` does not accept, so
+  the links must be copied in before that upgrade. Slices 2 and 3 of plan 22.
+- **Some server options take any value.** `set-option` checks `rgb-colour` and
+  `extended-keys-format` but copies `set-clipboard` and `extended-keys` as
+  given, and the config file checks none of the four (each is a `String` in
+  `Config`). A wrong `set-clipboard` then acts as `external`, and a wrong
+  `extended-keys` as `off`, without a word; tmux answers `unknown value`. Slice
+  65 of plan 22 makes them enums, or fix it sooner by itself.
 
-| File                                   | Production | Tests |
-| -------------------------------------- | ---------- | ----- |
-| `crates/tmxr-server/src/server/mod.rs` | 1,937      | 103   |
-| `crates/tmxr-server/src/render.rs`     | 1,813      | 395   |
-| `crates/tmxr-command/src/format.rs`    | 1,742      | 533   |
-| `crates/tmxr-server/src/pane_io.rs`    | 1,636      | 615   |
-| `crates/tmxr-server/src/copy/mod.rs`   | 1,518      | 0     |
+## The holder's fuzz target tests a model (2026-12-23)
 
-Between 1,000 and 1,500 production lines, to check for a second responsibility:
-`apps/tmxr/src/holder.rs` (1,455), `crates/tmxr-config/src/lib.rs` (1,416),
-`crates/tmxr-server/src/vars.rs` (1,267),
-`crates/tmxr-server/src/server/panes.rs` (1,263),
-`crates/tmxr-term/src/emulator.rs` (1,215),
-`crates/tmxr-server/src/state_file.rs` (1,212),
-`crates/tmxr-server/src/cmds/pane.rs` (1,003).
-
-The plan needs:
-
-- **Seams.** Read each file whole and list its responsibilities; name each new
-  module for what it owns. The line counts say where to look, not where to cut.
-- **Long functions** that need cutting at their steps, whatever their file's
-  size (not measured yet).
-- **Names** that break the naming rules, listed from a read of the config keys,
-  environment variables, CLI flags, constants, tests and modules (not checked in
-  full). tmux's names, and kebab-case config keys, stay. To rename, each as a
-  commit of its own before 1.0: the compat oracle's `ORACLE_PANE`,
-  `ORACLE_REQUIRE_TMUX` and `TMUX_BIN`, which lack the `TMXR_` prefix.
-- **What a move breaks here:** the `vars.rs` test
-  `names_lists_every_variable_in_order` reads `vars.rs` with `include_str!` and
-  finds `fn get`. The filters in `.config/nextest.toml` match
-  `test(/console_tests/)`, `binary(e2e)` and `binary(holder_poc)` by name, so a
-  rename silently drops the one-at-a-time rule. Reordering fields or variants of
-  a serialized type changes its format (`PROTOCOL_VERSION`,
-  `HOLDER_PROTOCOL_VERSION`, `SNAPSHOT_VERSION`, `STATE_VERSION`).
-- **Order:** one slice per file, set against the other open plans and branches
-  that touch the same files ([plan 19](plan/19-pane-holders.md) works in
-  `pane_io.rs` and `holder.rs`).
+`HolderSession` (`tmxr-proto` `holder_state.rs`) is used only by the fuzz target
+`holder_session` and its own tests. The shipped holder
+(`apps/tmxr/src/holder.rs`) shares `OutputRing` with it and nothing else. For
+plan 20 phase 4: make the holder drive `HolderSession` (recommended, with its
+own design and review), or delete the model and fuzz the holder's handling.
 
 ## Resurrect: confirm restarting previous pane command (2026-12-18)
 
