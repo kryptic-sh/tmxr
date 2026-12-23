@@ -2,10 +2,9 @@
 
 ## Status
 
-Planned, 2026-12-23, asked for by the owner. Slice 1 is approved and in progress
-on `fix/style-item-panic`, to ship as 0.21.1: it fixes a crash that the default
-options reach. No other slice starts until the plan is reviewed and the owner
-says to start.
+Planned, 2026-12-23, asked for by the owner. Slice 1, the fix for a crash that
+the default options reach, is done and ships as 0.21.1. No other slice starts
+until the plan is reviewed and the owner says to start.
 
 The rules are the organisation block of `AGENTS.md` and its "This project"
 section, which wins where they differ.
@@ -199,7 +198,7 @@ compile error. Only test names under three words were checked.
 
 ## Slices
 
-One commit each, one coder and one review each. Two fixes and the `vt1k` upgrade
+One commit each, one coder and one review each. One fix and the `vt1k` upgrade
 come first, then what plan 19 phase 7 would otherwise collide with. The rest
 waits until phase 7 ends: the commit that turns `pane-holders` on by default is
 on `main`, or the owner decides to leave it off. It runs in three phases, moves,
@@ -213,16 +212,6 @@ test. Private items get `pub(super)`, not `pub(crate)`, where that is enough.
 
 ### Fixes first
 
-1. **The style-item panic**, as 0.21.1, before any move and before plan 19
-   phase 7. `format_draw::runs` uses
-   `item.get(..6).is_some_and(|k| k.eq_ignore_ascii_case("range="))`, keeping
-   its `item.len() > 6` test so that a bare `range=` does what it did. One test
-   through `format_draw::draw` for each route's format: `window-format` (`#W`),
-   the session name in `status-right` (`#S`, through `@status_session`), the
-   default `display-message` text and `pane-border-format` (`#{pane_title}`),
-   and the `status 2` pane line (`#T`). Each is seen to panic first. The fuzz
-   target `styles` also calls `format_draw::draw`; `fuzz/` gains `ratatui`,
-   which the server already depends on, for the buffer.
 2. **Copy mode keeps its own links.** `CopyMode::lines` holds bare numbers that
    `render.rs`, `mouse_hyperlink` and `copy_cursor_hyperlink` look up in the
    pane's live table, so `copy-mode -s` and view mode, whose lines come from
@@ -439,8 +428,8 @@ bump; that is expected between releases.
 ## Order against other plans and open branches
 
 - **Plan 19 phase 7** (measure, then turn `pane-holders` on) works in
-  `pane_io.rs` and the holder. Slices 1, 2 and 4 to 13 come before it, so its
-  fixes land in the split files. Its two builds must not straddle a slice.
+  `pane_io.rs` and the holder. Slices 2 and 4 to 13 come before it, so its fixes
+  land in the split files. Its two builds must not straddle a slice.
 - **`vt1k`**: slice 2, then slice 3 once 0.3.0 is out. `park/alt-screen-fixes`
   changes `Emulator::snapshot`: slice 23 comes before it or after it, not beside
   it.
@@ -448,7 +437,7 @@ bump; that is expected between releases.
 - **Plan 20 phase 4** takes the holder's state machine (see Left alone).
 - **Backlog, picker restyle and preview size**: `draw_picker` and
   `window_client_size`. Do slices 17 and 25 first.
-- Slice 1 is on `fix/style-item-panic`. PR 21 is the only pull request open.
+- PR 21 is the only pull request open.
 
 ## Left alone
 

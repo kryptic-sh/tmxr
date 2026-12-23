@@ -2148,6 +2148,7 @@ name = "tmxr-fuzz"
 version = "0.0.0"
 dependencies = [
  "libfuzzer-sys",
+ "ratatui",
  "serde_json",
  "tmxr-command",
  "tmxr-config",

@@ -11,6 +11,9 @@ use crate::server::Server;
 use crate::target;
 use crate::vars::Vars;
 
+/// What `display-message` shows when given no message.
+pub const DISPLAY_MESSAGE_TEMPLATE: &str = "[#S] #I:#P [#{pane_width}x#{pane_height}] \"#{pane_title}\" #{pane_current_command} #{pane_current_path}";
+
 pub(super) fn run(
     srv: &mut Server,
     ctx: &Ctx,
@@ -293,9 +296,11 @@ pub(super) fn run(
                         .map_err(|_| format!("delay {d} is invalid"))
                 })
                 .transpose()?;
-            let fmt = pos.first().map(String::as_str).or_else(|| a.value('F')).unwrap_or(
-                "[#S] #I:#P [#{pane_width}x#{pane_height}] \"#{pane_title}\" #{pane_current_command} #{pane_current_path}",
-            );
+            let fmt = pos
+                .first()
+                .map(String::as_str)
+                .or_else(|| a.value('F'))
+                .unwrap_or(DISPLAY_MESSAGE_TEMPLATE);
             // -c: the client the message shows on, else the command's or,
             // from a shell, the best one, as tmux's cmd_find_current_client;
             // with none, as tmux's, it shows nowhere. Its formats are that

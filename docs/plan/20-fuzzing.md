@@ -47,22 +47,22 @@ invariant finds wrong answers. Each target states which it checks:
 
 ## Targets in tmxr
 
-| Target          | Entry point                                                   | Checks                                                 |
-| --------------- | ------------------------------------------------------------- | ------------------------------------------------------ |
-| `proto_frame`   | `tmxr-proto` `read_msg` for both directions                   | clean refusal, bounds                                  |
-| `tmxr_env`      | `tmxr-proto` `parse_tmxr_env`                                 | clean refusal                                          |
-| `command_line`  | `tmxr-command` `tokenize_lines`, `table::parse_line`          | clean refusal; escaped words round trip                |
-| `format_expand` | `tmxr-command` format expansion over a fake context           | clean refusal, no hang (bounded nesting)               |
-| `key_names`     | `Key` and `BindKey` from strings                              | round trip through their printed form                  |
-| `styles`        | `format::parse_colour`, `colour::parse_x11`, `format::styled` | clean refusal                                          |
-| `layout`        | `tmxr-server` `layout::parse` (string and JSON)               | round trip through `layout::dump`; rects in the window |
-| `config_toml`   | `tmxr-config` loading a config text                           | clean refusal                                          |
-| `tmux_conf`     | `tmxr-config` `from_tmux_conf`                                | clean refusal                                          |
-| `resurrect`     | a resurrect save file as `resurrect::Save`                    | clean refusal                                          |
-| `emulator`      | `tmxr-term` `Emulator::process`                               | bounds; chunking (one call against split calls)        |
-| `splitters`     | `DcsSplitter::split`, `ModeSplitter::split`                   | chunking: pieces concatenate back to the input         |
-| `encode`        | `encode_key`, `encode_mouse`, `encode_paste` over any modes   | clean refusal; paste never contains its end marker     |
-| `menu`          | `tmxr-server` `menu` parsing                                  | clean refusal                                          |
+| Target          | Entry point                                                                        | Checks                                                 |
+| --------------- | ---------------------------------------------------------------------------------- | ------------------------------------------------------ |
+| `proto_frame`   | `tmxr-proto` `read_msg` for both directions                                        | clean refusal, bounds                                  |
+| `tmxr_env`      | `tmxr-proto` `parse_tmxr_env`                                                      | clean refusal                                          |
+| `command_line`  | `tmxr-command` `tokenize_lines`, `table::parse_line`                               | clean refusal; escaped words round trip                |
+| `format_expand` | `tmxr-command` format expansion over a fake context                                | clean refusal, no hang (bounded nesting)               |
+| `key_names`     | `Key` and `BindKey` from strings                                                   | round trip through their printed form                  |
+| `styles`        | `format::parse_colour`, `colour::parse_x11`, `format::styled`, `format_draw::draw` | clean refusal                                          |
+| `layout`        | `tmxr-server` `layout::parse` (string and JSON)                                    | round trip through `layout::dump`; rects in the window |
+| `config_toml`   | `tmxr-config` loading a config text                                                | clean refusal                                          |
+| `tmux_conf`     | `tmxr-config` `from_tmux_conf`                                                     | clean refusal                                          |
+| `resurrect`     | a resurrect save file as `resurrect::Save`                                         | clean refusal                                          |
+| `emulator`      | `tmxr-term` `Emulator::process`                                                    | bounds; chunking (one call against split calls)        |
+| `splitters`     | `DcsSplitter::split`, `ModeSplitter::split`                                        | chunking: pieces concatenate back to the input         |
+| `encode`        | `encode_key`, `encode_mouse`, `encode_paste` over any modes                        | clean refusal; paste never contains its end marker     |
+| `menu`          | `tmxr-server` `menu` parsing                                                       | clean refusal                                          |
 
 The pane-holder targets are listed in
 [19-pane-holders.md](19-pane-holders.md#tests-and-fuzzing) and land with each

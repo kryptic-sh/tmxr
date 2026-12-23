@@ -31,4 +31,4 @@ Section numbers are document identity. Build order is
 | 19  | [19-pane-holders.md](19-pane-holders.md)                       | Pane holders, so an upgrade keeps the panes running (phases 1–6 done; phase 7 measure & make default pending) |
 | 20  | [20-fuzzing.md](20-fuzzing.md)                                 | Coverage-guided fuzzing of every parser, in CI, and in vt1k and ttyr (phases 1–3 done; 4 with the holders)    |
 | 21  | 21-ascii-and-colour (done)                                     | Terminals without colour or Unicode: `rgb-colour none` and `auto`, `glyphs` (done)                            |
-| 22  | [22-refactor.md](22-refactor.md)                               | File sizes, seams, names and Rust idiom: the refactor plan (slice 1 in progress)                              |
+| 22  | [22-refactor.md](22-refactor.md)                               | File sizes, seams, names and Rust idiom: the refactor plan (slice 1 done)                                     |

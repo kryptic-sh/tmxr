@@ -7,18 +7,6 @@ verified. Delete an entry when it ships; `git log` keeps the history.
 
 Found by reading the code; none has been run.
 
-- **A style item with a non-ASCII character panics the server, under the default
-  options.** `format_draw.rs` `runs` slices whatever stands between `#[` and `]`
-  at byte 6 to look for `range=`, and `#[aaaaa€]` has no character boundary
-  there. In every release from v0.10.0. Text nobody checked reaches it: a
-  program's name (`/proc/<pid>/comm`) through `automatic-rename` to `#W`, with
-  no key pressed; a directory's name through the session name to `#S`, on
-  attach; a pane title, a remote shell's included, at `prefix i`, and at once
-  with `pane-border-status` on or `status 2`. The server has no `catch_unwind`,
-  so every session goes with it. It can repeat after a restart:
-  `sync_live_state` saves the bad name before `render_all` draws it, and
-  resurrect restores titles and names. Fix and tests: slice 1 of
-  [plan 22](plan/22-refactor.md), its own patch release.
 - **Copy mode looks its links up in the live table.** `CopyMode::lines` keeps
   bare link numbers, looked up in `render.rs`, `mouse_hyperlink` and
   `copy_cursor_hyperlink`. `copy-mode -s` and view mode take their lines from

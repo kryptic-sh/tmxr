@@ -10,6 +10,9 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
+use ratatui::style::Style;
 use tmxr_command::format::{Context, LoopItem, LoopKind, NameKind, expand};
 use tmxr_command::tokenize::{join_args, tokenize, tokenize_lines};
 use tmxr_command::{BindKey, Key};
@@ -18,7 +21,7 @@ use tmxr_proto::holder::{
     ModesRecord, PipeRequest, SpawnRequest, ToHolder, read_holder_msg,
 };
 use tmxr_proto::{ClientMsg, ServerMsg, read_msg};
-use tmxr_server::layout;
+use tmxr_server::{format_draw, layout};
 use tmxr_term::dcs::DcsSplitter;
 use tmxr_term::modes::{ModeSplitter, Piece};
 use tmxr_term::{Emulator, ExtendedKeys, ExtendedKeysFormat, InputModes, ShellMark};
@@ -225,12 +228,14 @@ pub fn key_names(data: &[u8]) {
     }
 }
 
-/// Colours and `#[style]` runs: anything parses or is refused.
+/// Colours and `#[style]` runs: anything parses or is refused, and draws.
 pub fn styles(data: &[u8]) {
     let s = text(data);
     let _ = tmxr_command::format::parse_colour(&s);
     let _ = tmxr_command::colour::parse_x11(&s);
     let _ = tmxr_command::format::styled(&s);
+    let mut buf = Buffer::empty(Rect::new(0, 0, 80, 1));
+    let _ = format_draw::draw(&mut buf, 0, 80, Style::default(), &s);
 }
 
 /// Layouts, string and JSON: what parses is dumped as JSON that parses

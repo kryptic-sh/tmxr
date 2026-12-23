@@ -18,6 +18,8 @@ mod window;
 pub use binds::bind_line;
 pub use options::option_lines;
 pub(crate) use options::{SERVER_OPTIONS, server_option};
+#[cfg(test)]
+pub(crate) use prompt::DISPLAY_MESSAGE_TEMPLATE;
 pub use tmxr_command::join_args;
 
 use std::path::PathBuf;

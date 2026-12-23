@@ -6,6 +6,21 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- **The server no longer panics on a style item with a non-ASCII character,
+  which took every session with it.** Every release from 0.10.0 to 0.21.0 is
+  affected, under the default options: text such as `#[aaaaa€]` in a program's
+  name (the window name, through `automatic-rename`), a directory's name (the
+  session name, and the path shown at `prefix i`) or a pane title (at
+  `prefix i`, or with `pane-border-status` or `status 2`) was enough. After
+  upgrading, restart the server: a server from 0.19.0 or later speaks the same
+  protocol, so the new client attaches to it without saying so, and it keeps the
+  old code; an older one refuses and says to run `kill-server`.
+  `tmxr kill-server` saves the sessions, and the next `tmxr` restores their
+  windows, layout, directories and the programs in `resurrect.processes` (with
+  `restore-on-start` off, press `prefix C-r`); other programs end.
+
 ## [0.21.0] - 2026-12-23
 
 ### Added

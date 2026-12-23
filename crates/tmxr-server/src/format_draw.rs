@@ -189,7 +189,13 @@ fn runs(
                 "list=focus" => list = ListMode::Focus,
                 "list=left-marker" => list = ListMode::LeftMarker,
                 "list=right-marker" => list = ListMode::RightMarker,
-                _ if item.len() > 6 && item[..6].eq_ignore_ascii_case("range=") => {
+                // An item may hold outside text (a title, a name), so byte
+                // 6 need not end a character.
+                _ if item.len() > 6
+                    && item
+                        .get(..6)
+                        .is_some_and(|k| k.eq_ignore_ascii_case("range=")) =>
+                {
                     range = Range::parse(&item[6..]).unwrap_or(Range::None);
                 }
                 _ => {
@@ -370,10 +376,7 @@ impl Target<'_> {
             return;
         }
         let centre = focus.0 + (focus.1.saturating_sub(focus.0)) / 2;
-        let mut start = centre.saturating_sub(width / 2);
-        if start + width > list.width {
-            start = list.width - width;
-        }
+        let mut start = centre.saturating_sub(width / 2).min(list.width - width);
         if start != 0 && width > left.width {
             self.put(left, offset, 0, left.width);
             offset += left.width;
@@ -713,7 +716,9 @@ fn draw_absolute_centre(t: &mut Target<'_>, p: &Parts, focus: (u16, u16)) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cmds::DISPLAY_MESSAGE_TEMPLATE;
     use ratatui::style::Color;
+    use tmxr_command::format::{Context, LoopItem, LoopKind, NameKind};
 
     /// `red` and `green`, as tmux's colours 1 and 2.
     const RED: Color = Color::Indexed(1);
@@ -723,6 +728,77 @@ mod tests {
         (0..buf.area.width)
             .map(|x| buf[(x, y)].symbol().to_owned())
             .collect()
+    }
+
+    /// The default config's user options, and the variable `var` holding a
+    /// style item whose sixth byte is inside a character.
+    struct Hostile<'a> {
+        cfg: &'a tmxr_config::Config,
+        var: &'a str,
+    }
+
+    impl Context for Hostile<'_> {
+        fn get(&self, name: &str) -> Option<String> {
+            if name == self.var {
+                Some("a#[aaaaa\u{20ac}]b".into())
+            } else {
+                self.cfg.options.get(name).cloned()
+            }
+        }
+
+        fn name_exists(&self, _: NameKind, _: &str) -> Option<bool> {
+            None
+        }
+
+        fn pane_lines(&self) -> Option<Vec<String>> {
+            None
+        }
+
+        fn loop_items(&self, _: LoopKind) -> Option<Vec<LoopItem<'_>>> {
+            None
+        }
+    }
+
+    /// The line `template` draws with `var` hostile.
+    fn drawn(cfg: &tmxr_config::Config, template: &str, var: &str) -> String {
+        let text = format::expand(template, &Hostile { cfg, var });
+        let mut buf = Buffer::empty(Rect::new(0, 0, 80, 1));
+        draw(&mut buf, 0, 80, Style::default(), &text);
+        text_of(&buf, 0)
+    }
+
+    #[test]
+    fn a_window_name_with_a_non_ascii_style_item_is_drawn() {
+        let cfg = tmxr_config::defaults();
+        let line = drawn(&cfg, &cfg.window.window_status_format, "window_name");
+        assert!(line.contains("ab"), "{line:?}");
+    }
+
+    #[test]
+    fn a_session_name_with_a_non_ascii_style_item_is_drawn() {
+        let cfg = tmxr_config::defaults();
+        let line = drawn(&cfg, &cfg.session.status_right, "session_name");
+        assert!(line.contains("ab"), "{line:?}");
+    }
+
+    #[test]
+    fn a_pane_title_with_a_non_ascii_style_item_is_drawn() {
+        let cfg = tmxr_config::defaults();
+        for template in [
+            DISPLAY_MESSAGE_TEMPLATE,
+            &cfg.window.pane_border_format,
+            &cfg.window.window_pane_status_format,
+        ] {
+            let line = drawn(&cfg, template, "pane_title");
+            assert!(line.contains("ab"), "{template}: {line:?}");
+        }
+    }
+
+    #[test]
+    fn a_path_with_a_non_ascii_style_item_is_drawn() {
+        let cfg = tmxr_config::defaults();
+        let line = drawn(&cfg, DISPLAY_MESSAGE_TEMPLATE, "pane_current_path");
+        assert!(line.contains("ab"), "{line:?}");
     }
 
     #[test]
@@ -773,6 +849,20 @@ mod tests {
                 (11, 12, Range::Right)
             ]
         );
+    }
+
+    #[test]
+    fn a_list_focused_at_the_end_of_the_widest_line_is_drawn() {
+        const FOCUS: usize = 15;
+        let text = format!(
+            "#[list=on align=left]{}#[list=focus]{}",
+            "a".repeat(usize::from(u16::MAX) - FOCUS),
+            "b".repeat(FOCUS)
+        );
+        let mut buf = Buffer::empty(Rect::new(0, 0, 80, 1));
+        draw(&mut buf, 0, 80, Style::default(), &text);
+        let shown = "a".repeat(80 - FOCUS) + &"b".repeat(FOCUS);
+        assert_eq!(text_of(&buf, 0), shown);
     }
 
     #[test]
