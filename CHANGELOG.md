@@ -6,20 +6,39 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.21.1] - 2026-12-23
+
 ### Fixed
 
 - **The server no longer panics on a style item with a non-ASCII character,
-  which took every session with it.** Every release from 0.10.0 to 0.21.0 is
-  affected, under the default options: text such as `#[aaaaa€]` in a program's
-  name (the window name, through `automatic-rename`), a directory's name (the
-  session name, and the path shown at `prefix i`) or a pane title (at
-  `prefix i`, or with `pane-border-status` or `status 2`) was enough. After
-  upgrading, restart the server: a server from 0.19.0 or later speaks the same
-  protocol, so the new client attaches to it without saying so, and it keeps the
-  old code; an older one refuses and says to run `kill-server`.
-  `tmxr kill-server` saves the sessions, and the next `tmxr` restores their
-  windows, layout, directories and the programs in `resurrect.processes` (with
-  `restore-on-start` off, press `prefix C-r`); other programs end.
+  which took every session with it.** Before upgrading, save your work and run
+  `tmxr kill-server` (and `tmxr -L <name> kill-server` for each `-L` server): a
+  running server keeps the old code. It saves the sessions, and the next `tmxr`
+  restores their windows, layout and directories and starts the programs in
+  `resurrect.processes` afresh; other programs, scrollback, paste buffers and
+  options or key bindings set at run time are lost. With `restore-on-start` off,
+  run `tmxr resurrect-restore` after upgrading, before the first `tmxr`.
+
+  If you have already upgraded, save your work and run `tmxr kill-server` now,
+  except on Windows coming from 0.18.1 or older: there it ends the old server
+  without saving, so first press `prefix C-s` in a client still attached. With
+  none attached, the last automatic save (every 15 minutes by default) is what
+  comes back.
+
+  Every release from 0.10.0 to 0.21.0 is affected, under the default options:
+  text such as `#[aaaaa€]` in a program's name (the window name, through
+  `automatic-rename`), a directory's name (the session name, and the path shown
+  at `prefix i`) or a pane title (at `prefix i`, or with `pane-border-status` or
+  `status 2`) was enough.
+
+- **The client no longer crashes on a long run of Escape bytes from its
+  terminal.** Releases 0.5.0 to 0.21.0 are affected (before 0.16.0, on Linux and
+  macOS only). The server and sessions survive: run `tmxr attach` again (after
+  `reset`, or in a new terminal window, if the terminal is garbled). Alt+Shift+O
+  followed at once by four or more digits now arrives as typed, where it could
+  be lost or misread. Three or more Escapes arriving at once now read as
+  separate Escape keys, except the last two (Alt+Escape, or Alt with the key
+  after them); the whole run used to be one Alt key.
 
 ## [0.21.0] - 2026-12-23
 
@@ -3001,7 +3020,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   published to GitHub Releases with `.sha256` files, and shell completions and a
   man page from the hidden `tmxr --completions <shell>` and `tmxr --man`.
 
-[Unreleased]: https://github.com/kryptic-sh/tmxr/compare/v0.21.0...HEAD
+[Unreleased]: https://github.com/kryptic-sh/tmxr/compare/v0.21.1...HEAD
+[0.21.1]: https://github.com/kryptic-sh/tmxr/compare/v0.21.0...v0.21.1
 [0.21.0]: https://github.com/kryptic-sh/tmxr/compare/v0.20.0...v0.21.0
 [0.20.0]: https://github.com/kryptic-sh/tmxr/compare/v0.19.0...v0.20.0
 [0.19.0]: https://github.com/kryptic-sh/tmxr/compare/v0.18.1...v0.19.0
