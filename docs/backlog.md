@@ -3,6 +3,54 @@
 Work raised and not finished, decisions still open, and gaps in what has been
 verified. Delete an entry when it ships; `git log` keeps the history.
 
+## Write a refactor plan: file sizes, seams and names (asked by the owner, 2026-12-23)
+
+`AGENTS.md` now carries the org-wide rules on file size, seams, splitting and
+naming. Write the plan that brings this repo in line with them, as
+`docs/plan/NN-file-splits.md`, listed in `docs/plan/00-index.md`. No split
+starts before the plan is reviewed.
+
+Past the limits (over 1,500 production or 3,000 test lines), measured at
+`5840a50` with inline `#[cfg(test)]` modules counted as tests:
+
+| File                                   | Production | Tests |
+| -------------------------------------- | ---------- | ----- |
+| `crates/tmxr-server/src/server/mod.rs` | 1,937      | 103   |
+| `crates/tmxr-server/src/render.rs`     | 1,813      | 395   |
+| `crates/tmxr-command/src/format.rs`    | 1,742      | 533   |
+| `crates/tmxr-server/src/pane_io.rs`    | 1,636      | 615   |
+| `crates/tmxr-server/src/copy/mod.rs`   | 1,518      | 0     |
+
+Between 1,000 and 1,500 production lines, to check for a second responsibility:
+`apps/tmxr/src/holder.rs` (1,455), `crates/tmxr-config/src/lib.rs` (1,416),
+`crates/tmxr-server/src/vars.rs` (1,267),
+`crates/tmxr-server/src/server/panes.rs` (1,263),
+`crates/tmxr-term/src/emulator.rs` (1,215),
+`crates/tmxr-server/src/state_file.rs` (1,212),
+`crates/tmxr-server/src/cmds/pane.rs` (1,003).
+
+The plan needs:
+
+- **Seams.** Read each file whole and list its responsibilities; name each new
+  module for what it owns. The line counts say where to look, not where to cut.
+- **Long functions** that need cutting at their steps, whatever their file's
+  size (not measured yet).
+- **Names** that break the naming rules, listed from a read of the config keys,
+  environment variables, CLI flags, constants, tests and modules (not checked in
+  full). tmux's names, and kebab-case config keys, stay. To rename, each as a
+  commit of its own before 1.0: the compat oracle's `ORACLE_PANE`,
+  `ORACLE_REQUIRE_TMUX` and `TMUX_BIN`, which lack the `TMXR_` prefix.
+- **What a move breaks here:** the `vars.rs` test
+  `names_lists_every_variable_in_order` reads `vars.rs` with `include_str!` and
+  finds `fn get`. The filters in `.config/nextest.toml` match
+  `test(/console_tests/)`, `binary(e2e)` and `binary(holder_poc)` by name, so a
+  rename silently drops the one-at-a-time rule. Reordering fields or variants of
+  a serialized type changes its format (`PROTOCOL_VERSION`,
+  `HOLDER_PROTOCOL_VERSION`, `SNAPSHOT_VERSION`, `STATE_VERSION`).
+- **Order:** one slice per file, set against the other open plans and branches
+  that touch the same files ([plan 19](plan/19-pane-holders.md) works in
+  `pane_io.rs` and `holder.rs`).
+
 ## Resurrect: confirm restarting previous pane command (2026-12-18)
 
 - **Prompt yes/no before restarting a pane's previous command after reboot /
