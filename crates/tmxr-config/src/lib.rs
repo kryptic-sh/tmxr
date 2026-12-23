@@ -4,7 +4,7 @@
 //! owner's tmux config. A user file at `~/.config/tmxr/config.toml` (or the
 //! `-f` path) is deep-merged over them by `hjkl-config`: tables merge key by
 //! key, everything else is replaced. A bind set to `false` removes the
-//! default bind. See `docs/plan/10-config-and-commands.md`.
+//! default bind. See `docs/config.md`.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -1585,7 +1585,7 @@ mod tests {
     }
 
     /// Every bind the tmux config, its plugins and plugin-notes.sh set up
-    /// (docs/plan/06), as (table, key, command).
+    /// as (table, key, command).
     const TMUX_CONF_BINDS: &[(&str, &str, &str)] = &[
         ("root", "C-h", "navigate-pane -L"),
         ("root", "C-j", "navigate-pane -D"),
@@ -1642,7 +1642,7 @@ mod tests {
     }
 
     /// tmux's own default prefix binds that the tmux config leaves alone
-    /// (docs/plan/06), as (key, command name). The config overrides `'`, `;`,
+    /// as (key, command name). The config overrides `'`, `;`,
     /// `l` and `x`.
     const TMUX_BUILTIN_BINDS: &[(&str, &str)] = &[
         ("C-b", "send-prefix"),

@@ -1,4 +1,4 @@
-//! The xterm keyboard tier (plan 18 step 5): a terminal tmux gives the
+//! The xterm keyboard tier: a terminal tmux gives the
 //! `extkeys` feature, by its XTVERSION name or by `terminal-features`, is
 //! asked for xterm's modifyOtherKeys under `extended-keys`, and the
 //! `CSI 27 ; mods ; key ~` keys it then sends reach binds and panes.

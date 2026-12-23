@@ -1,5 +1,5 @@
 //! Pure, testable state machine for a pane holder's output ring, flow control,
-//! and protocol session (`docs/plan/19-pane-holders.md`).
+//! and protocol session (`docs/pane-holders.md`).
 //!
 //! [`OutputRing`] is shared with `tmxr __holder`; [`HolderSession`] models the
 //! holder's connection, ring, flow-control, and spawn/pipe lifecycle with a

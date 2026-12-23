@@ -10,7 +10,7 @@ name: CI
 # crates.io and the Alpine package, then the AUR, Homebrew and Scoop. The checks
 # and the release steps that have one are the shared actions of
 # kryptic-sh/actions, pinned by commit with the release in a trailing comment;
-# see docs/plan/14-ci-and-release.md.
+# see docs/ci.md.
 
 on:
   pull_request:

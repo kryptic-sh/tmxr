@@ -106,7 +106,7 @@ checks = [
   { format = "#{pane_key_mode}", expect = "Ext 1" },
 ]
 
-# The client's terminal and modifyOtherKeys (plan 18 step 5). tmux asks a
+# The client's terminal and modifyOtherKeys. tmux asks a
 # terminal for it (`CSI > 4 ; 2 m`, its `Eneks`) once the terminal's
 # XTVERSION answer names one tmux 3.8 gives `extkeys` (XTerm, foot, mintty,
 # iTerm2, tmux, WezTerm, ghostty)

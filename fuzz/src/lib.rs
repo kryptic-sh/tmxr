@@ -1,4 +1,4 @@
-//! The fuzz targets' bodies (plan 20), one function per target taking the
+//! The fuzz targets' bodies (docs/testing.md), one function per target taking the
 //! fuzzer's bytes. The `fuzz_targets/` binaries only call them, so they build
 //! on stable too, where `tests/replay.rs` runs every seed and regression
 //! input through them.

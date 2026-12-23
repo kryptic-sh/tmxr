@@ -4,7 +4,7 @@
 //! order ([`server`]); connection threads ([`conn`]) and pane threads feed it
 //! through a channel. Each attached client gets frames composed by
 //! [`render`] into a ratatui buffer and diffed into ANSI by [`backend`].
-//! See `docs/plan/02-architecture.md`.
+//! See `docs/architecture.md`.
 
 pub mod access;
 pub mod alerts;

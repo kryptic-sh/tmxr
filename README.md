@@ -12,10 +12,10 @@ on the [hjkl](https://github.com/kryptic-sh/hjkl) crates. Part of the
 
 ## Status
 
-**Early: 0.x releases.** The MVP in [the plan](docs/plan/00-index.md) is
-implemented and tested end to end on Linux, macOS and Windows in CI. What is
-missing or behaves differently from tmux is listed in
-[docs/backlog.md](docs/backlog.md).
+**Early: 0.x releases.** The MVP is implemented and tested end to end on Linux,
+macOS and Windows in CI. What is missing or behaves differently from tmux is
+listed in the [backlog](docs/backlog/README.md) and
+[differences from tmux](docs/tmux-differences.md).
 
 ## What it does
 
@@ -43,8 +43,8 @@ missing or behaves differently from tmux is listed in
   They open in normal mode: `j` / `k` (or arrows, `C-n` / `C-p`) move, `Enter`
   picks, `q` or `Escape` closes; `i`, `a` or `/` start typing to filter, and
   `Escape` stops. In the session picker `C-x` kills, `C-r` renames, and `Enter`
-  on a new name creates that session; the highlighted session's pane shows below
-  the list. With the mouse, a click on the session's name in the status line
+  on a new name creates that session; the highlighted session shows in place of
+  your own. With the mouse, a click on the session's name in the status line
   opens the session picker, a click on a row picks it, and `[X]` closes it.
 - **Tokyo Night status line** in the catppuccin layout, built from tmux formats
   you can restyle.

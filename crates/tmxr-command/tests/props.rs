@@ -1,4 +1,4 @@
-//! Property tests of the command language, as plan 14's fuzzing asks: any
+//! Property tests of the command language: any
 //! text tokenizes or fails cleanly, any format expands without a panic, and
 //! the quoting functions give words that read back as they were.
 

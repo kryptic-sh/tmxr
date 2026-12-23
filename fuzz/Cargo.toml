@@ -3,7 +3,7 @@ name = "tmxr-fuzz"
 version = "0.0.0"
 publish = false
 edition = "2024"
-description = "Fuzz targets for tmxr (plan 20): cargo fuzz run <target>."
+description = "Fuzz targets for tmxr (docs/testing.md): cargo fuzz run <target>."
 
 [package.metadata]
 cargo-fuzz = true

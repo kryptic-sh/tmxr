@@ -1,5 +1,5 @@
 //! Integration tests for `tmxr __holder <ENDPOINT>`
-//! (`docs/plan/19-pane-holders.md`, phase 3): the real `tmxr` binary speaking
+//! (`docs/pane-holders.md`): the real `tmxr` binary speaking
 //! the versioned `tmxr_proto::holder` protocol.
 
 use std::path::{Path, PathBuf};
@@ -35,7 +35,7 @@ const TEST_TOKEN: [u8; 16] = *b"tmxr-test-token!";
 const MARK_VAR: &str = "TMXR_POC_MARK";
 /// What the shell's prompt starts with (`PS1` on Unix, `PROMPT` for cmd),
 /// so the test can wait for it before typing: an Enter sent to cmd before
-/// its first read can be held by ConPTY (docs/backlog.md).
+/// its first read can be held by ConPTY (docs/testing.md).
 const PROMPT: &str = "tmxr-ready>";
 
 #[cfg(unix)]

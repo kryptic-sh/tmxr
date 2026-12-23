@@ -17,7 +17,7 @@
 //! - [`encode`]: turn key, mouse and paste events into the bytes the
 //!   program in the pane expects, given the modes it has set.
 //!
-//! See `docs/plan/04-panes-and-terminal.md`.
+//! See `docs/terminal.md`.
 
 pub mod child;
 pub mod dcs;

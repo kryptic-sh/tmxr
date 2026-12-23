@@ -1,8 +1,8 @@
 # Contributing
 
-Thanks for taking a look. The project is in early development — the plan in
-[docs/plan/](docs/plan/00-index.md) and its milestones
-([15-milestones.md](docs/plan/15-milestones.md)) show where help fits.
+Thanks for taking a look. The project is in early development — the
+[backlog](docs/backlog/README.md) and the [plans](docs/plan/README.md) show
+where help fits.
 
 ## Commit style
 
@@ -58,7 +58,7 @@ crates/
 ├── tmxr-proto/     # lib: wire protocol
 ├── tmxr-command/   # lib: tmux command language
 ├── tmxr-config/    # lib: TOML config + default binds
-├── tmxr-term/      # lib: pane terminal (pty, vt100, encoding)
+├── tmxr-term/      # lib: pane terminal (pty, vt1k, encoding)
 ├── tmxr-server/    # lib: the server
 └── tmxr-client/    # lib: the attach client
 ```

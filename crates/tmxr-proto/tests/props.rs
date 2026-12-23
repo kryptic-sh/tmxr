@@ -1,4 +1,4 @@
-//! Property tests of the frame codec, as plan 14's fuzzing asks: whatever
+//! Property tests of the frame codec: whatever
 //! bytes arrive, reading a message fails cleanly instead of panicking, and
 //! what is written reads back as it was.
 

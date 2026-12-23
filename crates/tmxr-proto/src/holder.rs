@@ -1,5 +1,5 @@
 //! Versioned wire protocol between the tmxr server and a pane holder
-//! (`tmxr __holder`, see `docs/plan/19-pane-holders.md`).
+//! (`tmxr __holder`, see `docs/pane-holders.md`).
 //!
 //! Every frame starts with a 10-byte fixed header:
 //! - [`HOLDER_MAGIC`] (4 bytes: `b"TMXH"`)

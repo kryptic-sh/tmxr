@@ -4,7 +4,7 @@
 //! command needs one — and either prints the reply (command clients) or, when
 //! the server attaches it, turns the terminal over to the server: input events
 //! go up, output bytes come down, until the server detaches it.
-//! See `docs/plan/02-architecture.md`.
+//! See `docs/architecture.md`.
 
 mod spawn;
 mod terminal;

@@ -575,8 +575,8 @@ fn window_size_largest_and_smallest_take_each_way() {
     let b = t.attach(&["attach", "-t", "ws"]);
     b.wait_for("the second client", |text| text.contains("ws"));
     // Narrower but taller than the first, so largest and smallest each
-    // take a different client's width and height. A resize just after
-    // attaching can go unseen (docs/backlog.md), so again until it lands.
+    // take a different client's width and height. Each pass resizes
+    // twice, so every pass is a change, until the list shows the size.
     let deadline = Instant::now() + TIMEOUT;
     loop {
         b.resize(ROWS + 1, 61);

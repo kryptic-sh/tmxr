@@ -1,5 +1,5 @@
 //! `tmxr __holder <ENDPOINT>`: a per-pane holder process
-//! (`docs/plan/19-pane-holders.md`).
+//! (`docs/pane-holders.md`).
 //!
 //! A holder runs one program on a pseudo-terminal and outlives the
 //! connections to it: a server connects, authenticates, has the program

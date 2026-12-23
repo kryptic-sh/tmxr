@@ -429,8 +429,7 @@ pub fn encode_mouse(
     mode: MouseProtocolMode,
     encoding: MouseProtocolEncoding,
 ) -> Vec<u8> {
-    // xterm's buttons 8 and 9 (back and forward) are not encoded: the
-    // client's reader does not report them yet.
+    // xterm's buttons 8 and 9 (back and forward) are not encoded.
     let button = |b: MouseButton| match b {
         MouseButton::Left => Some(0u32),
         MouseButton::Middle => Some(1),

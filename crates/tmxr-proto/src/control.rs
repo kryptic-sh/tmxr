@@ -2,7 +2,7 @@
 //!
 //! Read and written before [`crate::Hello`] when a client asks a server
 //! speaking a different [`crate::PROTOCOL_VERSION`] to upgrade or shut down
-//! (`docs/plan/19-pane-holders.md`).
+//! (`docs/pane-holders.md`).
 //!
 //! Normal client frames start with a 4-byte little-endian `u32` length capped
 //! at [`crate::codec::MAX_FRAME`] (`16 MiB`, so byte 3 is at most `0x01`).

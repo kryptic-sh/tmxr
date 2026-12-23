@@ -3,9 +3,9 @@
 //! A save is a versioned JSON file in `<data dir>/tmxr/resurrect/<server>/`
 //! (one directory per socket, see [`dir`]), plus a `last` file naming the
 //! newest one. Restored panes start in their saved directory; a pane whose
-//! foreground program is in `resurrect.processes` starts that program again
-//! (by name — arguments are not saved, so a restore never re-runs a saved
-//! command line). See `docs/plan/11-resurrect.md`.
+//! foreground program is in `resurrect.processes` starts that program again,
+//! with its arguments only if it is also in `resurrect.restore-args`. See
+//! `docs/resurrect.md`.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};

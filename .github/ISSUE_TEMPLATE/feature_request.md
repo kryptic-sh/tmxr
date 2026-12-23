@@ -19,7 +19,7 @@ labels: enhancement
 
 ## Scope
 
-<!-- Is this in scope per docs/plan/15-milestones.md? Which tmux feature does it mirror? -->
+<!-- Is this in scope per docs/architecture.md? Which tmux feature does it mirror? -->
 
 ## Additional context
 

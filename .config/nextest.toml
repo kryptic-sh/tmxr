@@ -3,7 +3,7 @@
 # nextest runs each test in its own process, in parallel.
 #
 # pty-e2e: the end-to-end tests drive the real `tmxr` binary in a pty and
-# scrape the rendered screen (docs/plan/13-testing.md). Concurrent pty sessions
+# scrape the rendered screen (docs/testing.md). Concurrent pty sessions
 # contend on terminal resources and timing, so they run one at a time, with a
 # retry budget for residual timing blips. nextest reports a test that only
 # passed on retry as FLAKY, so a real regression still shows as a failure.

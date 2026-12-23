@@ -1,5 +1,5 @@
 //! Versioned server state file and live-holder adoption across restarts
-//! (`docs/plan/19-pane-holders.md`).
+//! (`docs/pane-holders.md`).
 //!
 //! Layout on disk inside the server's private state directory
 //! (`<XDG_STATE_HOME>/tmxr/servers/<slug>-<hash>/`):

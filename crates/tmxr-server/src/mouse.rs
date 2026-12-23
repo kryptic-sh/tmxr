@@ -417,8 +417,7 @@ pub(crate) fn numbered(m: &MouseEvent) -> bool {
 }
 
 /// tmux's button numbers: 1 left, 2 middle, 3 right. `None` for the back
-/// and forward buttons, which the client's reader does not report yet: an
-/// event with one goes nowhere.
+/// and forward buttons: an event with one goes nowhere.
 fn button(b: MouseButton) -> Option<u8> {
     match b {
         MouseButton::Left => Some(1),

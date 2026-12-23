@@ -10,7 +10,7 @@
 //! - [`format`]: `#{…}` format expansion and `#[…]` style runs.
 //! - [`template`]: answers put into a command template's `%%` and `%1`.
 //!
-//! See `docs/plan/10-config-and-commands.md`.
+//! See `docs/config.md`.
 
 pub mod args;
 pub mod bind_key;

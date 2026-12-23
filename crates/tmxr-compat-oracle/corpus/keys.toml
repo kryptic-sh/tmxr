@@ -786,7 +786,7 @@ name = "send_keys_drops_shift_written_beside_a_character"
 # tmux's send-keys sends M-S-a as M-a: Shift written beside a character is
 # dropped, the upper-case letter carries it (M-S-A, M-A); with Ctrl a legacy
 # pane gets the letter's control byte either way. (S-a alone tmux sends
-# extended under tmux.conf's `extended-keys always`, tmxr as `a`: backlog.)
+# extended under tmux.conf's `extended-keys always`, tmxr as `a`: docs/backlog/.)
 unix_only = true
 program = "stty raw -echo; exec cat -v"
 steps = [

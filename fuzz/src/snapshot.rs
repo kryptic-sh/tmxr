@@ -1,4 +1,4 @@
-//! The pane snapshot's targets (plan 19): `Emulator::from_snapshot` over
+//! The pane snapshot's targets (docs/pane-holders.md): `Emulator::from_snapshot` over
 //! any bytes, and a snapshot taken at every idle point against the same
 //! output fed straight through.
 

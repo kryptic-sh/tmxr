@@ -3,7 +3,7 @@
 ## Status
 
 Planned, 2026-12-23, asked for by the owner. Slice 1, the fix for a crash that
-the default options reach, is done and ships as 0.21.1. No other slice starts
+the default options reach, is done and shipped in 0.21.1. No other slice starts
 until the plan is reviewed and the owner says to start.
 
 The rules are the organisation block of `AGENTS.md` and its "This project"
@@ -162,12 +162,15 @@ compile error. Only test names under three words were checked.
   `WindowId`, so the conversion lives at that boundary.
 - **Strings for a set of values.** `extended_keys`, `extended_keys_format`,
   `set_clipboard` and `rgb_colour` in `Config` become enums with the same
-  spellings, in the `choice!` macro of `table.rs`. A wrong value, taken today
-  (see the backlog), is then refused. `ExtendedKeys` and `ExtendedKeysFormat`
-  already exist in `tmxr-term`: the one definition moves to `tmxr-command`,
-  which `tmxr-config` and `tmxr-term` both depend on, and `tmxr-term` re-exports
-  it. `socket_access` stays: the server refuses to start on a wrong one, and the
-  loader would instead leave it out and start.
+  spellings, in the `choice!` macro of `table.rs`. A wrong value is then
+  refused: today `set-option` copies `set-clipboard` and `extended-keys` as
+  given and the config file checks none of the four, so a wrong `set-clipboard`
+  acts as `external` and a wrong `extended-keys` as `off`, where tmux answers
+  `unknown value`. `ExtendedKeys` and `ExtendedKeysFormat` already exist in
+  `tmxr-term`: the one definition moves to `tmxr-command`, which `tmxr-config`
+  and `tmxr-term` both depend on, and `tmxr-term` re-exports it. `socket_access`
+  stays: the server refuses to start on a wrong one, and the loader would
+  instead leave it out and start.
 - **Home-made standard traits.** 22 `fn parse(&str)`, counted by
   `git grep -hE 'fn parse\((s|value|v|spec|name): &str\) -> (Option|Result)<Self' -- 'crates/*.rs'`.
   Also `ExtendedKeys::from_option`, `ExtendedKeysFormat::from_option` and 20
@@ -404,9 +407,8 @@ the owner.
   root never compiles it, and it imports `tmxr_server` and `tmxr_term` paths.
 - `ci-scope.py`'s self-test names `lib.rs` paths of three crates. No slice moves
   them.
-- `docs/backlog.md` and plan 19 name source files and symbols. Each move updates
-  the entries that name what it moved. Plans 08 and 09 already name files that
-  are gone (`copy.rs`, `overlay.rs`).
+- `docs/backlog/`, the topic docs and plan 19 name source files and symbols.
+  Each move updates what names what it moved.
 - A variable renamed in code but not in a workflow, or the other way round (see
   Names).
 
@@ -434,8 +436,10 @@ bump; that is expected between releases.
   changes `Emulator::snapshot`: slice 23 comes before it or after it, not beside
   it.
 - **PR 21** (`actions/cache` 5 to 6) edits `fuzz.yml`. Land it before slice 52.
-- **Plan 20 phase 4** takes the holder's state machine (see Left alone).
-- **Backlog, picker restyle and preview size**: `draw_picker` and
+- **[The holder's fuzz target](../backlog/holder-fuzz-model.md)** takes the
+  holder's state machine (see Left alone).
+- **Backlog, [picker restyle](../backlog/picker-restyle.md) and
+  [preview size](../backlog/preview-size.md)**: `draw_picker` and
   `window_client_size`. Do slices 17 and 25 first.
 - PR 21 is the only pull request open.
 
@@ -454,8 +458,8 @@ bump; that is expected between releases.
   need the job dependencies, secrets and the `release` environment threaded
   through, and only a tag proves it.
 - The holder's state machine: `HolderSession` is used only by the fuzz target
-  `holder_session`, so that target tests a model and not the shipped holder. It
-  belongs to plan 20 phase 4, and is in the backlog.
+  `holder_session`, so that target tests a model and not the shipped holder.
+  That is [its own backlog item](../backlog/holder-fuzz-model.md).
 - `SavedPane::dead: Option<Option<u32>>` beside `empty: bool`. An enum would
   move `STATE_VERSION`, and a new server would then refuse the state an older
   one hands over. Do it with the next change that moves the version anyway.

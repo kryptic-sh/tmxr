@@ -23,8 +23,7 @@ days from acknowledgment, extendable for complex issues.
 
 A tmxr server runs programs and accepts commands on your behalf, so anything
 that can talk to its socket can run code as you. The design
-([docs/plan/03-protocol.md](docs/plan/03-protocol.md)) restricts that to your
-own user:
+([docs/protocol.md](docs/protocol.md)) restricts that to your own user:
 
 - Unix: the socket lives in a per-user directory created `0700` and verified
   (owner, mode, not a symlink), and every connection's peer uid is checked.

@@ -1,6 +1,6 @@
 //! A pane's emulator saved where its output left it idle, and loaded
 //! again: how a server upgrading hands its panes to the next one
-//! (`docs/plan/19-pane-holders.md`).
+//! (`docs/pane-holders.md`).
 //!
 //! A snapshot is a header, then the state in postcard. The header is
 //! [`MAGIC`], this format's [`SNAPSHOT_VERSION`] (two bytes,

@@ -4,7 +4,7 @@
 //! body ([`codec`]). A connection starts with a [`Hello`] each way, then the
 //! client sends one [`ClientMsg::Command`]; an attach command turns the
 //! connection into a long-lived attached client, anything else is answered
-//! with one [`ServerMsg::CommandResult`]. See `docs/plan/03-protocol.md`.
+//! with one [`ServerMsg::CommandResult`]. See `docs/protocol.md`.
 
 pub mod codec;
 pub mod control;

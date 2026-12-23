@@ -1,4 +1,4 @@
-//! The kitty keyboard protocol into panes (plan 18 step 6): a program that
+//! The kitty keyboard protocol into panes: a program that
 //! pushed flags gets keys under every flag, its releases among them; the
 //! client's terminal is asked for what the program its keys go to wants,
 //! as focus moves; a legacy client's keys get a release made for them, and

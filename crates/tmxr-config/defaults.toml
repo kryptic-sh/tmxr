@@ -4,7 +4,8 @@
 # plugins it loads — catppuccin, vim-tmux-navigator, tmux-sensible, tmux-yank,
 # tmux-resurrect — ported to tmxr. A user config (~/.config/tmxr/config.toml)
 # is deep-merged over this file: set a key to change it, set a bind to `false`
-# to remove it. Binds are tmux command strings. See docs/plan/06 and /07.
+# to remove it. Binds are tmux command strings. See docs/keys.md and
+# docs/rendering.md.
 
 prefix = "C-b"
 # tmux's defaults: no second prefix, and keys start in the root table.
@@ -323,7 +324,7 @@ restore-args = ["vi", "vim", "nvim", "emacs", "man", "less", "more", "tail", "to
 # User options (`@name`), readable in formats as #{@name}.
 [options]
 # Tokyo Night ("Night"), in catppuccin's role names so the status formats
-# keep catppuccin's layout. docs/plan/07 has the mapping.
+# keep catppuccin's layout.
 "@thm_mantle" = "#16161e"
 "@thm_crust" = "#16161e"
 "@thm_base" = "#1a1b26"
