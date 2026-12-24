@@ -143,13 +143,6 @@ impl vt1k::Callbacks for Hooks {
         self.title = Some(String::from_utf8_lossy(title).into_owned());
     }
 
-    fn copy_to_clipboard(&mut self, _: &mut vt1k::Screen, ty: &[u8], data: &[u8]) {
-        self.clipboard.push((
-            String::from_utf8_lossy(ty).into_owned(),
-            String::from_utf8_lossy(data).into_owned(),
-        ));
-    }
-
     fn unhandled_csi(
         &mut self,
         screen: &mut vt1k::Screen,
@@ -524,7 +517,8 @@ pub struct Emulator {
     rename: Option<Vec<u8>>,
     /// [`passthrough_supported`], read once.
     split: bool,
-    /// The full resets and colour OSCs, split from the program's output.
+    /// The full resets, colour OSCs and OSC 52, split from the program's
+    /// output.
     modes: ModeSplitter,
     /// The 256 colours' entries the program set (OSC 4).
     palette: crate::palette::Palette,
@@ -735,16 +729,10 @@ impl Emulator {
         // it cuts off: what that could change is put back, as tmux's
         // input_clear drops the sequence.
         let hooks = self.parser.callbacks();
-        let (title, clips, cwd, mark) = (
-            hooks.title.clone(),
-            hooks.clipboard.len(),
-            hooks.cwd.clone(),
-            hooks.input_mark,
-        );
+        let (title, cwd, mark) = (hooks.title.clone(), hooks.cwd.clone(), hooks.input_mark);
         self.parser.process(RESET);
         let hooks = self.parser.callbacks_mut();
         hooks.title = title;
-        hooks.clipboard.truncate(clips);
         hooks.cwd = cwd;
         hooks.input_mark = mark;
         // Both screens' keys go plain, the one not showing as well.
@@ -841,6 +829,8 @@ impl Emulator {
                 Piece::Palette { osc, body, bel } => self.palette_osc(osc, &body, bel),
             }
         }
+        let copies = self.modes.take_clipboard();
+        self.parser.callbacks_mut().clipboard.extend(copies);
     }
 
     /// The columns with a tab stop, counted from 0 (`#{pane_tabs}`).
@@ -1784,6 +1774,35 @@ mod tests {
         assert!(e.take_bell());
         assert!(!e.take_bell());
         assert_eq!(e.take_clipboard(), vec![("c".into(), "aGk=".into())]);
+    }
+
+    /// vt1k's parser keeps only so much of an OSC, which cut a long copy's
+    /// data short.
+    #[test]
+    fn a_long_clipboard_copy_is_kept_whole() {
+        let data = "QUJD".repeat(1000);
+        for selection in ["c", "", "pc"] {
+            let mut e = Emulator::new(24, 80, 0);
+            let output = format!("\x1b]52;{selection};{data}\x07");
+            let (first, rest) = output.as_bytes().split_at(1500);
+            e.process(first);
+            assert!(!e.is_idle());
+            e.process(rest);
+            assert_eq!(e.take_clipboard(), vec![(selection.into(), data.clone())]);
+            assert!(e.screen().contents().trim().is_empty());
+        }
+    }
+
+    /// The ESC of an OSC split out of the output still ends the title cut off
+    /// before it.
+    #[test]
+    fn an_osc_split_out_ends_the_sequence_before_it() {
+        for osc in ["52;c;aGk=", "11;?", "4;1;red"] {
+            let mut e = Emulator::new(24, 80, 0);
+            e.process(format!("\x1b]0;tit\x1b]{osc}\x07text").as_bytes());
+            assert_eq!(e.title(), Some("tit"), "{osc}");
+            assert_eq!(e.screen().contents().trim(), "text", "{osc}");
+        }
     }
 
     #[test]

@@ -19,7 +19,6 @@ deletes its file and its line.
 
 ## Panes and terminal
 
-- [A long OSC 52 copy is lost with `set-clipboard on`](long-osc-copy-lost.md)
 - [`#{pane_current_command}` is cut to 15 characters on Linux](pane-command-linux.md)
 - [Terminal behaviour that differs from tmux](terminal-differences.md)
 - [Count rows vt1k drops when the alternate screen closes](vt1k-deferred-resize-rows.md)

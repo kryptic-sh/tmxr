@@ -14,9 +14,11 @@ compared with tmux by the oracle. What still differs is
 
 Split off in front of vt1k:
 
-- a full reset (`ESC c`) and the colour OSCs (4, 104, and 10 / 11 / 12 with
-  `?`), in `modes::ModeSplitter`: the palette is tmxr's, a query's answer ends
-  as the query did, and vte keeps only 16 of an OSC's parameters;
+- a full reset (`ESC c`), the colour OSCs (4, 104, and 10 / 11 / 12 with `?`)
+  and OSC 52, in `modes::ModeSplitter`: the palette is tmxr's, a query's answer
+  ends as the query did, vte keeps only 16 of an OSC's parameters, and a copy
+  can be longer than the OSC vte keeps (one past `MAX_CLIPBOARD_OSC` is dropped
+  whole);
 - DCS strings, in `dcs::DcsSplitter`: a `tmux;` passthrough
   (`allow-passthrough`) goes to the clients showing the pane, from the pane's
   cursor; DECRQSS is answered; other DCS strings are dropped.
@@ -25,6 +27,10 @@ A program's colour queries are answered from the pane's styles and, where those
 leave the terminal's own colour, from the client's terminal. A palette query for
 an entry no program set is asked of that terminal, and the pane's later answers
 wait behind it, as tmux's `input_add_request`.
+
+Every other OSC is vt1k's, whose `vte` keeps only the first bytes of one
+(`MAX_OSC_RAW`): a longer title is cut, and a longer OSC 8 address becomes a
+wrong link. The limit is on vt1k's own list.
 
 ## Programs
 

@@ -378,7 +378,7 @@ fn merged(pieces: Vec<Piece>) -> Vec<Piece> {
 }
 
 /// The two splitters on their own: whole or cut, the same text, strings,
-/// pieces and names come out.
+/// pieces, copies and names come out.
 pub fn splitters(data: &[u8]) {
     let [p0, p1, p2, rest @ ..] = data else {
         return;
@@ -406,6 +406,7 @@ pub fn splitters(data: &[u8]) {
     let mut parts = ModeSplitter::default();
     let p = merged(cut.iter().flat_map(|c| parts.split(c)).collect());
     assert_eq!(w, p);
+    assert_eq!(whole.take_clipboard(), parts.take_clipboard());
 }
 
 /// Bytes read in turn as small numbers, for building events.

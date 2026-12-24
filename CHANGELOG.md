@@ -37,6 +37,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   On Linux, `nobody` in a user namespace that does not map every user is now
   refused at its own label sockets: use a `-S` path outside `tmxr-<uid>`.
 
+### Fixed
+
+- **A program's long clipboard copy is no longer lost.** With
+  `set-clipboard on`, an OSC 52 copy of more than 765 bytes was dropped without
+  a word (or, naming two selections, cut short). Copies are now taken whole, up
+  to tmux's default `input-buffer-size` of 1 MiB of encoded data; a longer one
+  is dropped. It needs a server started from this version (`tmxr kill-server`
+  ends the running one and its sessions).
+- **A title cut off before a colour query or change no longer takes the text
+  after it** into itself: the colour sequence ends it, as in a terminal. It
+  needs a server started from this version (`tmxr kill-server` ends the running
+  one and its sessions).
+
 ## [0.21.1] - 2026-12-23
 
 ### Fixed
