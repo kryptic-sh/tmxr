@@ -40,6 +40,7 @@ deletes its file and its line.
 - [Options and hooks that differ from tmux](option-and-hook-differences.md)
 - [Copy mode and process lookups cost more than they need](performance.md)
 - [Resurrect restores a session group as linked windows](resurrect-session-groups.md)
+- [A server in a container refuses clients from outside it](server-in-a-container.md)
 - [tmux behaviour not compared yet](unchecked-against-tmux.md)
 
 ## Pane holders

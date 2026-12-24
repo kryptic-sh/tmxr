@@ -6,6 +6,7 @@
 //! The harness is here; the tests are in the modules below, by area.
 
 mod buffers_and_shell;
+mod connect;
 mod copy_mode;
 mod input;
 mod keyboard;

@@ -11,6 +11,9 @@
 //! [`Access::Users`] opens the socket file or pipe to every local user; the
 //! server then admits only the users `server-access` names, by checking each
 //! connection's user.
+//!
+//! A client checks the server too ([`Endpoint::check_socket_dir`],
+//! [`Endpoint::check_server`]).
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -172,6 +175,99 @@ impl Endpoint {
         {
             false
         }
+    }
+
+    /// Whether this names one of this user's label sockets, however it was
+    /// chosen (`-L`, `-S` or `$TMXR`) and whatever the base directory: a
+    /// client takes only its own user's server there. Any other path is the
+    /// caller's choice, and may be another user's server (`server-access`).
+    fn is_own_label(&self) -> bool {
+        #[cfg(unix)]
+        {
+            self.path
+                .parent()
+                .and_then(Path::file_name)
+                .is_some_and(|name| *name == *private_dir_name().as_str())
+        }
+        #[cfg(windows)]
+        {
+            // Pipe names are not case-sensitive.
+            let prefix = label_prefix();
+            self.path
+                .as_os_str()
+                .as_encoded_bytes()
+                .get(..prefix.len())
+                .is_some_and(|start| start.eq_ignore_ascii_case(prefix.as_bytes()))
+        }
+    }
+
+    /// A client's check before it connects: on Unix, one of this user's label
+    /// sockets must be in a directory as a server makes it, as tmux's client
+    /// checks its own. Does nothing for any other path, or on Windows.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` for a directory that is not there (no server), and
+    /// `PermissionDenied` for one that is not a directory (a symlink), is
+    /// another user's, or is open to others.
+    pub fn check_socket_dir(&self) -> io::Result<()> {
+        #[cfg(unix)]
+        if self.is_own_label()
+            && let Some(dir) = self.path.parent()
+        {
+            check_private_dir(dir)?;
+        }
+        Ok(())
+    }
+
+    /// A client's check once connected, before it sends a byte. It asks
+    /// about the connection, not the path.
+    ///
+    /// - At one of this user's label sockets the server runs as this user; on
+    ///   Windows the pipe is this user's or an elevated process's too.
+    /// - On Windows, the server of a pipe this user owns at any other path
+    ///   runs as this user too.
+    /// - Any other path is left to whoever chose it (`server-access`).
+    ///
+    /// # Errors
+    ///
+    /// `PermissionDenied`, naming the path, where the server is not one to
+    /// talk to or that cannot be told.
+    pub fn check_server(&self, stream: &Stream) -> io::Result<()> {
+        let refused = |why: String| {
+            let path = self.path.display();
+            io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("refusing the server at {path}: {why}"),
+            )
+        };
+        #[cfg(unix)]
+        let checked = if self.is_own_label() {
+            verify_peer_is_owner(stream)
+        } else {
+            Ok(())
+        };
+        #[cfg(windows)]
+        let checked = current_user().and_then(|me| {
+            let pipe = win_user::pipe_security(stream, &me)?;
+            judge_pipe(self.is_own_label(), &me, &pipe, || peer_user(stream))
+        });
+        checked.map_err(|e| refused(format!("{e}; {ELSEWHERE}")))?;
+        // A client's rule alone.
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        if self.is_own_label() {
+            let uid = peer_uid(stream).map_err(|e| refused(e.to_string()))?;
+            let read = |path| std::fs::read_to_string(path).unwrap_or_default();
+            let overflow = read("/proc/sys/kernel/overflowuid");
+            if !uid_names_the_peer(uid, &overflow, &read("/proc/self/uid_map")) {
+                // `ELSEWHERE` would not help: any label socket reads the same.
+                return Err(refused(format!(
+                    "uid {uid} stands for every user this user namespace cannot name; \
+                     use a -S path outside tmxr-{uid}"
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// Bind a listener at this endpoint, open to `access`, replacing a stale
@@ -413,6 +509,68 @@ pub fn verify_peer_is_owner(stream: &Stream) -> io::Result<()> {
     }
 }
 
+/// What to do where another user holds this one's socket.
+#[cfg(unix)]
+const ELSEWHERE: &str = "set TMXR_TMPDIR to a directory only you can write to";
+/// What to do where another user holds this one's pipe.
+#[cfg(windows)]
+const ELSEWHERE: &str = "run this client elevated if the server is your own elevated one, \
+                         else use another server name (-L or -S)";
+
+/// `BUILTIN\Administrators`, which owns what an elevated process creates.
+#[cfg(any(windows, test))]
+const ADMINISTRATORS_SID: &str = "S-1-5-32-544";
+
+/// winerror.h's `ERROR_ACCESS_DENIED`.
+#[cfg(any(windows, test))]
+const ERROR_ACCESS_DENIED: i32 = 5;
+
+/// What the security descriptor of a connected Windows pipe says.
+#[cfg(any(windows, test))]
+#[derive(Debug)]
+struct PipeSecurity {
+    /// The SID that owns the pipe.
+    owner: String,
+    /// It grants nothing to anyone but the asking user and `SYSTEM`.
+    private: bool,
+}
+
+/// Whether a client takes the server of a Windows pipe. `own_label`: the path
+/// is one of its user's label pipes; `me`: its user's SID; `server` asks for
+/// the SID the server's process runs as.
+#[cfg(any(windows, test))]
+fn judge_pipe(
+    own_label: bool,
+    me: &str,
+    pipe: &PipeSecurity,
+    server: impl FnOnce() -> io::Result<String>,
+) -> io::Result<()> {
+    let refused = |why| Err(io::Error::new(io::ErrorKind::PermissionDenied, why));
+    if pipe.owner != me {
+        if !own_label {
+            return Ok(());
+        }
+        if pipe.owner != ADMINISTRATORS_SID {
+            return refused(format!("the pipe belongs to user {}", pipe.owner));
+        }
+    }
+    // The pipe's owner and the server's process are checked separately.
+    match server() {
+        Ok(user) if user == me => Ok(()),
+        Ok(user) => refused(format!("peer user {user} is not owner {me}")),
+        // A plain client cannot open the process of its own user's elevated
+        // server from another logon session (the server started over SSH).
+        Err(e)
+            if pipe.owner == ADMINISTRATORS_SID
+                && pipe.private
+                && e.raw_os_error() == Some(ERROR_ACCESS_DENIED) =>
+        {
+            Ok(())
+        }
+        Err(e) => Err(e),
+    }
+}
+
 /// The user this process runs as: effective uid on Unix, token user SID on
 /// Windows.
 pub fn current_user() -> io::Result<String> {
@@ -431,9 +589,13 @@ pub fn current_user() -> io::Result<String> {
 /// Unix (`SO_PEERCRED` / `LOCAL_PEERCRED` / `LOCAL_PEEREID`), token user SID
 /// on Windows (from the pipe peer's process id).
 pub fn peer_user(stream: &Stream) -> io::Result<String> {
-    use interprocess::local_socket::traits::StreamCommon as _;
-    #[cfg(unix)]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     {
+        peer_uid(stream).map(|uid| uid.to_string())
+    }
+    #[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
+    {
+        use interprocess::local_socket::traits::StreamCommon as _;
         stream
             .peer_creds()?
             .euid()
@@ -442,6 +604,7 @@ pub fn peer_user(stream: &Stream) -> io::Result<String> {
     }
     #[cfg(windows)]
     {
+        use interprocess::local_socket::traits::StreamCommon as _;
         let pid = stream
             .peer_creds()?
             .pid()
@@ -450,15 +613,68 @@ pub fn peer_user(stream: &Stream) -> io::Result<String> {
     }
 }
 
+/// The uid at the other end of `stream`, as `SO_PEERCRED` gives it. The PID
+/// beside it is not read: it is 0 for a peer outside this PID namespace (a
+/// server on the host of a container), which `interprocess` takes for no
+/// peer at all.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn peer_uid(stream: &Stream) -> io::Result<libc::uid_t> {
+    use std::os::fd::{AsFd as _, AsRawFd as _};
+    let Stream::UdSocket(socket) = stream;
+    let mut cred = libc::ucred {
+        pid: 0,
+        uid: libc::uid_t::MAX,
+        gid: 0,
+    };
+    let size = std::mem::size_of_val(&cred);
+    let mut len = libc::socklen_t::try_from(size).map_err(io::Error::other)?;
+    // SAFETY: `socket` keeps the descriptor open for the call; `cred` and
+    // `len` are live, and `len` holds the size of `cred`, which bounds what
+    // is written.
+    let got = unsafe {
+        libc::getsockopt(
+            socket.as_fd().as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&raw mut cred).cast(),
+            &raw mut len,
+        )
+    };
+    if got != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if len as usize != size {
+        return Err(io::Error::other("the peer's user is unknown"));
+    }
+    Ok(cred.uid)
+}
+
+/// Whether `uid`, read by `SO_PEERCRED`, is the peer's own. A user this user
+/// namespace has no uid for reads as the overflow uid, whoever it is; only a
+/// namespace that maps every uid to itself has none. `overflow` and `uid_map`
+/// are the text of `/proc/sys/kernel/overflowuid` and `/proc/self/uid_map`.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn uid_names_the_peer(uid: libc::uid_t, overflow: &str, uid_map: &str) -> bool {
+    // The kernel's default, where it cannot be read.
+    const OVERFLOW_UID: libc::uid_t = 65534;
+    uid != overflow.trim().parse().unwrap_or(OVERFLOW_UID)
+        || uid_map.split_whitespace().eq(["0", "0", "4294967295"])
+}
+
 #[cfg(windows)]
 mod win_user {
     use std::io;
     use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
 
-    use windows_sys::Win32::Foundation::{HANDLE, LocalFree};
-    use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
+    use interprocess::local_socket::Stream;
+    use windows_sys::Win32::Foundation::{ERROR_SUCCESS, HANDLE, LocalFree};
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertSidToStringSidW, GetSecurityInfo, SE_KERNEL_OBJECT,
+    };
     use windows_sys::Win32::Security::{
-        GetTokenInformation, PSID, TOKEN_QUERY, TOKEN_USER, TokenUser,
+        ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, DACL_SECURITY_INFORMATION, GetAce,
+        GetTokenInformation, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, TOKEN_QUERY,
+        TOKEN_USER, TokenUser,
     };
     use windows_sys::Win32::System::Threading::{
         GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -469,6 +685,81 @@ mod win_user {
         // SAFETY: GetCurrentProcess has no preconditions; its pseudo-handle
         // needs no closing.
         token_user(unsafe { GetCurrentProcess() })
+    }
+
+    /// winnt.h's `SYSTEM`, the local system account.
+    const SYSTEM_SID: &str = "S-1-5-18";
+    /// winnt.h's `ACCESS_ALLOWED_ACE_TYPE`.
+    const ACCESS_ALLOWED: u8 = 0;
+
+    /// Who owns the pipe `stream` is connected to, and whether it is closed
+    /// to all but `me` and `SYSTEM`: read together from the connected handle.
+    pub fn pipe_security(stream: &Stream, me: &str) -> io::Result<super::PipeSecurity> {
+        use std::os::windows::io::AsHandle as _;
+        let Stream::NamedPipe(pipe) = stream;
+        let mut owner: PSID = std::ptr::null_mut();
+        let mut list: *mut ACL = std::ptr::null_mut();
+        let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+        // SAFETY: `pipe` keeps the handle open for the call; owner, list and
+        // descriptor are live out-pointers, and nothing else is asked for.
+        let error = unsafe {
+            GetSecurityInfo(
+                pipe.as_handle().as_raw_handle(),
+                SE_KERNEL_OBJECT,
+                OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                &raw mut owner,
+                std::ptr::null_mut(),
+                &raw mut list,
+                std::ptr::null_mut(),
+                &raw mut descriptor,
+            )
+        };
+        if error != ERROR_SUCCESS {
+            return Err(io::Error::from_raw_os_error(error.cast_signed()));
+        }
+        let security = sid_string(owner).and_then(|owner| {
+            // SAFETY: list is null or the descriptor's, alive until below.
+            let private = unsafe { grants_only(list, &[me, SYSTEM_SID]) }?;
+            Ok(super::PipeSecurity { owner, private })
+        });
+        // SAFETY: on success GetSecurityInfo allocated descriptor, which
+        // owner and list point into; none is used after this.
+        unsafe { LocalFree(descriptor) };
+        security
+    }
+
+    /// Whether every entry of the access list `list` allows one of `sids`. A
+    /// missing list allows everyone, and any other kind of entry counts
+    /// against it.
+    ///
+    /// # Safety
+    ///
+    /// `list` is null or points to a valid access list.
+    unsafe fn grants_only(list: *const ACL, sids: &[&str]) -> io::Result<bool> {
+        if list.is_null() {
+            return Ok(false);
+        }
+        // SAFETY: not null, so a valid list by the caller's promise.
+        let count = unsafe { (*list).AceCount };
+        for index in 0..u32::from(count) {
+            let mut entry = std::ptr::null_mut();
+            // SAFETY: list is valid and entry a live out-pointer.
+            if unsafe { GetAce(list, index, &raw mut entry) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            // SAFETY: GetAce gave an entry of the list, which begins with a
+            // header.
+            if unsafe { (*entry.cast::<ACE_HEADER>()).AceType } != ACCESS_ALLOWED {
+                return Ok(false);
+            }
+            // SAFETY: an entry of this type is an ACCESS_ALLOWED_ACE, whose
+            // SID begins at `SidStart`.
+            let sid = unsafe { &raw mut (*entry.cast::<ACCESS_ALLOWED_ACE>()).SidStart };
+            if !sids.contains(&sid_string(sid.cast())?.as_str()) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// The SID of the user `pid` runs as.
@@ -538,7 +829,8 @@ mod win_user {
     /// The `S-1-5-…` form of `sid`.
     fn sid_string(sid: PSID) -> io::Result<String> {
         let mut out: *mut u16 = std::ptr::null_mut();
-        // SAFETY: sid is a valid SID from a token and out a live out-pointer.
+        // SAFETY: sid is a valid SID from a token or a security descriptor,
+        // and out a live out-pointer.
         if unsafe { ConvertSidToStringSidW(sid, &raw mut out) } == 0 {
             return Err(io::Error::last_os_error());
         }
@@ -557,7 +849,12 @@ mod win_user {
 #[cfg(unix)]
 fn private_dir() -> PathBuf {
     let base = socket_base(|k| std::env::var_os(k));
-    base.join(format!("tmxr-{}", current_uid()))
+    base.join(private_dir_name())
+}
+
+#[cfg(unix)]
+fn private_dir_name() -> String {
+    format!("tmxr-{}", current_uid())
 }
 
 #[cfg(unix)]
@@ -581,10 +878,16 @@ fn socket_base(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> PathBuf {
 
 #[cfg(windows)]
 fn label_path(label: &str) -> io::Result<PathBuf> {
+    Ok(PathBuf::from(format!("{}{label}", label_prefix())))
+}
+
+/// What the pipe of each of this user's labels begins with.
+#[cfg(windows)]
+fn label_prefix() -> String {
     let user = std::env::var("USERNAME").unwrap_or_else(|_| "user".to_owned());
     // A backslash is the only character a pipe name cannot contain.
     let user = user.replace('\\', "_");
-    Ok(PathBuf::from(format!(r"\\.\pipe\tmxr-{user}-{label}")))
+    format!(r"\\.\pipe\tmxr-{user}-")
 }
 
 #[cfg(unix)]
@@ -594,12 +897,10 @@ fn current_uid() -> u32 {
 }
 
 /// Create `dir` (and any missing parents) with mode `0700` if missing, then
-/// insist it is a directory
-/// (not a symlink) owned by us with no group or other permissions — the same
-/// checks tmux applies to its socket directory.
+/// insist on what [`check_private_dir`] does.
 #[cfg(unix)]
 fn ensure_private_dir(dir: &Path) -> io::Result<()> {
-    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    use std::os::unix::fs::DirBuilderExt;
     match std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -609,23 +910,31 @@ fn ensure_private_dir(dir: &Path) -> io::Result<()> {
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
         Err(e) => return Err(e),
     }
+    check_private_dir(dir)
+}
+
+/// Insist `dir` is a directory (not a symlink) owned by us with no group or
+/// other permissions: the same checks tmux applies to its socket directory.
+#[cfg(unix)]
+fn check_private_dir(dir: &Path) -> io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
     let meta = std::fs::symlink_metadata(dir)?;
-    let problem = if !meta.file_type().is_dir() {
-        Some("is not a directory")
+    let (why, fix) = if !meta.file_type().is_dir() {
+        (
+            "is not a directory",
+            "remove it if it is yours, else set TMXR_TMPDIR to a directory only you can write to",
+        )
     } else if meta.uid() != current_uid() {
-        Some("is owned by another user")
+        ("is owned by another user", ELSEWHERE)
     } else if meta.mode() & 0o077 != 0 {
-        Some("is accessible by other users")
+        ("is accessible by other users", "run `chmod 700` on it")
     } else {
-        None
+        return Ok(());
     };
-    match problem {
-        Some(why) => Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            format!("socket directory {} {why}", dir.display()),
-        )),
-        None => Ok(()),
-    }
+    Err(io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        format!("socket directory {} {why}; {fix}", dir.display()),
+    ))
 }
 
 #[cfg(test)]
@@ -926,6 +1235,30 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn the_peers_user_is_read_from_the_connection() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ep = unique_endpoint(tmp.path());
+        let _listener = ep.listen(Access::Owner).unwrap();
+        let client = ep.connect().unwrap();
+        assert_eq!(peer_user(&client).unwrap(), current_user().unwrap());
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn the_overflow_uid_names_a_peer_only_where_every_uid_is_mapped() {
+        let all = "         0          0 4294967295\n";
+        let one = "         0       1000          1\n";
+        assert!(uid_names_the_peer(1000, "65534\n", one));
+        assert!(uid_names_the_peer(65534, "65534\n", all));
+        assert!(!uid_names_the_peer(65534, "65534\n", one));
+        assert!(!uid_names_the_peer(65534, "65534\n", ""));
+        // The kernel may be told another, and may not say.
+        assert!(!uid_names_the_peer(99, "99\n", one));
+        assert!(!uid_names_the_peer(65534, "", one));
+    }
+
     #[test]
     fn verify_peer_is_owner_accepts_current_user_on_holder_endpoint() {
         use interprocess::local_socket::traits::Listener as _;
@@ -955,6 +1288,93 @@ mod tests {
         assert_eq!(&buf, b"ok");
         server.join().unwrap();
         let _ = holder_ep.release();
+    }
+
+    #[test]
+    fn only_this_users_label_paths_are_held_to_its_own_server() {
+        let at = |path: &str| {
+            Endpoint::resolve(Some(Path::new(path)), None)
+                .unwrap()
+                .is_own_label()
+        };
+        assert!(Endpoint::for_label("work").unwrap().is_own_label());
+        #[cfg(unix)]
+        {
+            let own = private_dir_name();
+            // Named by `-S` or `$TMXR`, under another base directory too.
+            assert!(at(&format!("/elsewhere/{own}/default")));
+            assert!(!at(&format!("/elsewhere/{own}0/default")));
+            assert!(!at(&format!("/elsewhere/{own}/deeper/default")));
+            assert!(!at("/srv/shared/sock"));
+            assert!(!at("sock"));
+        }
+        #[cfg(windows)]
+        {
+            let own = label_prefix();
+            assert!(at(&format!("{own}default")));
+            assert!(at(&format!("{}default", own.to_ascii_uppercase())));
+            assert!(!at(r"\\.\pipe\tmxr-shared"));
+        }
+    }
+
+    #[test]
+    fn a_windows_pipes_server_is_judged_by_its_owner_and_process() {
+        const ME: &str = "S-1-5-21-1-2-3-1001";
+        const OTHER: &str = "S-1-5-21-1-2-3-1002";
+        // winerror.h's `ERROR_INVALID_PARAMETER`: no such process.
+        const GONE: i32 = 87;
+        let takes = |own_label, owner: &str, private, server: Result<&str, i32>| {
+            let pipe = PipeSecurity {
+                owner: owner.to_owned(),
+                private,
+            };
+            judge_pipe(own_label, ME, &pipe, || {
+                server
+                    .map(str::to_owned)
+                    .map_err(io::Error::from_raw_os_error)
+            })
+            .is_ok()
+        };
+        // A label pipe: this user's or an elevated one, served by this user.
+        assert!(takes(true, ME, true, Ok(ME)));
+        assert!(takes(true, ADMINISTRATORS_SID, false, Ok(ME)));
+        assert!(!takes(true, OTHER, true, Ok(ME)));
+        assert!(!takes(true, ADMINISTRATORS_SID, true, Ok(OTHER)));
+        // Another path: another user's pipe is left to the caller; this user's
+        // pipe needs this user's process.
+        assert!(takes(false, OTHER, false, Ok(OTHER)));
+        assert!(!takes(false, ME, false, Ok(OTHER)));
+        // A process that cannot be opened is taken only for an elevated
+        // server's pipe that grants no other account anything.
+        let denied = Err(ERROR_ACCESS_DENIED);
+        assert!(takes(true, ADMINISTRATORS_SID, true, denied));
+        assert!(!takes(true, ADMINISTRATORS_SID, false, denied));
+        assert!(!takes(true, ME, true, denied));
+        assert!(!takes(false, ME, true, denied));
+        assert!(!takes(true, ADMINISTRATORS_SID, true, Err(GONE)));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_pipes_list_says_whether_it_grants_only_its_owner() {
+        for (name, access, private) in [
+            ("owner", Access::Owner, true),
+            ("users", Access::Users, false),
+        ] {
+            let path = format!(r"\\.\pipe\tmxr-test-list-{name}-{}", std::process::id());
+            let ep = Endpoint {
+                path: PathBuf::from(path),
+            };
+            let _listener = ep.listen(access).unwrap();
+            let client = ep.connect().unwrap();
+            let me = current_user().unwrap();
+            let pipe = win_user::pipe_security(&client, &me).unwrap();
+            assert_eq!(pipe.private, private, "{pipe:?}");
+            assert!(
+                pipe.owner == me || pipe.owner == ADMINISTRATORS_SID,
+                "{pipe:?}"
+            );
+        }
     }
 
     #[test]

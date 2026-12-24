@@ -6,6 +6,37 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Security
+
+- **The client now checks the server before it sends anything.** Every release
+  up to 0.21.1 is affected: the client did not check who served its socket
+  before sending it its environment, directory and command line, and (from
+  0.10.0) ran a command the server answered with. It matters where other local
+  users or untrusted service accounts share the machine, as with a socket
+  directory in `/tmp`, or on a multi-user Windows host. Upgrade; the fix is in
+  the client, so running servers need no restart.
+
+  At one of your own label sockets (`-L` or the default, also when named by `-S`
+  or `$TMXR`) the client now refuses a socket directory that is a symlink,
+  another user's or accessible by others, and a server running as another user
+  (on Windows also a pipe another user created), and says which path and why. If
+  it refuses a directory of yours, run `chmod 700` on it; if the directory or
+  the server is someone else's, set `TMXR_TMPDIR` to a directory only you can
+  write to (on Windows, use another `-L` name), and consider what was in your
+  environment exposed. A server you name elsewhere, with `-S` or `$TMXR`, may
+  still be another user's, so `server-access` users attach as they did, except
+  on Windows to the label pipes of a user whose name is theirs followed by `-`
+  and more: have that server serve on a `-S` pipe with another name. A command
+  to run on detaching is now taken only from a server that has attached the
+  client.
+
+  On Windows, a plain client that cannot inspect an elevated server (one in
+  another logon session, as the desktop's is to a server started over SSH) now
+  refuses it where `socket-access = "users"`: run that client elevated.
+
+  On Linux, `nobody` in a user namespace that does not map every user is now
+  refused at its own label sockets: use a `-S` path outside `tmxr-<uid>`.
+
 ## [0.21.1] - 2026-12-23
 
 ### Fixed

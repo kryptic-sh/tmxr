@@ -22,6 +22,28 @@ A Unix domain socket, or a named pipe on Windows:
 - Unix: a label's directory is created `0700` and verified (owner, mode, not a
   symlink). A `-S` socket's directory is the user's choice, as in tmux.
 - Windows: the pipe has a protected DACL for its owner and SYSTEM.
+- A client checks the server at one of its own label sockets, however it was
+  named (`-L`, `-S` or `$TMXR`): on Unix a path in a directory `tmxr-<uid>`, on
+  Windows a pipe `tmxr-<username>-…`. Before it connects it verifies that
+  directory as the server does, and before it sends a byte, that the server's
+  process runs as its user; on Windows also that the pipe's owner is its user or
+  `Administrators`, which owns what an elevated process creates. A refusal is an
+  error, never taken for no server. Any other path is the caller's choice, as
+  `server-access` needs, except that on Windows a pipe the client's user owns is
+  taken only from a process of that user.
+- On Windows a plain client cannot inspect the process of an elevated server
+  started in another logon session (over SSH, say). It takes such a server only
+  where the pipe grants nothing to anyone but that user and `SYSTEM`, so with
+  `socket-access = "users"` it is refused.
+- A Windows pipe name does not mark where the user ends and the label begins, so
+  a user `a` cannot attach to the label pipes of a user `a-b` (`tmxr-a-…`): the
+  client takes them for its own. That server serves such a guest on a `-S` pipe
+  with another name.
+- On Linux, `nobody` (the overflow uid) in a user namespace that does not map
+  every user is refused at its own label sockets, as that uid stands for any
+  user the namespace cannot name: it needs a `-S` path outside `tmxr-<uid>`.
+- A client runs a command the server gives it (`Detached`'s `exec`, `Lock`) only
+  once the server has attached it.
 - `socket-access = "users"`, read once when the server starts, opens the
   endpoint to other local users. It cannot change later: `interprocess` creates
   each pipe instance from the listener's options, without `WRITE_DAC`.

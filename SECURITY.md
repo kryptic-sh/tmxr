@@ -22,12 +22,29 @@ days from acknowledgment, extendable for complex issues.
 ## Threat model
 
 A tmxr server runs programs and accepts commands on your behalf, so anything
-that can talk to its socket can run code as you. The design
-([docs/protocol.md](docs/protocol.md)) restricts that to your own user:
+that can talk to its socket can run code as you. A client hands its server its
+environment and what you type, and runs what it is told to on detaching, so it
+checks its server too. The design ([docs/protocol.md](docs/protocol.md)):
 
-- Unix: the socket lives in a per-user directory created `0700` and verified
-  (owner, mode, not a symlink), and every connection's peer uid is checked.
-- Windows: the named pipe is created for the current user only.
+- Unix: a label's socket (`-L`, or the default) lives in a per-user directory
+  created `0700`. The server, and the client before it connects, verify it
+  (owner, mode, not a symlink). The server checks the uid of every client, and
+  the client the server's before it sends anything.
+- Windows: a label's named pipe is created for the current user only. The server
+  checks the user of every client. At a label's pipe the client, before it sends
+  anything, checks that the pipe was created by its user or by an elevated
+  process, and that the server process runs as its user; where an elevated
+  server's process cannot be inspected, it takes the pipe only if that grants
+  nothing to any account but the client's and `SYSTEM`.
+
+`socket-access = "users"` opens an endpoint to other local users, and the server
+admits only those `server-access` names.
+
+The exception to the client's check is a server you name: a `-S` path, or a
+`$TMXR` value, that is not one of your own label sockets may be another user's,
+which is how `server-access` is used, and the client trusts it as named. (On
+Windows, a named pipe that your user owns is taken only from a process of
+yours.) Name only a server whose owner you trust.
 
 Config files can bind keys to `run-shell`; treat a `config.toml` like a shell
 script you are about to run.

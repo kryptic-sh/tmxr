@@ -322,6 +322,53 @@ jobs:
           fi
           "$dir/tmxr" -S "$sock" kill-server
 
+          # A listener of the other user's where this user's own socket goes:
+          # the client refuses it. They admit this user, so only the client's
+          # checks keep it from listing their sessions. First in a directory
+          # they made, in one every user can write to, as /tmp is.
+          uid=$(id -u)
+          base="$dir/base"
+          mkdir "$base"
+          chmod 1777 "$base"
+          theirs="$base/tmxr-$uid/default"
+          other -S "$theirs" -f "$dir/users.toml" new-session -d -c "$dir" -s theirs
+          other -S "$theirs" server-access -a "$(id -un)"
+          sudo -u tmxrother chmod 0755 "$base/tmxr-$uid"
+          if TMXR_TMPDIR="$base" "$dir/tmxr" ls 2>"$dir/err"; then
+            echo "listed through another user's directory"; exit 1
+          fi
+          cat "$dir/err"
+          grep -q 'is owned by another user' "$dir/err"
+          # Then their socket in a directory of this user's own, where only
+          # the listener's user tells.
+          mine="$dir/mine"
+          mkdir -m 0700 "$mine" "$mine/tmxr-$uid"
+          sudo mv "$theirs" "$mine/tmxr-$uid/default"
+          if TMXR_TMPDIR="$mine" "$dir/tmxr" ls 2>"$dir/err"; then
+            echo "listed another user's server"; exit 1
+          fi
+          cat "$dir/err"
+          grep -q 'is not owner' "$dir/err"
+          sudo mv "$mine/tmxr-$uid/default" "$theirs"
+          other -S "$theirs" kill-server
+
+      # A client in a PID namespace of its own, as in a container with the
+      # host's socket directory mounted in: the kernel gives it no PID for the
+      # server, only its user.
+      - name: A client in its own PID namespace reaches its server
+        if: >-
+          !cancelled() && steps.checks.outputs.setup-ok == 'true' &&
+          fromJSON(needs.changes.outputs.run).checks['socket-acl']
+        shell: bash
+        run: |
+          set -euxo pipefail
+          tmxr="$GITHUB_WORKSPACE/target/debug/tmxr"
+          dir=$(mktemp -d /tmp/tmxr-pidns.XXXXXX)
+          TMXR_TMPDIR="$dir" "$tmxr" new-session -d -s owner
+          sudo unshare --pid --fork --setuid "$(id -u)" --setgid "$(id -g)" \
+            env HOME="$HOME" TMXR_TMPDIR="$dir" "$tmxr" ls | grep '^owner:'
+          TMXR_TMPDIR="$dir" "$tmxr" kill-server
+
   # The `linux` job's checks that depend on the OS, with the server's named pipe
   # in place of its socket. The suite on the bundled ConPTY is `test-conpty`.
   windows:
@@ -433,6 +480,45 @@ jobs:
           $r = Invoke-Other @('ls')
           if ($r.Code -eq 0) { throw 'admitted after server-access -d' }
           & "$dir\tmxr.exe" -S $open kill-server
+
+          # A listener of the other user's on the pipe of one of this user's
+          # labels: the client refuses it before sending a byte. The listener
+          # lets everyone in and reports how many bytes it was sent.
+          Set-Content -Path "$dir\listen.ps1" -Value @'
+          param([string] $Pipe)
+          $ErrorActionPreference = 'Stop'
+          $everyone = [System.Security.Principal.SecurityIdentifier]::new('S-1-1-0')
+          $security = [System.IO.Pipes.PipeSecurity]::new()
+          $security.AddAccessRule([System.IO.Pipes.PipeAccessRule]::new($everyone, 'FullControl', 'Allow'))
+          $server = [System.IO.Pipes.NamedPipeServerStreamAcl]::Create($Pipe, 'InOut', 1, 'Byte', 'None', 0, 0, $security)
+          $server.WaitForConnection()
+          Write-Output "sent $($server.Read([byte[]]::new(1), 0, 1))"
+          '@
+          $pipeName = "tmxr-$env:USERNAME-theirs"
+          $listener = Start-Process -FilePath (Get-Process -Id $PID).Path `
+            -ArgumentList '-NoProfile', '-File', "$dir\listen.ps1", $pipeName `
+            -Credential $cred -WorkingDirectory $dir -PassThru `
+            -RedirectStandardOutput "$dir\out.txt" -RedirectStandardError "$dir\err.txt"
+          $deadline = (Get-Date).AddSeconds(30)
+          while ([System.IO.Directory]::GetFiles('\\.\pipe\') -notcontains "\\.\pipe\$pipeName") {
+            if ($listener.HasExited -or (Get-Date) -gt $deadline) {
+              throw "the listener did not start: $(Get-Content -Raw "$dir\err.txt")"
+            }
+            Start-Sleep -Milliseconds 200
+          }
+          # The pipe shows before the listener waits on it.
+          Start-Sleep -Seconds 1
+          $p = Start-Process -FilePath "$dir\tmxr.exe" -ArgumentList '-L', 'theirs', 'ls' `
+            -WorkingDirectory $dir -Wait -PassThru -RedirectStandardError "$dir\theirs.txt"
+          $err = Get-Content -Raw "$dir\theirs.txt"
+          if (-not $listener.WaitForExit(30000)) {
+            $listener.Kill()
+            throw "the listener was never connected to: $err"
+          }
+          $got = Get-Content -Raw "$dir\out.txt"
+          Write-Output "their listener: exit $($p.ExitCode), stderr: $err, listener: $got"
+          if ($p.ExitCode -eq 0 -or $err -notmatch 'the pipe belongs to') { throw "not refused: $err" }
+          if ($got -notmatch 'sent 0') { throw "the listener was sent to: $got" }
           net user $name /delete | Out-Null
 
   # The `linux` job's checks that depend on the OS.

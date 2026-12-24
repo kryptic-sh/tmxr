@@ -85,7 +85,7 @@ pub fn run(opts: Options) -> io::Result<i32> {
         return Ok(1);
     }
     let wait_reattach = std::env::var_os(ENV_WAIT_REATTACH).is_some();
-    let stream = match opts.endpoint.connect() {
+    let stream = match connect(&opts.endpoint) {
         Ok(s) => s,
         Err(e) if is_no_server(&e) && (starts_server(&opts.args) || wait_reattach) => {
             if !wait_reattach {
@@ -135,7 +135,13 @@ pub fn run(opts: Options) -> io::Result<i32> {
 /// Send a single frozen `TMXC` control request over a fresh connection and
 /// read its reply.
 fn send_control(endpoint: &Endpoint, op: &ControlOp) -> io::Result<ControlReply> {
-    let mut stream = endpoint.connect()?;
+    // Its callers fall back where the old server cannot answer, so a refusal
+    // is told here.
+    let mut stream = connect(endpoint).inspect_err(|e| {
+        if e.kind() == io::ErrorKind::PermissionDenied {
+            eprintln!("{e}");
+        }
+    })?;
     write_control_op(&mut stream, op).map_err(|e| io::Error::other(e.to_string()))?;
     read_control_reply(&mut stream).map_err(|e| io::Error::other(e.to_string()))
 }
@@ -152,11 +158,21 @@ fn is_no_server(e: &io::Error) -> bool {
     )
 }
 
+/// Connect to the server at `endpoint`. Every connection the client makes is
+/// made here, so nothing is sent to a server before it is checked
+/// ([`Endpoint::check_server`]). A refusal is never [`is_no_server`].
+fn connect(endpoint: &Endpoint) -> io::Result<Stream> {
+    endpoint.check_socket_dir()?;
+    let stream = endpoint.connect()?;
+    endpoint.check_server(&stream)?;
+    Ok(stream)
+}
+
 fn wait_for_server(endpoint: &Endpoint) -> io::Result<Stream> {
     let deadline = Instant::now() + tmxr_proto::SPAWN_TIMEOUT;
     let mut delay = Duration::from_millis(10);
     loop {
-        match endpoint.connect() {
+        match connect(endpoint) {
             Ok(s) => return Ok(s),
             Err(e) if is_no_server(&e) && Instant::now() < deadline => {
                 std::thread::sleep(delay);
@@ -352,11 +368,13 @@ fn session(
                 }
                 return Ok(SessionOutcome::Done(status));
             }
+            // Only an attached client is given a command to run: from a
+            // server that has not attached this one, it is not run.
             ServerMsg::Detached {
                 reason,
                 exec: Some(argv),
                 ..
-            } => {
+            } if send.is_none() => {
                 drop(term.take());
                 let upgrading = reason == "server upgrading";
                 let extra_env = upgrading.then_some((ENV_WAIT_REATTACH, "1"));
