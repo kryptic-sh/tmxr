@@ -337,6 +337,8 @@ fn choose_tree_t_starts_from_its_target() {
     t.run(&["choose-tree", "-w", "-t", "bb:1"]);
     s.wait_for("bb:1 current", |text| text.contains("* bb:1 second"));
     s.send(b"\x1b");
+    // Gone before the next opens, which a late Escape would close.
+    s.wait_for("picker closed", |text| !text.contains("* bb:1 second"));
     t.run(&["choose-tree"]);
     s.wait_for("aa current", |text| text.contains("* aa:"));
 }

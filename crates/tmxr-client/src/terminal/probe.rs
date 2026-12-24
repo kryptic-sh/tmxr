@@ -7,6 +7,7 @@ use ttyr::event::{ColorSlot, Event, ModeSetting, Report};
 use ttyr::reader::Answers;
 
 use super::Keys;
+use super::keys::ESCAPE_TIMEOUT;
 
 /// What the terminal said when asked: whether it takes synchronized
 /// updates (DEC mode 2026), its default foreground and background colours
@@ -99,6 +100,11 @@ const SYNC_MODE: u16 = 2026;
 /// How long the probe waits for the terminal's answers.
 pub const PROBE_WAIT: Duration = Duration::from_secs(1);
 
+/// [`ESCAPE_TIMEOUT`] while the probe reads, when the answers are what is
+/// expected and nobody waits on an Escape: an answer split across reads, over
+/// a slow link too, stays whole.
+const PROBE_ESCAPE_TIMEOUT: Duration = Duration::from_millis(500);
+
 impl Keys {
     /// Ask the terminal what [`Probe`] holds and read its answers, as tmux
     /// asks at attach. Returns them with the events read meanwhile (keys
@@ -133,7 +139,10 @@ impl Keys {
         }
         // DA1 last, as every terminal answers it, and in order.
         ttyr::execute!(out, RequestPrimaryDeviceAttributes)?;
-        let mut answers = self.reader.collect_answers(PROBE_WAIT)?;
+        self.reader.set_escape_timeout(Some(PROBE_ESCAPE_TIMEOUT));
+        let answers = self.reader.collect_answers(PROBE_WAIT);
+        self.reader.set_escape_timeout(Some(ESCAPE_TIMEOUT));
+        let mut answers = answers?;
         self.read_meta(&mut answers.events);
         let (probe, events) = Probe::read(answers, self.last.as_ref());
         self.last = Some(probe.clone());
@@ -430,6 +439,38 @@ pub(super) mod reader_tests {
         assert!(start.elapsed() >= PROBE_WAIT, "{:?}", start.elapsed());
         assert_eq!(again, first);
         assert_eq!(others, decode(b"x"));
+    }
+
+    /// An answer cut just after its `ESC`, the rest coming later, is read
+    /// as the answer and nothing is typed; a lone Escape after the probe is
+    /// read once the input's own wait is over.
+    #[test]
+    fn an_answer_split_across_reads_is_not_typed() {
+        let _turn = turn();
+        let (mut keys, mut terminal) = keys();
+        let mut later = terminal.try_clone().unwrap();
+        let answering = std::thread::spawn(move || {
+            later.write_all(b"\x1b").unwrap();
+            // Well within the probe's wait for the rest.
+            std::thread::sleep(PROBE_ESCAPE_TIMEOUT / 5);
+            later
+                .write_all(b"]10;rgb:c0c0/caca/f5f5\x1b\\\x1b[?62c")
+                .unwrap();
+        });
+        let (probe, others) = probe(&mut keys);
+        answering.join().unwrap();
+        assert_eq!(probe.fg, Some(0xc0caf5));
+        assert!(others.is_empty(), "{others:?}");
+        let start = Instant::now();
+        terminal.write_all(b"\x1b").unwrap();
+        assert_eq!(keys.read_batch().unwrap(), decode(b"\x1b"));
+        assert!(start.elapsed() >= ESCAPE_TIMEOUT, "{:?}", start.elapsed());
+        // The probe's longer wait is over with it.
+        assert!(
+            start.elapsed() < PROBE_ESCAPE_TIMEOUT,
+            "{:?}",
+            start.elapsed()
+        );
     }
 
     /// The modifiers of the next key the terminal sends after `bytes`.

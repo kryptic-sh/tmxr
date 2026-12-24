@@ -38,7 +38,9 @@ each press released at once, so a program that asked for releases never sees a
 key stuck down; whether a release comes is told by the key
 (`KeyEncoding::Windows`), not by the client, which cannot know what ConPTY will
 send. A lone Escape is held for `escape-time`, kitty's and a Windows console's
-too, as tmux holds every one.
+too, as tmux holds every one. Before that, a client reading its terminal's bytes
+holds an `ESC` for `ESCAPE_TIMEOUT` (`PROBE_ESCAPE_TIMEOUT` while it probes the
+terminal), so that a reply split across reads is not read as typing.
 
 The pickers' and the prompt's own keys are in no key table and cannot be
 rebound.

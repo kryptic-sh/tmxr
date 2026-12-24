@@ -26,7 +26,7 @@ redundant_pub_crate = "warn"
 # The panes' terminal emulator, kryptic-sh's own (it replaced vt100).
 vt1k = "0.2.2"
 # Terminal input and its event types, kryptic-sh's own (replacing crossterm).
-ttyr = "0.3.1"
+ttyr = "0.3.2"
 # internal
 tmxr-proto = { path = "crates/tmxr-proto", version = "0.21.1" }
 tmxr-command = { path = "crates/tmxr-command", version = "0.21.1" }

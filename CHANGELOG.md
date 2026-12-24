@@ -37,6 +37,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   On Linux, `nobody` in a user namespace that does not map every user is now
   refused at its own label sockets: use a `-S` path outside `tmxr-<uid>`.
 
+- **A terminal's answer is no longer typed into the pane.** A long one, such as
+  the clipboard's, or one split across reads could reach the active pane as
+  keys. Releases up to 0.21.1 are affected. The client now reads its terminal
+  with `ttyr` 0.3.2, which drops a string too long to read, and waits 10 ms for
+  the rest of a sequence (500 ms while it probes the terminal), so a lone Escape
+  reaches the server that much later, with `escape-time` counted from there.
+  Upgrade, and detach and attach again.
+
 ### Fixed
 
 - **A program's long clipboard copy is no longer lost.** With

@@ -13,6 +13,11 @@ use ttyr::event::{KeyCode, KeyEventKind, KeyModifiers};
 
 use super::probe::Probe;
 
+/// How long input waits for the rest of a sequence before reading what it
+/// has as typed: a reply from the terminal split across reads stays whole,
+/// and a lone Escape is held no longer than by tmux's default `escape-time`.
+pub(super) const ESCAPE_TIMEOUT: Duration = Duration::from_millis(10);
+
 /// The terminal's input, read only by the input thread once it runs; it
 /// lends it out while paused ([`Input::pause`](super::Input::pause)):
 /// ttyr's reader, the one reader of the terminal in the process, which also
@@ -112,7 +117,8 @@ impl Keys {
     #[cfg(unix)]
     pub fn open() -> io::Result<Self> {
         let tty = tty()?;
-        let reader = ttyr::reader::Reader::from_fd(tty.try_clone()?)?;
+        let mut reader = ttyr::reader::Reader::from_fd(tty.try_clone()?)?;
+        reader.set_escape_timeout(Some(ESCAPE_TIMEOUT));
         Ok(Self {
             reader,
             tty,
@@ -126,8 +132,10 @@ impl Keys {
     /// which turns the console's resize records on.
     #[cfg(windows)]
     pub fn open() -> io::Result<Self> {
+        let mut reader = ttyr::reader::Reader::open()?;
+        reader.set_escape_timeout(Some(ESCAPE_TIMEOUT));
         Ok(Self {
-            reader: ttyr::reader::Reader::open()?,
+            reader,
             last: None,
             kitty_keyboard: false,
             console: (!reads_vt()).then(ConsoleBytes::default),

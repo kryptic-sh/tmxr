@@ -2704,9 +2704,9 @@ checksum = "d0af592be68c579aa78a16846bd19422978c3c52e438523d45ff5d1bff1f9d4a"
 
 [[package]]
 name = "ttyr"
-version = "0.3.1"
+version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0c4816cb6a45e67d86e85ac2d3fd8ecc6edd0683e915106cddbdc42ee385a612"
+checksum = "542ab3815254fbd9e7efbdc1b012f41495fb19156782d54e7beb749698642841"
 dependencies = [
  "bitflags 2.13.2",
  "rustix",
