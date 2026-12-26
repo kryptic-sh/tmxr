@@ -1,4 +1,4 @@
-# 22. Refactor: file sizes, seams, names and Rust idiom
+# Refactor: file sizes, seams, names and Rust idiom
 
 ## Status
 
@@ -186,10 +186,11 @@ compile error. Only test names under three words were checked.
 - **Duplicates.** `HOLDER_ARG` (`pane_io.rs`, the holder), `REPLAY_PIECE` (the
   holder, `holder_state.rs`), `fnv1a_64` (`socket.rs`, `state_file.rs`; output
   must not change), `spawn_detached` with `quote_arg` (`tmxr-client`'s
-  `spawn.rs`, `pane_io.rs`; plan 19 meant them to be shared) and the basename
-  helpers `resurrect::program_name` and `util::process_name`. The last two
-  differ: only one strips a leading `-`, and they treat a bare `.exe` apart. Pin
-  both behaviours before merging. `strip_prefix_ignore_case` (`colour.rs`) and
+  `spawn.rs`, `pane_io.rs`; the [pane-holders default](pane-holders-default.md)
+  plan meant them to be shared) and the basename helpers
+  `resurrect::program_name` and `util::process_name`. The last two differ: only
+  one strips a leading `-`, and they treat a bare `.exe` apart. Pin both
+  behaviours before merging. `strip_prefix_ignore_case` (`colour.rs`) and
   `strip_prefix_any_case` (`keys/names.rs`) are the same function.
 - **Repeated code.** The hook arms of `Vars::get` all call `get_var` with their
   own name: one arm. `Pane { … }` is built in `spawn_pane`, the split failure
@@ -202,10 +203,11 @@ compile error. Only test names under three words were checked.
 ## Slices
 
 One commit each, one coder and one review each. One fix and the `vt1k` upgrade
-come first, then what plan 19 phase 7 would otherwise collide with. The rest
-waits until phase 7 ends: the commit that turns `pane-holders` on by default is
-on `main`, or the owner decides to leave it off. It runs in three phases, moves,
-cuts and the rest, with a stop for the owner after each.
+come first, then what phase 7 of the
+[pane-holders default](pane-holders-default.md) plan would otherwise collide
+with. The rest waits until phase 7 ends: the commit that turns `pane-holders` on
+by default is on `main`, or the owner decides to leave it off. It runs in three
+phases, moves, cuts and the rest, with a stop for the owner after each.
 
 A **move proof** is: the removed lines equal the added lines apart from `use`,
 `mod`, `impl` headers, visibility and module docs; `cargo nextest list` shows
@@ -231,7 +233,7 @@ test. Private items get `pub(super)`, not `pub(crate)`, where that is enough.
    0.2.2 is then refused, and its pane replays from the holder's ring: say so in
    the changelog.
 
-### Before plan 19 phase 7
+### Before phase 7 of pane-holders-default
 
 4. Pin the state file: a golden digest of `encode_state_bytes` for a fully
    filled `ServerState`, with both `SavedOptionValue` variants, shown to fail
@@ -258,8 +260,9 @@ test. Private items get `pub(super)`, not `pub(crate)`, where that is enough.
     already depend on. Compare the two copies first. Keep the Windows quoting
     tests.
 
-Then plan 19 phase 7. Nothing below starts until the commit that turns
-`pane-holders` on by default is on `main`, or the owner decides to leave it off.
+Then phase 7 of the pane-holders-default plan. Nothing below starts until the
+commit that turns `pane-holders` on by default is on `main`, or the owner
+decides to leave it off.
 
 ### Phase 1: moves
 
@@ -407,8 +410,8 @@ the owner.
   root never compiles it, and it imports `tmxr_server` and `tmxr_term` paths.
 - `ci-scope.py`'s self-test names `lib.rs` paths of three crates. No slice moves
   them.
-- `docs/backlog/`, the topic docs and plan 19 name source files and symbols.
-  Each move updates what names what it moved.
+- `docs/backlog/`, the topic docs and the pane-holders-default plan name source
+  files and symbols. Each move updates what names what it moved.
 - A variable renamed in code but not in a workflow, or the other way round (see
   Names).
 
@@ -429,9 +432,10 @@ bump; that is expected between releases.
 
 ## Order against other plans and open branches
 
-- **Plan 19 phase 7** (measure, then turn `pane-holders` on) works in
-  `pane_io.rs` and the holder. Slices 2 and 4 to 13 come before it, so its fixes
-  land in the split files. Its two builds must not straddle a slice.
+- **Phase 7 of the [pane-holders default](pane-holders-default.md) plan**
+  (measure, then turn `pane-holders` on) works in `pane_io.rs` and the holder.
+  Slices 2 and 4 to 13 come before it, so its fixes land in the split files. Its
+  two builds must not straddle a slice.
 - **`vt1k`**: slice 2, then slice 3 once 0.3.0 is out. `park/alt-screen-fixes`
   changes `Emulator::snapshot`: slice 23 comes before it or after it, not beside
   it.

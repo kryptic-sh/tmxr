@@ -8,7 +8,7 @@ and `search` types and completes command names inline, with no menu and no
 session or window names. The corpus cases (`prompt_tab_*`,
 `command_prompt_tab_completes_as_tmux`) are in `known_divergences.toml`, marked
 `tmux 3.8: no Tab completion menu`. Parked by the owner (2026-11-27); the
-[refactor plan](../plan/22-refactor.md) keeps the menu.
+[refactor plan](../plan/refactor.md) keeps the menu.
 
 - (a) Keep the menu as a deliberate difference: no work.
 - (b) Follow 3.8: drop the menu and target types from `overlay/prompt.rs` and

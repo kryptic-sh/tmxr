@@ -5,7 +5,7 @@ and program live in a small process, `tmxr __holder`, that outlives the server,
 so a server can be upgraded or can crash without ending the programs. Chosen
 over the server re-executing itself, handing its descriptors to a new one, and a
 resurrect restart, as the one that works the same on Unix and Windows. Making it
-the default waits on [measurement](plan/19-pane-holders.md).
+the default waits on [measurement](plan/pane-holders-default.md).
 
 The holder is `apps/tmxr/src/holder.rs`, its protocol `tmxr-proto`'s
 `holder.rs`, the server's side `tmxr-server`'s `pane_io.rs`, and the state file

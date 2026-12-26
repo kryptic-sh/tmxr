@@ -9,7 +9,7 @@ rule. hjkl's (`apps/hjkl/src/render.rs`, `picker_overlay`) is a centred popup
 with the query in its own box (`/ ` prompt, active border), the list in a second
 box with a bold selection and matched characters in the search colour, and the
 preview beside the list when wide enough (`hjkl_picker_tui::preview_pane`). Not
-compared side by side in a terminal. The [refactor](../plan/22-refactor.md) asks
+compared side by side in a terminal. The [refactor](../plan/refactor.md) asks
 for its slices 17 and 25 first.
 
 To decide:

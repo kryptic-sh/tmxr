@@ -1,4 +1,4 @@
-# 19 — Pane holders: make them the default
+# Pane holders: make them the default
 
 ## Status
 
