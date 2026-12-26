@@ -23,13 +23,12 @@ env:
 
 # A newer push to a branch replaces the smoke run still going or queued. The
 # nightly (scheduled) and manual runs are long and started on purpose, so each
-# keeps its own group per ref and sha and is never cancelled, by a push or by
+# gets a group of its own (the run id) and is never cancelled, by a push or by
 # another run.
 concurrency:
   group: >-
-    fuzz-${{ github.workflow }}-${{ (github.event_name == 'push' &&
-    github.ref_type == 'branch' && github.ref) || format('{0}-{1}', github.ref,
-    github.sha) }}
+    fuzz-${{ github.workflow }}-${{ github.event_name == 'push' &&
+    github.ref_type == 'branch' && github.ref || github.run_id }}
   cancel-in-progress: >-
     ${{ github.event_name == 'push' && github.ref_type == 'branch' }}
 
