@@ -104,6 +104,14 @@ Rust code is always idiomatic.
 
 - Write code that rustfmt and clippy leave alone, and follow the Rust API
   Guidelines. Use the newest stable edition the MSRV allows.
+- Imports have one item per line, through the alias
+  `fmtv = "fmt --all -- --config imports_layout=Vertical"` in
+  `.cargo/config.toml`: format with `cargo fmtv`, check with
+  `cargo fmtv --check`, and never run a plain `cargo fmt`, which undoes it.
+  Stable ignores the option in `rustfmt.toml`, so pass the same `--config` to a
+  bare `rustfmt`. For a separate workspace, run the alias inside it. An existing
+  repository keeps plain `cargo fmt` until a commit of its own adds the alias,
+  reformats and switches CI.
 - The shared clippy lints go in `[workspace.lints.clippy]`, with
   `lints.workspace = true` in each member (`[lints.clippy]` for a single crate),
   beside any the repository adds: `deny` for `or_fun_call` and
@@ -329,14 +337,14 @@ What CI runs ([ci.yml](.github/workflows/ci.yml)), with stable Rust and
 `RUSTFLAGS="-D warnings"`; the MSRV is `rust-version` in `Cargo.toml`:
 
 ```sh
-cargo fmt --all --check
+cargo fmtv --check
 cargo clippy --workspace --all-targets --locked --all-features -- -D warnings
 cargo build --workspace --locked --all-features
 cargo nextest run --workspace --locked --all-features
 TMXR_E2E_PANE_HOLDERS=1 cargo nextest run -p tmxr-cli --test e2e --all-features --locked
 cargo test --doc --workspace --locked --all-features
 cargo machete && cargo deny --all-features check && cargo audit
-cargo fmt --manifest-path fuzz/Cargo.toml --all --check
+(cd fuzz && cargo fmtv --check)
 cargo clippy --manifest-path fuzz/Cargo.toml --all-targets --locked -- -D warnings
 cargo test --manifest-path fuzz/Cargo.toml --locked
 ```

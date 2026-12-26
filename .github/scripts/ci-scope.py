@@ -57,6 +57,7 @@ DEPENDENCY = ["deny"]
 # Paths that change what every job builds or how it runs.
 EVERYTHING = [
     ".github/*",
+    ".cargo/*",
     ".config/*",
     ".gitattributes",
     "Cargo.toml",
@@ -73,6 +74,7 @@ NOTHING = [
     "*.md",
     "LICENSE",
     ".editorconfig",
+    ".git-blame-ignore-revs",
     ".gitignore",
     # Release packaging: read only by the build and publish jobs, which never
     # run on a pull request.
@@ -221,13 +223,23 @@ class Rules(unittest.TestCase):
         return {name for name, why in r.items() if why}
 
     def test_docs_only_runs_nothing(self):
-        self.assertEqual(self.run_for("docs/backlog.md", "README.md", "CHANGELOG.md"), set())
+        self.assertEqual(
+            self.run_for(
+                "docs/backlog.md", "README.md", "CHANGELOG.md", ".git-blame-ignore-revs"
+            ),
+            set(),
+        )
 
     def test_unknown_path_runs_everything(self):
         self.assertEqual(self.run_for("docs/a.md", "scripts/new.sh"), self.everything)
 
     def test_workflow_and_lockfile_run_everything(self):
-        for p in (".github/workflows/ci.yml", "Cargo.lock", "rust-toolchain.toml"):
+        for p in (
+            ".github/workflows/ci.yml",
+            ".cargo/config.toml",
+            "Cargo.lock",
+            "rust-toolchain.toml",
+        ):
             self.assertEqual(self.run_for(p), self.everything, p)
 
     def test_shared_crate_runs_its_dependents(self):
