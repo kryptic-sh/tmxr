@@ -30,8 +30,23 @@ pub mod process;
 pub mod pty;
 pub mod sync;
 
-pub use emulator::{Emulator, Query, ShellMark, SnapshotError, screen_size};
-pub use encode::{
-    ExtendedKeys, ExtendedKeysFormat, InputModes, conpty_key, encode_key, encode_paste,
+pub use emulator::{
+    Emulator,
+    Query,
+    ShellMark,
+    SnapshotError,
+    screen_size,
 };
-pub use pty::{Pty, PtyEvent, SpawnSpec};
+pub use encode::{
+    ExtendedKeys,
+    ExtendedKeysFormat,
+    InputModes,
+    conpty_key,
+    encode_key,
+    encode_paste,
+};
+pub use pty::{
+    Pty,
+    PtyEvent,
+    SpawnSpec,
+};

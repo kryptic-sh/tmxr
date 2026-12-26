@@ -7,12 +7,27 @@
 //! no pane has that id.
 
 use ratatui::layout::Rect;
-use tmxr_term::{Emulator, Pty, encode_key, encode_paste};
-use ttyr::event::{KeyCode, KeyEvent, KeyModifiers};
+use tmxr_term::{
+    Emulator,
+    Pty,
+    encode_key,
+    encode_paste,
+};
+use ttyr::event::{
+    KeyCode,
+    KeyEvent,
+    KeyModifiers,
+};
 
-use crate::model::{ClientId, PaneId};
+use crate::model::{
+    ClientId,
+    PaneId,
+};
 use crate::output::OutputHandle;
-use crate::overlay::{Overlay, OverlayAction};
+use crate::overlay::{
+    Overlay,
+    OverlayAction,
+};
 use crate::server::Server;
 
 pub struct Popup {
@@ -425,12 +440,18 @@ impl Server {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use std::time::{Duration, Instant};
+    use std::time::{
+        Duration,
+        Instant,
+    };
 
     use tmxr_config::CursorStyle;
 
     use super::*;
-    use crate::model::{Environment, SessionId};
+    use crate::model::{
+        Environment,
+        SessionId,
+    };
     use crate::overlay::BoxLook;
 
     fn attached_server() -> (Server, SessionId) {

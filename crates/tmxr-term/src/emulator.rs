@@ -3,10 +3,25 @@
 use std::num::NonZeroU16;
 use std::path::PathBuf;
 
-use crate::dcs::{Dcs, DcsSplitter};
-use crate::encode::{ExtendedKeys, InputModes, KITTY_FLAGS_ENCODED};
-use crate::modes::{ModeSplitter, Piece};
-use crate::sync::{Frame, Hold, SYNC_TIMEOUT, Shown};
+use crate::dcs::{
+    Dcs,
+    DcsSplitter,
+};
+use crate::encode::{
+    ExtendedKeys,
+    InputModes,
+    KITTY_FLAGS_ENCODED,
+};
+use crate::modes::{
+    ModeSplitter,
+    Piece,
+};
+use crate::sync::{
+    Frame,
+    Hold,
+    SYNC_TIMEOUT,
+    Shown,
+};
 
 mod snapshot;
 
@@ -396,7 +411,10 @@ impl Hooks {
     /// DECRQM's answer for DEC private mode `mode`, as tmux 3.8's
     /// `INPUT_CSI_QUERY_PRIVATE`, from what the screen keeps.
     fn private_mode(&self, screen: &vt1k::Screen, mode: u16) -> u8 {
-        use vt1k::{MouseProtocolEncoding, MouseProtocolMode};
+        use vt1k::{
+            MouseProtocolEncoding,
+            MouseProtocolMode,
+        };
         match mode {
             1 => set_or_reset(screen.application_cursor()),
             // tmxr, as tmux, has no 132-column mode.

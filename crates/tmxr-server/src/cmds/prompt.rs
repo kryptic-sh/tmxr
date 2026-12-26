@@ -4,8 +4,17 @@ use std::fmt::Write as _;
 
 use tmxr_command::Parsed;
 
-use super::{Ctx, Outcome, Res, expand_for, join_args};
-use crate::model::{ClientId, PaneId};
+use super::{
+    Ctx,
+    Outcome,
+    Res,
+    expand_for,
+    join_args,
+};
+use crate::model::{
+    ClientId,
+    PaneId,
+};
 use crate::overlay::Overlay;
 use crate::server::Server;
 use crate::target;
@@ -429,7 +438,11 @@ pub(super) fn run(
             }
         }
         "run-shell" => {
-            use crate::jobs::{Job, Then, Work};
+            use crate::jobs::{
+                Job,
+                Then,
+                Work,
+            };
             let delay = match a.value('d') {
                 Some(d) => d
                     .parse::<f64>()

@@ -6,7 +6,11 @@
 //! like tmux's: the neighbour is the pane on the other side of the separator,
 //! not the next leaf in tree order.
 
-use hjkl_layout::{LayoutRect, LayoutTree, SplitDir};
+use hjkl_layout::{
+    LayoutRect,
+    LayoutTree,
+    SplitDir,
+};
 
 use crate::model::PaneId;
 

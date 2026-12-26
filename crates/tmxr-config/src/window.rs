@@ -3,8 +3,14 @@
 
 use serde::Deserialize;
 
-use crate::table::{OptionValue, options_table};
-use crate::{ScrollbarPosition, Scrollbars};
+use crate::table::{
+    OptionValue,
+    options_table,
+};
+use crate::{
+    ScrollbarPosition,
+    Scrollbars,
+};
 
 /// `cursor-style`: a pane's cursor shape when its program has not asked
 /// for one, as tmux's.

@@ -1,9 +1,17 @@
 //! Asking the terminal what it speaks, and reading its answers.
 
-use std::io::{self, Write};
+use std::io::{
+    self,
+    Write,
+};
 use std::time::Duration;
 
-use ttyr::event::{ColorSlot, Event, ModeSetting, Report};
+use ttyr::event::{
+    ColorSlot,
+    Event,
+    ModeSetting,
+    Report,
+};
 use ttyr::reader::Answers;
 
 use super::Keys;
@@ -117,8 +125,12 @@ impl Keys {
     /// made, which `ttyr` reads as the terminal's bytes.
     pub(super) fn probe(&mut self, out: &mut impl Write) -> io::Result<(Probe, Vec<Event>)> {
         use ttyr::terminal::{
-            RequestKeyboardEnhancementFlags, RequestMode, RequestPrimaryDeviceAttributes,
-            RequestSecondaryDeviceAttributes, RequestTerminalColor, RequestTerminalVersion,
+            RequestKeyboardEnhancementFlags,
+            RequestMode,
+            RequestPrimaryDeviceAttributes,
+            RequestSecondaryDeviceAttributes,
+            RequestTerminalColor,
+            RequestTerminalVersion,
         };
         ttyr::queue!(
             out,
@@ -155,7 +167,12 @@ mod tests {
     use super::*;
     use crate::terminal::keys::tests::key;
     use ttyr::event::{
-        ColorScheme, Decoder, KeyCode, KeyModifiers, KeyboardEnhancementFlags, TerminalColor,
+        ColorScheme,
+        Decoder,
+        KeyCode,
+        KeyModifiers,
+        KeyboardEnhancementFlags,
+        TerminalColor,
     };
 
     fn colour(slot: ColorSlot, rgb: (u16, u16, u16)) -> Event {
@@ -346,7 +363,11 @@ mod tests {
 pub(super) mod reader_tests {
     use std::os::fd::OwnedFd;
     use std::os::unix::net::UnixStream;
-    use std::sync::{Mutex, MutexGuard, PoisonError};
+    use std::sync::{
+        Mutex,
+        MutexGuard,
+        PoisonError,
+    };
     use std::time::Instant;
 
     use super::tests::decode;
@@ -520,7 +541,12 @@ pub(super) mod reader_tests {
 /// made, as the console writes them. Windows only.
 #[cfg(all(test, windows))]
 mod console_tests {
-    use crate::terminal::keys::console_tests::{console, inject, keys, record};
+    use crate::terminal::keys::console_tests::{
+        console,
+        inject,
+        keys,
+        record,
+    };
 
     /// Asked only for synchronized updates and its colours, then DA1, the
     /// console's answers are read as such, and none is handed on as input.

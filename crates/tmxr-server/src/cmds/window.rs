@@ -4,7 +4,14 @@ use std::fmt::Write as _;
 
 use tmxr_command::Parsed;
 
-use super::{Ctx, Outcome, client_size, cwd_arg, dir_flag, list_item};
+use super::{
+    Ctx,
+    Outcome,
+    client_size,
+    cwd_arg,
+    dir_flag,
+    list_item,
+};
 use crate::layout::Dir;
 use crate::model::SessionId;
 use crate::server::Server;

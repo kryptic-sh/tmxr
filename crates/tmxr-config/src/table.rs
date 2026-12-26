@@ -5,9 +5,24 @@
 use std::collections::BTreeMap;
 
 use crate::{
-    AlertAction, BoxLines, ClockModeStyle, CursorStyle, DestroyUnattached, DetachOnDestroy,
-    MessageLine, ModeKeys, PaneIndicators, PaneLines, PaneStatus, ScrollbarPosition, Scrollbars,
-    StatusJustify, StatusLines, StatusPosition, Visual, WindowSize,
+    AlertAction,
+    BoxLines,
+    ClockModeStyle,
+    CursorStyle,
+    DestroyUnattached,
+    DetachOnDestroy,
+    MessageLine,
+    ModeKeys,
+    PaneIndicators,
+    PaneLines,
+    PaneStatus,
+    ScrollbarPosition,
+    Scrollbars,
+    StatusJustify,
+    StatusLines,
+    StatusPosition,
+    Visual,
+    WindowSize,
 };
 
 /// An option's value: how `set-option` reads it and `show-options` prints

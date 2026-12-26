@@ -13,26 +13,64 @@
 //! `server.state.loading` so a corrupted or crashing state file is never
 //! loaded twice.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{
+    BTreeMap,
+    BTreeSet,
+    HashMap,
+};
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{
+    Path,
+    PathBuf,
+};
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{
+    Duration,
+    Instant,
+    SystemTime,
+    UNIX_EPOCH,
+};
 
 use hjkl_layout::LayoutRect;
-use serde::{Deserialize, Serialize};
-use tmxr_config::{OwnOptions, OwnSessionOptions, SessionOptions, WindowOptions};
+use serde::{
+    Deserialize,
+    Serialize,
+};
+use tmxr_config::{
+    OwnOptions,
+    OwnSessionOptions,
+    SessionOptions,
+    WindowOptions,
+};
 use tmxr_proto::socket::Endpoint;
 use tmxr_term::Emulator;
 use tracing::warn;
 
 use crate::groups::SessionGroup;
 use crate::hooks::HookTable;
-use crate::layout::{self, PaneInfo};
-use crate::model::{Environment, Pane, PaneId, Session, SessionId, Window, WindowId};
+use crate::layout::{
+    self,
+    PaneInfo,
+};
+use crate::model::{
+    Environment,
+    Pane,
+    PaneId,
+    Session,
+    SessionId,
+    Window,
+    WindowId,
+};
 use crate::output::OutputHandle;
-use crate::pane_io::{HolderClient, PaneIo, apply_modes_record};
-use crate::server::{Buffer, Server};
+use crate::pane_io::{
+    HolderClient,
+    PaneIo,
+    apply_modes_record,
+};
+use crate::server::{
+    Buffer,
+    Server,
+};
 
 /// Magic prefix of a versioned server state file.
 pub const STATE_MAGIC: [u8; 4] = *b"TMXS";
@@ -1147,7 +1185,10 @@ fn restore_own_options(
 fn ensure_private_state_dir(dir: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+        use std::os::unix::fs::{
+            DirBuilderExt as _,
+            PermissionsExt as _,
+        };
         std::fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)

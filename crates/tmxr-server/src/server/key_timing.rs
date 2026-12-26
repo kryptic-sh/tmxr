@@ -1,13 +1,25 @@
 //! `escape-time` and `assume-paste-time`: when a key is held, combined or
 //! taken as pasted text, as tmux decides it.
 
-use std::time::{Duration, Instant};
+use std::time::{
+    Duration,
+    Instant,
+};
 
-use ttyr::event::{Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use ttyr::event::{
+    Event as TermEvent,
+    KeyCode,
+    KeyEvent,
+    KeyEventKind,
+    KeyModifiers,
+};
 
 use super::Server;
 use super::input::not_typed;
-use crate::model::{ClientId, SessionId};
+use crate::model::{
+    ClientId,
+    SessionId,
+};
 
 impl Server {
     /// Whether client `id`'s terminal brackets what is pasted into it, so

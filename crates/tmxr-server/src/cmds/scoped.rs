@@ -9,11 +9,23 @@ use std::fmt::Write as _;
 
 use tmxr_command::Args;
 use tmxr_command::keys::Key;
-use tmxr_config::{PANE_OPTIONS, SessionOptions, WindowOptions};
+use tmxr_config::{
+    PANE_OPTIONS,
+    SessionOptions,
+    WindowOptions,
+};
 
-use super::{Ctx, Outcome, Res};
+use super::{
+    Ctx,
+    Outcome,
+    Res,
+};
 use crate::hooks::PANE_HOOKS;
-use crate::model::{PaneId, SessionId, WindowId};
+use crate::model::{
+    PaneId,
+    SessionId,
+    WindowId,
+};
 use crate::server::Server;
 use crate::target;
 

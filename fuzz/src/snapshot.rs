@@ -2,10 +2,19 @@
 //! any bytes, and a snapshot taken at every idle point against the same
 //! output fed straight through.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{
+    AtomicUsize,
+    Ordering,
+};
 
 use tmxr_term::palette::Palette;
-use tmxr_term::{Emulator, ExtendedKeys, InputModes, Query, ShellMark};
+use tmxr_term::{
+    Emulator,
+    ExtendedKeys,
+    InputModes,
+    Query,
+    ShellMark,
+};
 
 /// snapshot_load inputs that loaded, and snapshot_roundtrip's resumes
 /// from a snapshot: the replay test checks the seeds reach both.

@@ -4,7 +4,10 @@ use std::fmt::Write as _;
 use std::path::Path;
 use std::process::Command;
 
-use super::{Event, Server};
+use super::{
+    Event,
+    Server,
+};
 use crate::model::PaneId;
 
 /// The environment a child process starts in ([`Server::child_env`]): the

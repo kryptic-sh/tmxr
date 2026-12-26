@@ -20,18 +20,43 @@
 //! passthrough is split, which is the host's ([`passthrough_supported`]).
 
 use std::borrow::Cow;
-use std::collections::{BTreeSet, VecDeque};
-use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::collections::{
+    BTreeSet,
+    VecDeque,
+};
+use std::path::{
+    Path,
+    PathBuf,
+};
+use std::time::{
+    Duration,
+    Instant,
+};
 
-use serde::{Deserialize, Serialize};
+use serde::{
+    Deserialize,
+    Serialize,
+};
 
-use super::{Emulator, Hooks, KITTY_STACK_LIMIT, passthrough_supported};
+use super::{
+    Emulator,
+    Hooks,
+    KITTY_STACK_LIMIT,
+    passthrough_supported,
+};
 use crate::dcs::DcsSplitter;
 use crate::encode::ExtendedKeys;
 use crate::modes::ModeSplitter;
-use crate::palette::{MAX_RGB, Palette};
-use crate::sync::{Frame, Hold, MAX_DECSCUSR, SYNC_TIMEOUT};
+use crate::palette::{
+    MAX_RGB,
+    Palette,
+};
+use crate::sync::{
+    Frame,
+    Hold,
+    MAX_DECSCUSR,
+    SYNC_TIMEOUT,
+};
 
 /// What a snapshot starts with.
 const MAGIC: [u8; 8] = *b"tmxr-emu";

@@ -1,7 +1,10 @@
 //! Snapshots taken, loaded and refused.
 
 use super::*;
-use crate::{Query, ShellMark};
+use crate::{
+    Query,
+    ShellMark,
+};
 
 /// What a call's output asked for, taken as the server takes it after
 /// each read.

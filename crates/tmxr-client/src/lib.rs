@@ -9,16 +9,41 @@
 mod spawn;
 mod terminal;
 
-use std::io::{self, IsTerminal, Read, Write};
+use std::io::{
+    self,
+    IsTerminal,
+    Read,
+    Write,
+};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::{
+    Arc,
+    Mutex,
+};
+use std::time::{
+    Duration,
+    Instant,
+};
 
 use interprocess::local_socket::Stream;
-use tmxr_proto::control::{ControlOp, ControlReply, read_control_reply, write_control_op};
-use tmxr_proto::socket::{ENV_TMXR, Endpoint};
+use tmxr_proto::control::{
+    ControlOp,
+    ControlReply,
+    read_control_reply,
+    write_control_op,
+};
+use tmxr_proto::socket::{
+    ENV_TMXR,
+    Endpoint,
+};
 use tmxr_proto::{
-    ClientMsg, Hello, PROTOCOL_VERSION, ServerMsg, TerminalInfo, read_msg, write_msg,
+    ClientMsg,
+    Hello,
+    PROTOCOL_VERSION,
+    ServerMsg,
+    TerminalInfo,
+    read_msg,
+    write_msg,
 };
 
 pub use spawn::SERVER_ARG;

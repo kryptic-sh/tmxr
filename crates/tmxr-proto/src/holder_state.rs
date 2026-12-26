@@ -8,7 +8,13 @@
 
 use std::collections::VecDeque;
 
-use crate::holder::{FromHolder, HOLDER_PROTOCOL_VERSION, HolderCaps, ModesRecord, ToHolder};
+use crate::holder::{
+    FromHolder,
+    HOLDER_PROTOCOL_VERSION,
+    HolderCaps,
+    ModesRecord,
+    ToHolder,
+};
 
 /// Default output ring capacity in bytes (1 MiB).
 pub const DEFAULT_RING_CAPACITY: usize = 1 << 20;

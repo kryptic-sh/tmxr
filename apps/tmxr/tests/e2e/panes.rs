@@ -1123,15 +1123,33 @@ fn pane_holders_run_commands_resize_and_close_cleanly() {
 /// their own pane ID via `instance_id` in `$TMXR`.
 #[test]
 fn pane_holders_survive_server_restart_via_adoption() {
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::{
+        BTreeMap,
+        BTreeSet,
+    };
     use std::path::Path;
     use tmxr_proto::holder::{
-        FromHolder, HOLDER_PROTOCOL_VERSION, HolderCaps, SpawnRequest, ToHolder, read_holder_msg,
+        FromHolder,
+        HOLDER_PROTOCOL_VERSION,
+        HolderCaps,
+        SpawnRequest,
+        ToHolder,
+        read_holder_msg,
         write_holder_msg,
     };
-    use tmxr_proto::socket::{ENV_TMXR, ENV_TMXR_PANE, Endpoint, format_tmxr_env_with_instance};
+    use tmxr_proto::socket::{
+        ENV_TMXR,
+        ENV_TMXR_PANE,
+        Endpoint,
+        format_tmxr_env_with_instance,
+    };
     use tmxr_server::state_file::{
-        STATE_FILE_NAME, SavedPane, SavedSession, SavedWindow, ServerState, encode_state_bytes,
+        STATE_FILE_NAME,
+        SavedPane,
+        SavedSession,
+        SavedWindow,
+        ServerState,
+        encode_state_bytes,
         server_state_key,
     };
 
@@ -1433,7 +1451,12 @@ fn pane_holders_survive_server_restart_via_adoption() {
 fn pane_holders_upgrade_handoff_preserves_running_pane() {
     use std::path::Path;
     use tmxr_proto::PROTOCOL_VERSION;
-    use tmxr_proto::control::{ControlOp, ControlReply, read_control_reply, write_control_op};
+    use tmxr_proto::control::{
+        ControlOp,
+        ControlReply,
+        read_control_reply,
+        write_control_op,
+    };
     use tmxr_proto::socket::Endpoint;
 
     let t = Tmxr::new("upgrade");
@@ -1586,7 +1609,12 @@ fn pane_holders_upgrade_handoff_preserves_running_pane() {
 fn pane_holders_pipe_pane_survives_upgrade_handoff() {
     use std::path::Path;
     use tmxr_proto::PROTOCOL_VERSION;
-    use tmxr_proto::control::{ControlOp, ControlReply, read_control_reply, write_control_op};
+    use tmxr_proto::control::{
+        ControlOp,
+        ControlReply,
+        read_control_reply,
+        write_control_op,
+    };
     use tmxr_proto::socket::Endpoint;
 
     let t = Tmxr::new("upgradepipe");

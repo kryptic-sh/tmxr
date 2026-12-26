@@ -7,9 +7,16 @@ use std::io;
 use std::os::fd::OwnedFd;
 use std::time::Duration;
 
-use ttyr::event::{Event, Report};
+use ttyr::event::{
+    Event,
+    Report,
+};
 #[cfg(any(windows, test))]
-use ttyr::event::{KeyCode, KeyEventKind, KeyModifiers};
+use ttyr::event::{
+    KeyCode,
+    KeyEventKind,
+    KeyModifiers,
+};
 
 use super::probe::Probe;
 
@@ -463,11 +470,21 @@ pub(super) mod tests {
 #[cfg(all(test, windows))]
 pub(super) mod console_tests {
     use std::os::windows::io::AsRawHandle as _;
-    use std::sync::{Mutex, MutexGuard, PoisonError};
+    use std::sync::{
+        Mutex,
+        MutexGuard,
+        PoisonError,
+    };
 
     use windows_sys::Win32::System::Console::{
-        AllocConsole, FlushConsoleInputBuffer, INPUT_RECORD, INPUT_RECORD_0, KEY_EVENT,
-        KEY_EVENT_RECORD, KEY_EVENT_RECORD_0, WriteConsoleInputW,
+        AllocConsole,
+        FlushConsoleInputBuffer,
+        INPUT_RECORD,
+        INPUT_RECORD_0,
+        KEY_EVENT,
+        KEY_EVENT_RECORD,
+        KEY_EVENT_RECORD_0,
+        WriteConsoleInputW,
     };
 
     use super::*;

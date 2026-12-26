@@ -5,7 +5,10 @@ use std::fmt::Write as _;
 use tmxr_command::Parsed;
 use tmxr_proto::socket::Access;
 
-use super::{Ctx, Outcome};
+use super::{
+    Ctx,
+    Outcome,
+};
 use crate::access::lock;
 use crate::model::ClientId;
 use crate::server::Server;

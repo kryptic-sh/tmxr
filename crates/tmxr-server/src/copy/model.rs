@@ -3,7 +3,11 @@
 
 use std::borrow::Cow;
 
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{
+    Color,
+    Modifier,
+    Style,
+};
 
 /// One captured cell.
 #[derive(Debug, Clone, PartialEq)]

@@ -2,10 +2,25 @@
 //! (`-O`, the default), and with `-I` the command's output typed into the
 //! pane, as tmux does it (`pipe-pane 'cat >> ~/pane.log'`).
 
-use std::io::{Read as _, Write as _};
-use std::process::{Child, Stdio};
-use std::sync::mpsc::{Sender, SyncSender, sync_channel};
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::io::{
+    Read as _,
+    Write as _,
+};
+use std::process::{
+    Child,
+    Stdio,
+};
+use std::sync::mpsc::{
+    Sender,
+    SyncSender,
+    sync_channel,
+};
+use std::sync::{
+    Arc,
+    Condvar,
+    Mutex,
+    PoisonError,
+};
 use std::time::Duration;
 
 use crate::model::PaneId;

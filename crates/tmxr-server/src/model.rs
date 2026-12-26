@@ -4,11 +4,17 @@
 //! scripts stay valid. Window *indices* are per session and are what the user
 //! sees in the status line.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{
+    BTreeMap,
+    BTreeSet,
+};
 use std::path::PathBuf;
 use std::time::Instant;
 
-use hjkl_layout::{LayoutRect, LayoutTree};
+use hjkl_layout::{
+    LayoutRect,
+    LayoutTree,
+};
 use tmxr_term::Emulator;
 
 pub type SessionId = u32;

@@ -11,8 +11,15 @@
 //! pane, its window and session.
 
 use crate::cmds::Ctx;
-use crate::layout::{Dir, neighbour};
-use crate::model::{PaneId, SessionId, WindowId};
+use crate::layout::{
+    Dir,
+    neighbour,
+};
+use crate::model::{
+    PaneId,
+    SessionId,
+    WindowId,
+};
 use crate::server::Server;
 
 pub type Res<T> = Result<T, String>;

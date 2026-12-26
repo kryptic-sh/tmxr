@@ -16,11 +16,19 @@
 //! held is released. A key `send-keys` sends has no release.
 
 use tmxr_term::encode::KITTY_REPORT_EVENTS;
-use ttyr::event::{KeyEncoding, KeyEvent, KeyEventKind, KeyEventState};
+use ttyr::event::{
+    KeyEncoding,
+    KeyEvent,
+    KeyEventKind,
+    KeyEventState,
+};
 
 use super::Server;
 use crate::kitty::KeyTarget;
-use crate::model::{ClientId, PaneId};
+use crate::model::{
+    ClientId,
+    PaneId,
+};
 use crate::overlay::Overlay;
 
 /// A key a client's terminal pressed and has not yet released, and the
@@ -223,10 +231,20 @@ impl Server {
 #[cfg(test)]
 mod tests {
     use tmxr_term::encode::TMXR_KITTY_FLAGS;
-    use ttyr::event::{Event, KeyCode, KeyModifiers, ModifierKeyCode};
+    use ttyr::event::{
+        Event,
+        KeyCode,
+        KeyModifiers,
+        ModifierKeyCode,
+    };
 
     use super::*;
-    use crate::server::testing::{attached, redraw, report, say_keyboard};
+    use crate::server::testing::{
+        attached,
+        redraw,
+        report,
+        say_keyboard,
+    };
 
     fn press(c: char) -> KeyEvent {
         KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)

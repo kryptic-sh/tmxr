@@ -4,9 +4,20 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use tmxr_command::Parsed;
-use tmxr_config::{OptionValue, SessionOptions, WindowOptions};
+use tmxr_config::{
+    OptionValue,
+    SessionOptions,
+    WindowOptions,
+};
 
-use super::{Ctx, Outcome, Res, attached_client, expand_for, scoped};
+use super::{
+    Ctx,
+    Outcome,
+    Res,
+    attached_client,
+    expand_for,
+    scoped,
+};
 use crate::server::Server;
 use crate::target;
 

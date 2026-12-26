@@ -6,7 +6,12 @@ use std::str::FromStr;
 
 use ttyr::event::KeyModifiers;
 
-use crate::keys::{Key, UnknownKey, split_mods, write_mods};
+use crate::keys::{
+    Key,
+    UnknownKey,
+    split_mods,
+    write_mods,
+};
 
 /// What happened, in tmux's mouse key names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

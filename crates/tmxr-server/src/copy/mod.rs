@@ -10,14 +10,35 @@ mod model;
 mod search;
 mod words;
 
-use ttyr::event::{KeyCode, KeyEvent, KeyModifiers};
+use ttyr::event::{
+    KeyCode,
+    KeyEvent,
+    KeyModifiers,
+};
 
-pub use commands::{add_to_view, command, enter, enter_from, leave, refuses_args};
+pub use commands::{
+    add_to_view,
+    command,
+    enter,
+    enter_from,
+    leave,
+    refuses_args,
+};
 pub use model::{
-    Cell, Line, Underline, cell_style, colour, link_of, snapshot, snapshot_lines,
+    Cell,
+    Line,
+    Underline,
+    cell_style,
+    colour,
+    link_of,
+    snapshot,
+    snapshot_lines,
     snapshot_normal_rows,
 };
-pub use search::{Search, Span};
+pub use search::{
+    Search,
+    Span,
+};
 pub use words::word_at;
 
 /// How the selection's moving end goes as the cursor moves, as tmux's

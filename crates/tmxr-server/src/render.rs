@@ -5,17 +5,52 @@ use std::fmt::Write as _;
 
 use ratatui::Terminal;
 use ratatui::buffer::Buffer;
-use ratatui::layout::{Position, Rect, Size};
-use ratatui::style::{Color, Modifier, Style};
-use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, Paragraph, Widget};
-use tmxr_command::format::{self, Colour};
-use tmxr_config::{PaneIndicators, PaneLines};
+use ratatui::layout::{
+    Position,
+    Rect,
+    Size,
+};
+use ratatui::style::{
+    Color,
+    Modifier,
+    Style,
+};
+use ratatui::text::{
+    Line,
+    Span,
+};
+use ratatui::widgets::{
+    Block,
+    Borders,
+    Clear,
+    Paragraph,
+    Widget,
+};
+use tmxr_command::format::{
+    self,
+    Colour,
+};
+use tmxr_config::{
+    PaneIndicators,
+    PaneLines,
+};
 
-use crate::backend::{AnsiBackend, Links};
+use crate::backend::{
+    AnsiBackend,
+    Links,
+};
 use crate::copy::cell_style;
-use crate::model::{ClientId, PaneId, SessionId, WindowId};
-use crate::overlay::{Overlay, PickerOverlay, Previewed};
+use crate::model::{
+    ClientId,
+    PaneId,
+    SessionId,
+    WindowId,
+};
+use crate::overlay::{
+    Overlay,
+    PickerOverlay,
+    Previewed,
+};
 use crate::server::Server;
 use crate::vars::Vars;
 

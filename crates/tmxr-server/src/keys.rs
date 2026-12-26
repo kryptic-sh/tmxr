@@ -2,7 +2,10 @@
 
 use std::collections::HashMap;
 
-use tmxr_command::{BindKey, Key};
+use tmxr_command::{
+    BindKey,
+    Key,
+};
 use tmxr_config::Config;
 
 #[derive(Debug, Clone, PartialEq, Eq)]

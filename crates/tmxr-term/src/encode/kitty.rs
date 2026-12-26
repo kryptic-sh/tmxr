@@ -20,11 +20,22 @@
 //! Hyper, so none is sent. Its shifted key (an upper-case letter it typed)
 //! and its text (the character) are known, and are sent.
 
-use ttyr::event::{KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
+use ttyr::event::{
+    KeyCode,
+    KeyEvent,
+    KeyEventKind,
+    KeyEventState,
+    KeyModifiers,
+};
 
 use super::{
-    KITTY_DISAMBIGUATE, KITTY_REPORT_ALL_KEYS, KITTY_REPORT_ALTERNATE, KITTY_REPORT_EVENTS,
-    KITTY_REPORT_TEXT, is_modifier_key, legacy_control,
+    KITTY_DISAMBIGUATE,
+    KITTY_REPORT_ALL_KEYS,
+    KITTY_REPORT_ALTERNATE,
+    KITTY_REPORT_EVENTS,
+    KITTY_REPORT_TEXT,
+    is_modifier_key,
+    legacy_control,
 };
 
 /// The modifier bits of the lock keys, which a key that types text under

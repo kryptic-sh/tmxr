@@ -190,7 +190,10 @@ fn resurrect_restores_allowlisted_programs_with_their_arguments() {
 #[test]
 fn windows_session_end_saves_and_exits() {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        FindWindowW, SMTO_BLOCK, SendMessageTimeoutW, WM_ENDSESSION,
+        FindWindowW,
+        SMTO_BLOCK,
+        SendMessageTimeoutW,
+        WM_ENDSESSION,
     };
     let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(Some(0)).collect() };
     let t = Tmxr::new("sessend");

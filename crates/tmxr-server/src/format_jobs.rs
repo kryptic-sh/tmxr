@@ -6,12 +6,24 @@
 //! started for an hour is dropped, as tmux's format_job_tidy.
 
 use std::collections::HashMap;
-use std::io::{BufRead as _, BufReader};
-use std::process::{Child, ChildStdout};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::io::{
+    BufRead as _,
+    BufReader,
+};
+use std::process::{
+    Child,
+    ChildStdout,
+};
+use std::time::{
+    SystemTime,
+    UNIX_EPOCH,
+};
 
 use crate::model::ClientId;
-use crate::server::{Event, Server};
+use crate::server::{
+    Event,
+    Server,
+};
 
 /// Which job: the client whose formats name it (none from a command line),
 /// and the command as written.

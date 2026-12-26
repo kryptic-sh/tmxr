@@ -2,7 +2,11 @@
 //! fills, and history recall.
 
 use tmxr_command::Typed;
-use ttyr::event::{KeyCode, KeyEvent, KeyModifiers};
+use ttyr::event::{
+    KeyCode,
+    KeyEvent,
+    KeyModifiers,
+};
 
 use super::OverlayAction;
 use crate::cmds::join_args;

@@ -4,12 +4,19 @@
 
 use std::collections::BTreeSet;
 
-use tmxr_config::{AlertAction, Visual};
+use tmxr_config::{
+    AlertAction,
+    Visual,
+};
 use tmxr_proto::ServerMsg;
 
 use crate::cmds::Ctx;
 use crate::hooks::HookScope;
-use crate::model::{ClientId, SessionId, WindowId};
+use crate::model::{
+    ClientId,
+    SessionId,
+    WindowId,
+};
 use crate::server::Server;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

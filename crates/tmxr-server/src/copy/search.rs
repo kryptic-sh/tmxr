@@ -2,7 +2,10 @@
 //! line, and finding the next match from the cursor.
 
 use super::CopyMode;
-use super::model::{Line, PADDING};
+use super::model::{
+    Line,
+    PADDING,
+};
 
 /// The characters that make a search a regular expression; one without
 /// them is searched for as text, as tmux's window_copy_search decides.

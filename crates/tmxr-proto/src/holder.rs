@@ -11,13 +11,24 @@
 //! ever changes: protocol extensions are new messages negotiated via
 //! [`HolderCaps`] or a new [`HOLDER_PROTOCOL_VERSION`].
 
-use std::io::{self, Read, Write};
+use std::io::{
+    self,
+    Read,
+    Write,
+};
 use std::path::PathBuf;
 
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
+use serde::{
+    Deserialize,
+    Serialize,
+};
 
-pub use crate::holder_state::{DEFAULT_RING_CAPACITY, HolderSession, OutputRing};
+pub use crate::holder_state::{
+    DEFAULT_RING_CAPACITY,
+    HolderSession,
+    OutputRing,
+};
 
 /// Fixed 4-byte magic prefix for every holder protocol frame.
 pub const HOLDER_MAGIC: [u8; 4] = *b"TMXH";

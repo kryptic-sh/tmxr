@@ -16,10 +16,19 @@
 //! [`Endpoint::check_server`]).
 
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{
+    Path,
+    PathBuf,
+};
 
 use interprocess::local_socket::traits::Stream as _;
-use interprocess::local_socket::{GenericFilePath, Listener, ListenerOptions, Stream, ToFsName};
+use interprocess::local_socket::{
+    GenericFilePath,
+    Listener,
+    ListenerOptions,
+    Stream,
+    ToFsName,
+};
 
 /// Environment variable set in every pane:
 /// `<endpoint>,<server pid>:<instance id>,<session id>` (or legacy
@@ -330,8 +339,14 @@ impl Endpoint {
     /// remove the temporary directory.
     #[cfg(unix)]
     fn bind_private(&self) -> io::Result<Listener> {
-        use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
-        use std::sync::atomic::{AtomicU64, Ordering};
+        use std::os::unix::fs::{
+            DirBuilderExt as _,
+            PermissionsExt as _,
+        };
+        use std::sync::atomic::{
+            AtomicU64,
+            Ordering,
+        };
 
         static SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -619,7 +634,10 @@ pub fn peer_user(stream: &Stream) -> io::Result<String> {
 /// peer at all.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn peer_uid(stream: &Stream) -> io::Result<libc::uid_t> {
-    use std::os::fd::{AsFd as _, AsRawFd as _};
+    use std::os::fd::{
+        AsFd as _,
+        AsRawFd as _,
+    };
     let Stream::UdSocket(socket) = stream;
     let mut cred = libc::ucred {
         pid: 0,
@@ -664,20 +682,42 @@ fn uid_names_the_peer(uid: libc::uid_t, overflow: &str, uid_map: &str) -> bool {
 #[cfg(windows)]
 mod win_user {
     use std::io;
-    use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
+    use std::os::windows::io::{
+        AsRawHandle as _,
+        FromRawHandle as _,
+        OwnedHandle,
+    };
 
     use interprocess::local_socket::Stream;
-    use windows_sys::Win32::Foundation::{ERROR_SUCCESS, HANDLE, LocalFree};
+    use windows_sys::Win32::Foundation::{
+        ERROR_SUCCESS,
+        HANDLE,
+        LocalFree,
+    };
     use windows_sys::Win32::Security::Authorization::{
-        ConvertSidToStringSidW, GetSecurityInfo, SE_KERNEL_OBJECT,
+        ConvertSidToStringSidW,
+        GetSecurityInfo,
+        SE_KERNEL_OBJECT,
     };
     use windows_sys::Win32::Security::{
-        ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, DACL_SECURITY_INFORMATION, GetAce,
-        GetTokenInformation, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, TOKEN_QUERY,
-        TOKEN_USER, TokenUser,
+        ACCESS_ALLOWED_ACE,
+        ACE_HEADER,
+        ACL,
+        DACL_SECURITY_INFORMATION,
+        GetAce,
+        GetTokenInformation,
+        OWNER_SECURITY_INFORMATION,
+        PSECURITY_DESCRIPTOR,
+        PSID,
+        TOKEN_QUERY,
+        TOKEN_USER,
+        TokenUser,
     };
     use windows_sys::Win32::System::Threading::{
-        GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+        GetCurrentProcess,
+        OpenProcess,
+        OpenProcessToken,
+        PROCESS_QUERY_LIMITED_INFORMATION,
     };
 
     /// The SID of the user this process runs as.
@@ -940,7 +980,10 @@ fn check_private_dir(dir: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{Read, Write};
+    use std::io::{
+        Read,
+        Write,
+    };
 
     #[test]
     fn tmxr_env_round_trips_including_commas_in_the_path() {

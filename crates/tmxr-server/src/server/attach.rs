@@ -3,13 +3,28 @@
 use crate::cmds::Ctx;
 use std::time::Instant;
 
-use ratatui::{Terminal, TerminalOptions, Viewport, layout::Rect};
+use ratatui::{
+    Terminal,
+    TerminalOptions,
+    Viewport,
+    layout::Rect,
+};
 use tmxr_proto::ServerMsg;
 use tracing::debug;
 
-use super::{Attached, Server};
-use crate::backend::{AnsiBackend, ColourDepth};
-use crate::model::{ClientId, SessionId, WindowId};
+use super::{
+    Attached,
+    Server,
+};
+use crate::backend::{
+    AnsiBackend,
+    ColourDepth,
+};
+use crate::model::{
+    ClientId,
+    SessionId,
+    WindowId,
+};
 
 /// Derive per-cell pixel dimensions from total terminal pixels and cell count,
 /// matching tmux's `tty->xpixel` / `tty->ypixel`.

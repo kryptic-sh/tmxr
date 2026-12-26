@@ -718,7 +718,12 @@ mod tests {
     use super::*;
     use crate::cmds::DISPLAY_MESSAGE_TEMPLATE;
     use ratatui::style::Color;
-    use tmxr_command::format::{Context, LoopItem, LoopKind, NameKind};
+    use tmxr_command::format::{
+        Context,
+        LoopItem,
+        LoopKind,
+        NameKind,
+    };
 
     /// `red` and `green`, as tmux's colours 1 and 2.
     const RED: Color = Color::Indexed(1);

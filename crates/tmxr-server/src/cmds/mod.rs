@@ -17,7 +17,10 @@ mod window;
 
 pub use binds::bind_line;
 pub use options::option_lines;
-pub(crate) use options::{SERVER_OPTIONS, server_option};
+pub(crate) use options::{
+    SERVER_OPTIONS,
+    server_option,
+};
 #[cfg(test)]
 pub(crate) use prompt::DISPLAY_MESSAGE_TEMPLATE;
 pub use tmxr_command::join_args;
@@ -25,11 +28,18 @@ pub use tmxr_command::join_args;
 use std::path::PathBuf;
 
 use tmxr_command::format::expand;
-use tmxr_command::{Args, Parsed};
+use tmxr_command::{
+    Args,
+    Parsed,
+};
 use ttyr::event::KeyEvent;
 
 use crate::layout::Dir;
-use crate::model::{ClientId, PaneId, SessionId};
+use crate::model::{
+    ClientId,
+    PaneId,
+    SessionId,
+};
 use crate::server::Server;
 use crate::vars::Vars;
 

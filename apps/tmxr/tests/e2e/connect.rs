@@ -3,8 +3,16 @@
 //! another user's needs a second account, which only CI's access step has.
 
 use interprocess::local_socket::traits::Listener as _;
-use tmxr_proto::socket::{Access, Endpoint};
-use tmxr_proto::{ClientMsg, ServerMsg, read_msg, write_msg};
+use tmxr_proto::socket::{
+    Access,
+    Endpoint,
+};
+use tmxr_proto::{
+    ClientMsg,
+    ServerMsg,
+    read_msg,
+    write_msg,
+};
 
 use super::*;
 

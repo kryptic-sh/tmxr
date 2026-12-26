@@ -5,7 +5,11 @@
 
 use std::path::Path;
 
-use super::{Ctx, expand_for, run_detached};
+use super::{
+    Ctx,
+    expand_for,
+    run_detached,
+};
 use crate::server::Server;
 
 /// Run the tmux command file at `path`, its commands' output added to

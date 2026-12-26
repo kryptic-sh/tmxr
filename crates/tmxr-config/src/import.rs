@@ -4,8 +4,14 @@
 //! line is listed as left out, with why. The result is meant to be read and
 //! edited, then saved as `~/.config/tmxr/config.toml`.
 
-use tmxr_command::{join_args, tokenize};
-use toml::{Table, Value};
+use tmxr_command::{
+    join_args,
+    tokenize,
+};
+use toml::{
+    Table,
+    Value,
+};
 
 use crate::DEFAULTS;
 

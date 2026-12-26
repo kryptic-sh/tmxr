@@ -2,10 +2,23 @@
 
 use std::path::PathBuf;
 
-use tmxr_command::format::{Context, LoopItem, LoopKind, NameKind};
+use tmxr_command::format::{
+    Context,
+    LoopItem,
+    LoopKind,
+    NameKind,
+};
 
-use crate::model::{ClientId, PaneId, SessionId, WindowId};
-use crate::server::{Attached, Server};
+use crate::model::{
+    ClientId,
+    PaneId,
+    SessionId,
+    WindowId,
+};
+use crate::server::{
+    Attached,
+    Server,
+};
 
 /// Every variable [`Vars`] answers, sorted, for `display-message -a`.
 pub const NAMES: &[&str] = &[
@@ -1161,7 +1174,11 @@ impl<'a> Context for Vars<'a> {
             }
             // The mouse mode the pane's program set: 1000, 1002, 1003.
             "mouse_standard_flag" | "mouse_button_flag" | "mouse_all_flag" => {
-                use vt1k::MouseProtocolMode::{AnyMotion, ButtonMotion, PressRelease};
+                use vt1k::MouseProtocolMode::{
+                    AnyMotion,
+                    ButtonMotion,
+                    PressRelease,
+                };
                 let mode = pane?.emu.screen().mouse_protocol_mode();
                 flag(match name {
                     "mouse_standard_flag" => mode == PressRelease,

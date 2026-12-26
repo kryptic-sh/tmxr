@@ -11,13 +11,36 @@ use std::path::Path;
 
 use serde::Deserialize;
 
-pub use hjkl_config::{ConfigError, ConfigSource};
-pub use import::{Imported, from_tmux_conf};
-pub use session::{OwnSessionOptions, SessionOptions};
-pub use table::{Array, OptionValue, Word};
+pub use hjkl_config::{
+    ConfigError,
+    ConfigSource,
+};
+pub use import::{
+    Imported,
+    from_tmux_conf,
+};
+pub use session::{
+    OwnSessionOptions,
+    SessionOptions,
+};
+pub use table::{
+    Array,
+    OptionValue,
+    Word,
+};
 pub use window::{
-    BoxLines, ClockModeStyle, CursorStyle, ModeKeys, OwnOptions, PANE_OPTIONS, PaneIndicators,
-    PaneLines, PaneStatus, RemainOnExit, WindowOptions, WindowSize,
+    BoxLines,
+    ClockModeStyle,
+    CursorStyle,
+    ModeKeys,
+    OwnOptions,
+    PANE_OPTIONS,
+    PaneIndicators,
+    PaneLines,
+    PaneStatus,
+    RemainOnExit,
+    WindowOptions,
+    WindowSize,
 };
 
 mod import;

@@ -27,7 +27,11 @@
 //!     - `1`: `Refused(String)` (followed by 2-byte LE `u16` byte length,
 //!       capped at [`MAX_CONTROL_REASON`], and UTF-8 bytes)
 
-use std::io::{self, Read, Write};
+use std::io::{
+    self,
+    Read,
+    Write,
+};
 
 /// Fixed 4-byte magic prefix for frozen control frames.
 pub const CONTROL_MAGIC: [u8; 4] = *b"TMXC";

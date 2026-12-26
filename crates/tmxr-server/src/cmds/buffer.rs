@@ -6,8 +6,17 @@ use std::path::PathBuf;
 
 use tmxr_command::Parsed;
 
-use super::{Ctx, Outcome, Res, expand_for, list_item};
-use crate::server::{Buffer, Server};
+use super::{
+    Ctx,
+    Outcome,
+    Res,
+    expand_for,
+    list_item,
+};
+use crate::server::{
+    Buffer,
+    Server,
+};
 use crate::target;
 use crate::vars::Vars;
 

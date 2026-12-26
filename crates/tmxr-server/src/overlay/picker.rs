@@ -5,12 +5,24 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::thread::JoinHandle;
 
-use hjkl_picker::{Picker, PickerAction, PickerEvent, PickerLogic};
-use ttyr::event::{KeyCode, KeyEvent, KeyModifiers};
+use hjkl_picker::{
+    Picker,
+    PickerAction,
+    PickerEvent,
+    PickerLogic,
+};
+use ttyr::event::{
+    KeyCode,
+    KeyEvent,
+    KeyModifiers,
+};
 
 use super::OverlayAction;
 use crate::cmds::join_args;
-use crate::model::{ClientId, SessionId};
+use crate::model::{
+    ClientId,
+    SessionId,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Target {

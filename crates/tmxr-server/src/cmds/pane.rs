@@ -2,13 +2,36 @@
 
 use std::fmt::Write as _;
 
-use ratatui::style::{Color, Modifier, Style};
-use tmxr_command::{Args, Key, Parsed};
+use ratatui::style::{
+    Color,
+    Modifier,
+    Style,
+};
+use tmxr_command::{
+    Args,
+    Key,
+    Parsed,
+};
 
-use super::{Ctx, Outcome, Res, attached_client, cwd_arg, dir_flag, list_item};
-use crate::model::{PaneId, SessionId, WindowId};
+use super::{
+    Ctx,
+    Outcome,
+    Res,
+    attached_client,
+    cwd_arg,
+    dir_flag,
+    list_item,
+};
+use crate::model::{
+    PaneId,
+    SessionId,
+    WindowId,
+};
 use crate::overlay::Overlay;
-use crate::server::{Server, SplitSize};
+use crate::server::{
+    Server,
+    SplitSize,
+};
 use crate::target;
 use crate::vars::Vars;
 

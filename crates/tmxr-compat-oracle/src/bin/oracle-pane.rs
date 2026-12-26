@@ -1,10 +1,16 @@
 //! The program a case's `pane` steps run in, the same on every platform
 //! (`tmxr_compat_oracle::PaneStep`): `oracle-pane <steps.toml>`.
 
-use std::io::{Read, Write};
+use std::io::{
+    Read,
+    Write,
+};
 use std::time::Duration;
 
-use tmxr_compat_oracle::{PaneStep, PaneSteps};
+use tmxr_compat_oracle::{
+    PaneStep,
+    PaneSteps,
+};
 
 fn main() {
     let path = std::env::args_os()

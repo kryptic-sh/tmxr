@@ -4,7 +4,10 @@
 //! shutdown) on Windows. And on Unix, SIGUSR1 asks for the socket again, as
 //! tmux's does, for a server whose socket file was removed.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{
+    AtomicBool,
+    Ordering,
+};
 
 static EXIT_REQUESTED: AtomicBool = AtomicBool::new(false);
 static REBIND_REQUESTED: AtomicBool = AtomicBool::new(false);
@@ -67,13 +70,30 @@ pub fn mark_saved() {
 #[cfg(windows)]
 mod session_end {
     use std::sync::atomic::Ordering;
-    use std::time::{Duration, Instant};
+    use std::time::{
+        Duration,
+        Instant,
+    };
 
-    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows_sys::Win32::Foundation::{
+        HWND,
+        LPARAM,
+        LRESULT,
+        WPARAM,
+    };
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, MSG, RegisterClassW,
-        TranslateMessage, WM_ENDSESSION, WM_QUERYENDSESSION, WNDCLASSW, WS_OVERLAPPED,
+        CreateWindowExW,
+        DefWindowProcW,
+        DispatchMessageW,
+        GetMessageW,
+        MSG,
+        RegisterClassW,
+        TranslateMessage,
+        WM_ENDSESSION,
+        WM_QUERYENDSESSION,
+        WNDCLASSW,
+        WS_OVERLAPPED,
     };
 
     /// The window class; the title adds the server's pid, so a test can find

@@ -4,7 +4,11 @@ use std::fmt::Write as _;
 
 use tmxr_command::Parsed;
 
-use super::{Ctx, Outcome, expand_for};
+use super::{
+    Ctx,
+    Outcome,
+    expand_for,
+};
 use crate::model::Environment;
 use crate::server::Server;
 use crate::target;

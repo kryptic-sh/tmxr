@@ -12,7 +12,10 @@ use tmxr_command::BindKey;
 use tmxr_config::Array;
 use tmxr_proto::KeyboardReport;
 use tmxr_term::ExtendedKeys;
-use ttyr::event::{KeyCode, KeyModifiers};
+use ttyr::event::{
+    KeyCode,
+    KeyModifiers,
+};
 
 use crate::model::ClientId;
 use crate::server::Server;
@@ -177,7 +180,12 @@ impl Server {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::server::testing::{attached, redraw, report as told, say_keyboard};
+    use crate::server::testing::{
+        attached,
+        redraw,
+        report as told,
+        say_keyboard,
+    };
     use tmxr_proto::ServerMsg;
 
     fn report(kitty: bool, version: Option<&str>) -> KeyboardReport {
@@ -313,7 +321,11 @@ mod tests {
 
     #[test]
     fn a_bind_is_marked_only_for_a_tier_below_its_need() {
-        use Keyboard::{Kitty, Legacy, Xterm};
+        use Keyboard::{
+            Kitty,
+            Legacy,
+            Xterm,
+        };
         for (need, client, want) in [
             (Legacy, Legacy, None),
             (Legacy, Kitty, None),

@@ -15,14 +15,31 @@
 //! program under it, and the client's terminal reports the mouse only
 //! while the active pane's program asks for it ([`capture`]).
 
-use std::time::{Duration, Instant};
+use std::time::{
+    Duration,
+    Instant,
+};
 
-use tmxr_command::{MouseAction, MouseKey, MouseLocation};
-use ttyr::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use tmxr_command::{
+    MouseAction,
+    MouseKey,
+    MouseLocation,
+};
+use ttyr::event::{
+    KeyModifiers,
+    MouseButton,
+    MouseEvent,
+    MouseEventKind,
+};
 
 use crate::cmds::Ctx;
 use crate::layout::Dir;
-use crate::model::{ClientId, PaneId, SessionId, WindowId};
+use crate::model::{
+    ClientId,
+    PaneId,
+    SessionId,
+    WindowId,
+};
 use crate::server::Server;
 
 /// An in-progress drag.
@@ -917,7 +934,10 @@ mod tests {
 
     use super::*;
     use crate::model::Environment;
-    use crate::overlay::{BoxLook, Overlay};
+    use crate::overlay::{
+        BoxLook,
+        Overlay,
+    };
     use crate::popup::Popup;
 
     fn attached_server() -> (Server, SessionId, PaneId) {
@@ -1499,7 +1519,12 @@ mod tests {
     #[test]
     fn mouse_capture_updates_second_client_and_after_session_switch() {
         use std::sync::mpsc;
-        use tmxr_proto::{Hello, PROTOCOL_VERSION, ServerMsg, TerminalInfo};
+        use tmxr_proto::{
+            Hello,
+            PROTOCOL_VERSION,
+            ServerMsg,
+            TerminalInfo,
+        };
 
         let (mut srv, rx1) = crate::server::testing::attached(false);
         let sid_a = srv

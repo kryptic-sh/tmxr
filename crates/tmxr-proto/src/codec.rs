@@ -1,6 +1,10 @@
 //! Length-prefixed `postcard` frames over any `Read` / `Write`.
 
-use std::io::{self, Read, Write};
+use std::io::{
+    self,
+    Read,
+    Write,
+};
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -62,10 +66,23 @@ pub fn read_msg<R: Read, T: DeserializeOwned>(r: &mut R) -> Result<Option<T>, Pr
 mod tests {
     use super::*;
     use crate::{
-        ClientMsg, Hello, KeyboardReport, MouseMode, PROTOCOL_VERSION, ServerMsg, TerminalInfo,
+        ClientMsg,
+        Hello,
+        KeyboardReport,
+        MouseMode,
+        PROTOCOL_VERSION,
+        ServerMsg,
+        TerminalInfo,
     };
     use ttyr::event::{
-        ColorScheme, ColorSlot, Event, KeyCode, KeyEvent, KeyModifiers, Report, TerminalColor,
+        ColorScheme,
+        ColorSlot,
+        Event,
+        KeyCode,
+        KeyEvent,
+        KeyModifiers,
+        Report,
+        TerminalColor,
     };
 
     fn sample_client() -> Vec<ClientMsg> {

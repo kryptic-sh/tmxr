@@ -18,12 +18,28 @@ mod sessions;
 mod status_and_options;
 mod windows;
 
-use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::io::{
+    Read,
+    Write,
+};
+use std::path::{
+    Path,
+    PathBuf,
+};
+use std::sync::{
+    Arc,
+    Mutex,
+};
+use std::time::{
+    Duration,
+    Instant,
+};
 
-use portable_pty::{CommandBuilder, PtySize, native_pty_system};
+use portable_pty::{
+    CommandBuilder,
+    PtySize,
+    native_pty_system,
+};
 use tmxr_term::Emulator;
 
 const COLS: u16 = 100;
@@ -990,9 +1006,16 @@ fn script_fixture() {
     #[cfg(windows)]
     {
         use windows_sys::Win32::System::Console::{
-            ENABLE_ECHO_INPUT, ENABLE_LINE_INPUT, ENABLE_PROCESSED_INPUT, ENABLE_PROCESSED_OUTPUT,
-            ENABLE_VIRTUAL_TERMINAL_INPUT, ENABLE_VIRTUAL_TERMINAL_PROCESSING, GetStdHandle,
-            STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetConsoleMode,
+            ENABLE_ECHO_INPUT,
+            ENABLE_LINE_INPUT,
+            ENABLE_PROCESSED_INPUT,
+            ENABLE_PROCESSED_OUTPUT,
+            ENABLE_VIRTUAL_TERMINAL_INPUT,
+            ENABLE_VIRTUAL_TERMINAL_PROCESSING,
+            GetStdHandle,
+            STD_INPUT_HANDLE,
+            STD_OUTPUT_HANDLE,
+            SetConsoleMode,
         };
         // SAFETY: each sets the mode of this process's own console.
         let set = unsafe {
@@ -1039,7 +1062,10 @@ fn script_fixture() {
 #[test]
 #[ignore = "a fixture other tests run in a pane"]
 fn key_log_fixture() {
-    use ttyr::event::{Event, KeyEventKind};
+    use ttyr::event::{
+        Event,
+        KeyEventKind,
+    };
     let Some(log) = std::env::var_os(KEY_LOG) else {
         return;
     };

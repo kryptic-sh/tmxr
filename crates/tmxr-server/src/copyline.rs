@@ -8,9 +8,16 @@
 //! the cursor marks the start. Then its end-of-line key, and the cursor marks
 //! the end. Either way the text is copied as a copy-mode copy is.
 
-use std::time::{Duration, Instant};
+use std::time::{
+    Duration,
+    Instant,
+};
 
-use ttyr::event::{KeyCode, KeyEvent, KeyModifiers};
+use ttyr::event::{
+    KeyCode,
+    KeyEvent,
+    KeyModifiers,
+};
 
 use crate::model::PaneId;
 use crate::server::Server;

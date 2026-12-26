@@ -7,7 +7,12 @@
 //! Unix, a SID string on Windows.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{
+    Arc,
+    Mutex,
+    MutexGuard,
+    PoisonError,
+};
 
 /// A user as the platform identifies one: a uid on Unix, a SID on Windows.
 pub type UserId = String;
@@ -74,11 +79,19 @@ fn is_privileged(id: &str) -> bool {
     }
 }
 
-pub use sys::{current_user, lookup_user, peer_user, user_name};
+pub use sys::{
+    current_user,
+    lookup_user,
+    peer_user,
+    user_name,
+};
 
 #[cfg(unix)]
 mod sys {
-    use std::ffi::{CStr, CString};
+    use std::ffi::{
+        CStr,
+        CString,
+    };
     use std::io;
 
     use interprocess::local_socket::Stream;
@@ -174,20 +187,38 @@ mod sys {
 #[cfg(windows)]
 mod sys {
     use std::io;
-    use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
+    use std::os::windows::io::{
+        AsRawHandle as _,
+        FromRawHandle as _,
+        OwnedHandle,
+    };
 
     use interprocess::local_socket::Stream;
     use interprocess::local_socket::traits::StreamCommon as _;
-    use windows_sys::Win32::Foundation::{HANDLE, LocalFree};
+    use windows_sys::Win32::Foundation::{
+        HANDLE,
+        LocalFree,
+    };
     use windows_sys::Win32::Security::Authorization::{
-        ConvertSidToStringSidW, ConvertStringSidToSidW,
+        ConvertSidToStringSidW,
+        ConvertStringSidToSidW,
     };
     use windows_sys::Win32::Security::{
-        GetTokenInformation, LookupAccountNameW, LookupAccountSidW, PSID, SID_NAME_USE,
-        SidTypeUser, TOKEN_QUERY, TOKEN_USER, TokenUser,
+        GetTokenInformation,
+        LookupAccountNameW,
+        LookupAccountSidW,
+        PSID,
+        SID_NAME_USE,
+        SidTypeUser,
+        TOKEN_QUERY,
+        TOKEN_USER,
+        TokenUser,
     };
     use windows_sys::Win32::System::Threading::{
-        GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+        GetCurrentProcess,
+        OpenProcess,
+        OpenProcessToken,
+        PROCESS_QUERY_LIMITED_INFORMATION,
     };
 
     use super::UserId;

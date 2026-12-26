@@ -1,8 +1,15 @@
 //! Moving windows between sessions and panes between windows
 //! (`move-window`, `swap-window`, `join-pane`, `swap-pane -s`).
 
-use crate::model::{PaneId, SessionId, WindowId};
-use crate::server::{Server, SplitSize};
+use crate::model::{
+    PaneId,
+    SessionId,
+    WindowId,
+};
+use crate::server::{
+    Server,
+    SplitSize,
+};
 
 impl Server {
     /// Where `wid` goes in `dst`: `index` when it is free (or `wid`'s own),

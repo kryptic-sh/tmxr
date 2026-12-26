@@ -6,18 +6,44 @@ mod boxes;
 mod picker;
 mod prompt;
 
-use std::time::{Duration, Instant};
+use std::time::{
+    Duration,
+    Instant,
+};
 
-use ttyr::event::{KeyCode, KeyEvent, KeyModifiers};
+use ttyr::event::{
+    KeyCode,
+    KeyEvent,
+    KeyModifiers,
+};
 
-use crate::model::{ClientId, PaneId, SessionId, WindowId};
+use crate::model::{
+    ClientId,
+    PaneId,
+    SessionId,
+    WindowId,
+};
 use crate::server::Server;
 use crate::vars::Vars;
 
-pub use boxes::{BoxLook, Lines};
-use picker::{Item, Target, current_first};
-pub use picker::{NEWS, PickerOverlay, Previewed};
-pub use prompt::{Completions, Prompt};
+pub use boxes::{
+    BoxLook,
+    Lines,
+};
+use picker::{
+    Item,
+    Target,
+    current_first,
+};
+pub use picker::{
+    NEWS,
+    PickerOverlay,
+    Previewed,
+};
+pub use prompt::{
+    Completions,
+    Prompt,
+};
 
 /// The orders `-O` names, for the `choose-*` pickers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

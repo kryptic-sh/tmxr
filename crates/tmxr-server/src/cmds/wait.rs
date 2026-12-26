@@ -7,8 +7,14 @@ use std::time::Duration;
 
 use tmxr_command::Parsed;
 
-use super::{Ctx, Outcome};
-use crate::jobs::{Job, Work};
+use super::{
+    Ctx,
+    Outcome,
+};
+use crate::jobs::{
+    Job,
+    Work,
+};
 use crate::server::Server;
 use crate::waits::Wait;
 

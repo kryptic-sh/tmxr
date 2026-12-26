@@ -3,12 +3,24 @@
 //! replies wait behind each one, so the program reads its answers in the
 //! order it asked, until the terminal answers or the request times out.
 
-use std::collections::{BTreeMap, VecDeque};
-use std::time::{Duration, Instant};
+use std::collections::{
+    BTreeMap,
+    VecDeque,
+};
+use std::time::{
+    Duration,
+    Instant,
+};
 
-use ttyr::event::{ColorSlot, TerminalColor};
+use ttyr::event::{
+    ColorSlot,
+    TerminalColor,
+};
 
-use crate::model::{ClientId, PaneId};
+use crate::model::{
+    ClientId,
+    PaneId,
+};
 use crate::server::Server;
 
 /// How long a request waits for the terminal's answer, as tmux's

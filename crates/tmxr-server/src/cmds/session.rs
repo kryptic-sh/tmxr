@@ -5,8 +5,20 @@ use std::fmt::Write as _;
 use tmxr_command::Parsed;
 use tmxr_proto::ServerMsg;
 
-use super::{Ctx, Outcome, attached_client, client_size, cwd_arg, list_item, session_env};
-use crate::model::{ClientId, Environment, SessionId};
+use super::{
+    Ctx,
+    Outcome,
+    attached_client,
+    client_size,
+    cwd_arg,
+    list_item,
+    session_env,
+};
+use crate::model::{
+    ClientId,
+    Environment,
+    SessionId,
+};
 use crate::server::Server;
 use crate::target;
 use crate::vars::Vars;

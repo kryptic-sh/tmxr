@@ -1,12 +1,25 @@
 //! Programs on pseudo-terminals.
 
 use std::ffi::OsString;
-use std::io::{self, Read, Write};
+use std::io::{
+    self,
+    Read,
+    Write,
+};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::{
+    Sender,
+    channel,
+};
 
-use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
+use portable_pty::{
+    ChildKiller,
+    CommandBuilder,
+    MasterPty,
+    PtySize,
+    native_pty_system,
+};
 
 /// Whether a pane's pseudo-terminal is a ConPTY: portable-pty's native one
 /// is on Windows, and a Unix pty everywhere else.
@@ -339,7 +352,10 @@ mod tests {
     use super::*;
     use std::sync::Mutex;
     use std::sync::mpsc;
-    use std::time::{Duration, Instant};
+    use std::time::{
+        Duration,
+        Instant,
+    };
 
     /// A command that prints `marker` and exits with status 3.
     fn print_and_exit(marker: &str) -> Vec<String> {

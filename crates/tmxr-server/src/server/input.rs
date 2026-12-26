@@ -1,19 +1,42 @@
 //! Input from attached clients: keys, mouse, paste, binds.
 
-use std::time::{Duration, Instant};
+use std::time::{
+    Duration,
+    Instant,
+};
 
 use ratatui::layout::Rect;
 use tmxr_command::Key;
 use tmxr_term::encode::is_modifier_key;
-use tmxr_term::{conpty_key, encode_key, encode_paste};
+use tmxr_term::{
+    conpty_key,
+    encode_key,
+    encode_paste,
+};
 use ttyr::event::{
-    ColorScheme, Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, Report,
+    ColorScheme,
+    Event as TermEvent,
+    KeyCode,
+    KeyEvent,
+    KeyEventKind,
+    KeyModifiers,
+    Report,
 };
 
 use super::Server;
-use crate::cmds::{Ctx, Outcome};
-use crate::model::{ClientId, PaneId, SessionId};
-use crate::overlay::{Overlay, OverlayAction};
+use crate::cmds::{
+    Ctx,
+    Outcome,
+};
+use crate::model::{
+    ClientId,
+    PaneId,
+    SessionId,
+};
+use crate::overlay::{
+    Overlay,
+    OverlayAction,
+};
 
 /// The most names a prompt's completion menu shows, as tmux 3.6's (its
 /// items' keys are the digits).
@@ -487,7 +510,10 @@ impl Server {
     /// reach whatever is under a picker the press closed.
     pub fn picker_mouse(&mut self, id: ClientId, m: ttyr::event::MouseEvent) {
         use crate::render::PickerHit;
-        use ttyr::event::{MouseButton, MouseEventKind};
+        use ttyr::event::{
+            MouseButton,
+            MouseEventKind,
+        };
         if m.kind != MouseEventKind::Up(MouseButton::Left) {
             return;
         }
@@ -933,8 +959,16 @@ pub(super) fn not_typed(key: &KeyEvent) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use tmxr_proto::{Hello, TerminalInfo};
-    use ttyr::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+    use tmxr_proto::{
+        Hello,
+        TerminalInfo,
+    };
+    use ttyr::event::{
+        KeyModifiers,
+        MouseButton,
+        MouseEvent,
+        MouseEventKind,
+    };
 
     use super::*;
 

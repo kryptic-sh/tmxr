@@ -18,9 +18,18 @@
 use std::fmt;
 use std::str::FromStr;
 
-use ttyr::event::{KeyCode, KeyModifiers, MediaKeyCode, ModifierKeyCode};
+use ttyr::event::{
+    KeyCode,
+    KeyModifiers,
+    MediaKeyCode,
+    ModifierKeyCode,
+};
 
-use super::{Key, UnknownKey, write_mods};
+use super::{
+    Key,
+    UnknownKey,
+    write_mods,
+};
 
 /// The highest function key the kitty protocol reports.
 const MAX_F: u8 = 35;

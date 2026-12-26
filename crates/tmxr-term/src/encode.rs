@@ -10,10 +10,20 @@
 
 use tmxr_command::Typed;
 use ttyr::event::{
-    KeyCode, KeyEncoding, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers, MouseButton,
-    MouseEvent, MouseEventKind,
+    KeyCode,
+    KeyEncoding,
+    KeyEvent,
+    KeyEventKind,
+    KeyEventState,
+    KeyModifiers,
+    MouseButton,
+    MouseEvent,
+    MouseEventKind,
 };
-use vt1k::{MouseProtocolEncoding, MouseProtocolMode};
+use vt1k::{
+    MouseProtocolEncoding,
+    MouseProtocolMode,
+};
 
 mod kitty;
 

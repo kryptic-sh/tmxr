@@ -16,11 +16,26 @@ use std::fmt::Write as _;
 use std::io;
 use std::rc::Rc;
 
-use capr::{Glyphs, nearest_16, nearest_256, sanitize_symbol};
-use ratatui::backend::{Backend, ClearType, WindowSize};
+use capr::{
+    Glyphs,
+    nearest_16,
+    nearest_256,
+    sanitize_symbol,
+};
+use ratatui::backend::{
+    Backend,
+    ClearType,
+    WindowSize,
+};
 use ratatui::buffer::Cell;
-use ratatui::layout::{Position, Size};
-use ratatui::style::{Color, Modifier};
+use ratatui::layout::{
+    Position,
+    Size,
+};
+use ratatui::style::{
+    Color,
+    Modifier,
+};
 
 use crate::copy::Underline;
 
@@ -195,7 +210,10 @@ impl ColourDepth {
     /// tools so they all detect colour alike; it decides from the
     /// environment alone, not terminfo as tmux does.
     pub fn resolve<'a>(setting: &str, env: impl Fn(&str) -> Option<&'a str>) -> Self {
-        use capr::{ColorDepth, ColorMode};
+        use capr::{
+            ColorDepth,
+            ColorMode,
+        };
         let mode = match setting {
             "off" => ColorMode::Ansi256,
             "16" => ColorMode::Ansi16,
@@ -1175,7 +1193,11 @@ mod tests {
             })
         };
         let auto = |vars: &[(&str, &str)]| resolve("auto", vars);
-        use ColourDepth::{Colours16, Colours256, TrueColour};
+        use ColourDepth::{
+            Colours16,
+            Colours256,
+            TrueColour,
+        };
 
         // An explicit value is taken as it is, NO_COLOR or not.
         let hostile = [("NO_COLOR", "1"), ("TERM", "dumb")];

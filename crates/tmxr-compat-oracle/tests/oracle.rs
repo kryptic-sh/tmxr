@@ -5,7 +5,13 @@
 
 use std::path::PathBuf;
 
-use tmxr_compat_oracle::{Status, load_corpus, run_corpus, tmux_program, tmxr_program};
+use tmxr_compat_oracle::{
+    Status,
+    load_corpus,
+    run_corpus,
+    tmux_program,
+    tmxr_program,
+};
 
 fn run(file: &str) -> Vec<tmxr_compat_oracle::CaseResult> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))

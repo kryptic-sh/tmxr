@@ -4,7 +4,10 @@
 //! `-F` filter and `-v` payload dump). What waits is the rest of the list, as
 //! a job (`crate::jobs`).
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{
+    HashMap,
+    VecDeque,
+};
 
 /// What a command list waits for.
 #[derive(Debug, Clone, PartialEq, Eq)]

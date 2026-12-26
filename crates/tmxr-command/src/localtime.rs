@@ -3,7 +3,10 @@
 //! Unix, `FileTimeToSystemTime` and `SystemTimeToTzSpecificLocalTime` on
 //! Windows.
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{
+    SystemTime,
+    UNIX_EPOCH,
+};
 
 /// A moment in local time, broken down as C's `struct tm` is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,8 +94,14 @@ fn imp(epoch: i64) -> Option<LocalTime> {
 
 #[cfg(windows)]
 fn imp(epoch: i64) -> Option<LocalTime> {
-    use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
-    use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
+    use windows_sys::Win32::Foundation::{
+        FILETIME,
+        SYSTEMTIME,
+    };
+    use windows_sys::Win32::System::Time::{
+        FileTimeToSystemTime,
+        SystemTimeToTzSpecificLocalTime,
+    };
     // A FILETIME counts 100-nanosecond ticks from 1601-01-01 (UTC), which is
     // this many seconds before the Unix epoch.
     const EPOCH_1601: i64 = 11_644_473_600;

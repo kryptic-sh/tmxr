@@ -12,7 +12,12 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use crate::cmds::Ctx;
-use crate::model::{ClientId, PaneId, SessionId, WindowId};
+use crate::model::{
+    ClientId,
+    PaneId,
+    SessionId,
+    WindowId,
+};
 use crate::server::Server;
 
 /// Hook name → its commands.

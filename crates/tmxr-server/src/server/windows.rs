@@ -1,14 +1,28 @@
 //! Creating, selecting and closing sessions and windows.
 
 use crate::cmds::Ctx;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{
+    BTreeMap,
+    BTreeSet,
+};
 use std::path::PathBuf;
-use std::time::{Instant, SystemTime};
+use std::time::{
+    Instant,
+    SystemTime,
+};
 
 use hjkl_layout::LayoutTree;
 
 use super::Server;
-use crate::model::{ClientId, Environment, PaneId, Session, SessionId, Window, WindowId};
+use crate::model::{
+    ClientId,
+    Environment,
+    PaneId,
+    Session,
+    SessionId,
+    Window,
+    WindowId,
+};
 
 impl Server {
     pub fn alloc_session_id(&mut self) -> SessionId {

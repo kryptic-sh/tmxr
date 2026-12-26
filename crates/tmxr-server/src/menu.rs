@@ -4,12 +4,33 @@
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::{Modifier, Style};
-use ratatui::widgets::{Block, Borders, Clear, Widget};
-use tmxr_command::{Key, Typed};
-use ttyr::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use ratatui::style::{
+    Modifier,
+    Style,
+};
+use ratatui::widgets::{
+    Block,
+    Borders,
+    Clear,
+    Widget,
+};
+use tmxr_command::{
+    Key,
+    Typed,
+};
+use ttyr::event::{
+    KeyCode,
+    KeyEvent,
+    KeyModifiers,
+    MouseButton,
+    MouseEvent,
+    MouseEventKind,
+};
 
-use crate::overlay::{Lines, OverlayAction};
+use crate::overlay::{
+    Lines,
+    OverlayAction,
+};
 
 /// One menu line: a command with a name and maybe a key, or a separator.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -8,14 +8,30 @@
 //! `docs/resurrect.md`.
 
 use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::path::{
+    Path,
+    PathBuf,
+};
+use std::time::{
+    SystemTime,
+    UNIX_EPOCH,
+};
 
-use hjkl_layout::{LayoutTree, SplitDir};
-use serde::{Deserialize, Serialize};
+use hjkl_layout::{
+    LayoutTree,
+    SplitDir,
+};
+use serde::{
+    Deserialize,
+    Serialize,
+};
 use tmxr_proto::socket::Endpoint;
 
-use crate::model::{PaneId, SessionId, WindowId};
+use crate::model::{
+    PaneId,
+    SessionId,
+    WindowId,
+};
 use crate::server::Server;
 
 const VERSION: u32 = 1;
@@ -377,7 +393,10 @@ fn private_dir(dir: &Path) -> std::io::Result<()> {
     builder.recursive(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+        use std::os::unix::fs::{
+            DirBuilderExt as _,
+            PermissionsExt as _,
+        };
         builder.mode(0o700);
         builder.create(dir)?;
         // One an older tmxr made with the umask's mode is closed too.

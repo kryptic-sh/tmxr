@@ -1,14 +1,28 @@
 //! The input pump: the thread forwarding the terminal's input to the server.
 
 use std::io;
-use std::ops::{Deref, DerefMut};
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::ops::{
+    Deref,
+    DerefMut,
+};
+use std::sync::atomic::{
+    AtomicBool,
+    AtomicU8,
+    Ordering,
+};
+use std::sync::{
+    Arc,
+    Mutex,
+    MutexGuard,
+};
 use std::thread::Thread;
 use std::time::Duration;
 
 use interprocess::local_socket::Stream;
-use tmxr_proto::{ClientMsg, write_msg};
+use tmxr_proto::{
+    ClientMsg,
+    write_msg,
+};
 use ttyr::event::Event;
 
 use super::Keys;
@@ -251,7 +265,10 @@ mod tests {
     use ttyr::event::KeyModifiers;
 
     use super::*;
-    use crate::terminal::probe::reader_tests::{keys, turn};
+    use crate::terminal::probe::reader_tests::{
+        keys,
+        turn,
+    };
 
     /// An input over `keys` with no thread reading it: the test reads, and
     /// is the thread a pause ending wakes.
@@ -319,7 +336,12 @@ mod console_tests {
     use std::time::Instant;
 
     use super::*;
-    use crate::terminal::keys::console_tests::{console, inject, keys, record};
+    use crate::terminal::keys::console_tests::{
+        console,
+        inject,
+        keys,
+        record,
+    };
 
     /// A pause returns at once while the input thread waits for a key, as
     /// the waker ends the wait; once it ends the thread reads again.

@@ -14,13 +14,21 @@
 //! Pane focus is brought up to date at the same moments
 //! ([`Server::update_pane_focus`]).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{
+    BTreeMap,
+    BTreeSet,
+};
 
 use hjkl_layout::LayoutRect;
 
 use crate::cmds::Ctx;
 use crate::hooks::HookScope;
-use crate::model::{ClientId, PaneId, SessionId, WindowId};
+use crate::model::{
+    ClientId,
+    PaneId,
+    SessionId,
+    WindowId,
+};
 use crate::server::Server;
 
 /// The state the notification hooks watch, as it was when last seen.

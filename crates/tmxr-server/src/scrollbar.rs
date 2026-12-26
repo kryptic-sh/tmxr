@@ -10,9 +10,15 @@ use hjkl_layout::LayoutRect;
 use ratatui::buffer::Buffer;
 use ratatui::style::Style;
 use tmxr_command::MouseLocation;
-use tmxr_config::{ScrollbarPosition, Scrollbars};
+use tmxr_config::{
+    ScrollbarPosition,
+    Scrollbars,
+};
 
-use crate::model::{Pane, PaneId};
+use crate::model::{
+    Pane,
+    PaneId,
+};
 use crate::server::Server;
 
 /// A pane's scrollbar: its side, width, padding, and whether it overlays the

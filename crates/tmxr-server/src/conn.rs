@@ -8,19 +8,44 @@
 //! without limit.
 
 use std::io::Read as _;
-use std::sync::mpsc::{Receiver, Sender, SyncSender, channel, sync_channel};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::mpsc::{
+    Receiver,
+    Sender,
+    SyncSender,
+    channel,
+    sync_channel,
+};
+use std::sync::{
+    Arc,
+    Mutex,
+    PoisonError,
+};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::{
+    Duration,
+    Instant,
+};
 
 use interprocess::local_socket::Listener;
 use interprocess::local_socket::traits::ListenerExt as _;
 use tmxr_proto::control::{
-    CONTROL_MAGIC, ControlReply, read_control_op_after_magic, write_control_reply,
+    CONTROL_MAGIC,
+    ControlReply,
+    read_control_op_after_magic,
+    write_control_reply,
 };
 use tmxr_proto::socket::verify_peer_is_owner;
-use tmxr_proto::{ClientMsg, ProtoError, ServerMsg, read_msg, write_msg};
-use tracing::{debug, warn};
+use tmxr_proto::{
+    ClientMsg,
+    ProtoError,
+    ServerMsg,
+    read_msg,
+    write_msg,
+};
+use tracing::{
+    debug,
+    warn,
+};
 
 use crate::access::SharedAcl;
 use crate::model::ClientId;
@@ -301,7 +326,10 @@ fn read_prefix<R: std::io::Read>(r: &mut R) -> std::io::Result<Option<[u8; 4]>> 
 /// input wakes only for input. Verified on Linux only.
 #[cfg(unix)]
 fn wait_readable(recv: &interprocess::local_socket::Stream) {
-    use std::os::fd::{AsFd as _, AsRawFd as _};
+    use std::os::fd::{
+        AsFd as _,
+        AsRawFd as _,
+    };
     let interprocess::local_socket::Stream::UdSocket(socket) = recv;
     let mut pfd = libc::pollfd {
         fd: socket.as_fd().as_raw_fd(),
@@ -331,7 +359,10 @@ fn wait_readable(_: &interprocess::local_socket::Stream) {}
 /// and drops its share of the stream.
 #[cfg(unix)]
 fn hang_up(conn: &interprocess::local_socket::Stream) -> std::io::Result<()> {
-    use std::os::fd::{AsFd as _, AsRawFd as _};
+    use std::os::fd::{
+        AsFd as _,
+        AsRawFd as _,
+    };
     let interprocess::local_socket::Stream::UdSocket(socket) = conn;
     // SAFETY: shutdown takes no pointers, and names the socket `conn`
     // keeps open for the call.
@@ -349,7 +380,10 @@ fn hang_up(conn: &interprocess::local_socket::Stream) -> std::io::Result<()> {
 /// interprocess reads as the end of the stream.
 #[cfg(windows)]
 fn hang_up(conn: &interprocess::local_socket::Stream) -> std::io::Result<()> {
-    use std::os::windows::io::{AsHandle as _, AsRawHandle as _};
+    use std::os::windows::io::{
+        AsHandle as _,
+        AsRawHandle as _,
+    };
     use windows_sys::Win32::System::Pipes::DisconnectNamedPipe;
     let interprocess::local_socket::Stream::NamedPipe(pipe) = conn;
     if let Err(e) = pipe.inner().flush() {
@@ -404,7 +438,10 @@ fn write_in_pieces<W: std::io::Write>(
 mod tests {
     use std::sync::mpsc::channel;
 
-    use tmxr_proto::socket::{Access, Endpoint};
+    use tmxr_proto::socket::{
+        Access,
+        Endpoint,
+    };
 
     use super::*;
 

@@ -1,12 +1,25 @@
 //! Generate valid seeds for `fuzz/seeds/state_load/`.
 //! Run with: `cargo run --manifest-path fuzz/Cargo.toml --example state_seeds`
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::collections::{
+    BTreeMap,
+    BTreeSet,
+};
+use std::path::{
+    Path,
+    PathBuf,
+};
 
 use tmxr_server::state_file::{
-    SavedBuffer, SavedEnvEntry, SavedOptionValue, SavedPane, SavedSession, SavedSessionGroup,
-    SavedWindow, ServerState, encode_state_bytes,
+    SavedBuffer,
+    SavedEnvEntry,
+    SavedOptionValue,
+    SavedPane,
+    SavedSession,
+    SavedSessionGroup,
+    SavedWindow,
+    ServerState,
+    encode_state_bytes,
 };
 
 fn main() {

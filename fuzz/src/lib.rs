@@ -8,31 +8,86 @@
 //! that nothing panics.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{
+    AtomicUsize,
+    Ordering,
+};
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
-use tmxr_command::format::{Context, LoopItem, LoopKind, NameKind, expand};
-use tmxr_command::tokenize::{join_args, tokenize, tokenize_lines};
-use tmxr_command::{BindKey, Key};
+use tmxr_command::format::{
+    Context,
+    LoopItem,
+    LoopKind,
+    NameKind,
+    expand,
+};
+use tmxr_command::tokenize::{
+    join_args,
+    tokenize,
+    tokenize_lines,
+};
+use tmxr_command::{
+    BindKey,
+    Key,
+};
 use tmxr_proto::holder::{
-    FromHolder, HOLDER_MAGIC, HOLDER_PROTOCOL_VERSION, HolderCaps, HolderSession, HolderSignal,
-    ModesRecord, PipeRequest, SpawnRequest, ToHolder, read_holder_msg,
+    FromHolder,
+    HOLDER_MAGIC,
+    HOLDER_PROTOCOL_VERSION,
+    HolderCaps,
+    HolderSession,
+    HolderSignal,
+    ModesRecord,
+    PipeRequest,
+    SpawnRequest,
+    ToHolder,
+    read_holder_msg,
 };
-use tmxr_proto::{ClientMsg, ServerMsg, read_msg};
-use tmxr_server::{format_draw, layout};
+use tmxr_proto::{
+    ClientMsg,
+    ServerMsg,
+    read_msg,
+};
+use tmxr_server::{
+    format_draw,
+    layout,
+};
 use tmxr_term::dcs::DcsSplitter;
-use tmxr_term::modes::{ModeSplitter, Piece};
-use tmxr_term::{Emulator, ExtendedKeys, ExtendedKeysFormat, InputModes, ShellMark};
-use ttyr::event::{
-    KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+use tmxr_term::modes::{
+    ModeSplitter,
+    Piece,
 };
-use vt1k::{MouseProtocolEncoding, MouseProtocolMode};
+use tmxr_term::{
+    Emulator,
+    ExtendedKeys,
+    ExtendedKeysFormat,
+    InputModes,
+    ShellMark,
+};
+use ttyr::event::{
+    KeyCode,
+    KeyEvent,
+    KeyEventKind,
+    KeyModifiers,
+    MouseButton,
+    MouseEvent,
+    MouseEventKind,
+};
+use vt1k::{
+    MouseProtocolEncoding,
+    MouseProtocolMode,
+};
 
 mod snapshot;
 
-pub use snapshot::{LOAD_LOADED, ROUNDTRIP_RESUMED, snapshot_load, snapshot_roundtrip};
+pub use snapshot::{
+    LOAD_LOADED,
+    ROUNDTRIP_RESUMED,
+    snapshot_load,
+    snapshot_roundtrip,
+};
 
 /// `state_load` inputs that loaded cleanly: the replay test checks the seeds
 /// reach a valid decode and round-trip.

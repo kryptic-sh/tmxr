@@ -7,7 +7,10 @@
 //! timeout.
 
 use std::num::NonZeroU16;
-use std::time::{Duration, Instant};
+use std::time::{
+    Duration,
+    Instant,
+};
 
 /// The longest a program holds its pane's redraw without a `CSI ? 2026 l`,
 /// from its last `CSI ? 2026 h`, as tmux's `sync_timer`.

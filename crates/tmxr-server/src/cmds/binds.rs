@@ -2,9 +2,16 @@
 
 use std::fmt::Write as _;
 
-use tmxr_command::{BindKey, Parsed};
+use tmxr_command::{
+    BindKey,
+    Parsed,
+};
 
-use super::{Ctx, Outcome, join_args};
+use super::{
+    Ctx,
+    Outcome,
+    join_args,
+};
 use crate::keys::BindSpec;
 use crate::server::Server;
 

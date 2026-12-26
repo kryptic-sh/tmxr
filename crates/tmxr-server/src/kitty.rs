@@ -9,9 +9,15 @@
 //! flags also marks the client for a redraw. A client whose terminal does
 //! not speak the protocol ([`speaks`]) is never told any.
 
-use tmxr_term::encode::{KITTY_FLAGS_ENCODED, TMXR_KITTY_FLAGS};
+use tmxr_term::encode::{
+    KITTY_FLAGS_ENCODED,
+    TMXR_KITTY_FLAGS,
+};
 
-use crate::model::{ClientId, PaneId};
+use crate::model::{
+    ClientId,
+    PaneId,
+};
 use crate::overlay::Overlay;
 use crate::server::Server;
 

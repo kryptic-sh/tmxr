@@ -4,8 +4,17 @@ use std::collections::BTreeMap;
 
 use tmxr_command::Parsed;
 
-use super::{Ctx, Outcome};
-use crate::hooks::{HookScope, HookTable, MonitorHook, MonitorScope, MonitorTable};
+use super::{
+    Ctx,
+    Outcome,
+};
+use crate::hooks::{
+    HookScope,
+    HookTable,
+    MonitorHook,
+    MonitorScope,
+    MonitorTable,
+};
 use crate::server::Server;
 use crate::target;
 

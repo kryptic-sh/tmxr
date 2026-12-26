@@ -6,9 +6,19 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use crate::cmds::{Ctx, Outcome};
-use crate::model::{ClientId, PaneId, SessionId};
-use crate::server::{Event, Server};
+use crate::cmds::{
+    Ctx,
+    Outcome,
+};
+use crate::model::{
+    ClientId,
+    PaneId,
+    SessionId,
+};
+use crate::server::{
+    Event,
+    Server,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Work {

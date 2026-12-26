@@ -66,8 +66,12 @@ fn spawn_detached(exe: &Path, args: &[OsString]) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::Threading::{
-        CREATE_NEW_PROCESS_GROUP, CreateProcessW, DETACHED_PROCESS, PROCESS_INFORMATION,
-        STARTF_USESTDHANDLES, STARTUPINFOW,
+        CREATE_NEW_PROCESS_GROUP,
+        CreateProcessW,
+        DETACHED_PROCESS,
+        PROCESS_INFORMATION,
+        STARTF_USESTDHANDLES,
+        STARTUPINFOW,
     };
     let program: Vec<u16> = exe.as_os_str().encode_wide().chain(Some(0)).collect();
     let mut line = Vec::new();

@@ -2,10 +2,21 @@
 //! session sets for itself over it, read by `set-option` and printed by
 //! `show-options` under tmux's names.
 
-use crate::table::{Array, Word, options_table};
+use crate::table::{
+    Array,
+    Word,
+    options_table,
+};
 use crate::{
-    AlertAction, DestroyUnattached, DetachOnDestroy, MessageLine, ModeKeys, StatusJustify,
-    StatusLines, StatusPosition, Visual,
+    AlertAction,
+    DestroyUnattached,
+    DetachOnDestroy,
+    MessageLine,
+    ModeKeys,
+    StatusJustify,
+    StatusLines,
+    StatusPosition,
+    Visual,
 };
 
 options_table! {

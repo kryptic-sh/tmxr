@@ -7,7 +7,10 @@ use std::collections::BTreeMap;
 
 use crate::cmds::Ctx;
 use crate::hooks::HookScope;
-use crate::model::{SessionId, WindowId};
+use crate::model::{
+    SessionId,
+    WindowId,
+};
 use crate::server::Server;
 
 /// One session group.

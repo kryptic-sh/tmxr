@@ -13,27 +13,69 @@ pub mod signals;
 pub(crate) mod testing;
 mod windows;
 
-pub use shell::{ChildEnv, pipe_to_shell, shell_succeeds, shell_text};
+pub use shell::{
+    ChildEnv,
+    pipe_to_shell,
+    shell_succeeds,
+    shell_text,
+};
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{
+    BTreeMap,
+    HashMap,
+    VecDeque,
+};
 use std::fmt::Write as _;
 use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError};
-use std::time::{Duration, Instant};
+use std::sync::mpsc::{
+    Receiver,
+    RecvTimeoutError,
+    Sender,
+    SyncSender,
+    TrySendError,
+};
+use std::time::{
+    Duration,
+    Instant,
+};
 
 use ratatui::Terminal;
 use tmxr_config::Config;
-use tmxr_proto::control::{ControlOp, ControlReply};
+use tmxr_proto::control::{
+    ControlOp,
+    ControlReply,
+};
 use tmxr_proto::socket::Endpoint;
-use tmxr_proto::{ClientMsg, Hello, PROTOCOL_VERSION, ServerMsg};
+use tmxr_proto::{
+    ClientMsg,
+    Hello,
+    PROTOCOL_VERSION,
+    ServerMsg,
+};
 use tmxr_term::PtyEvent;
-use tracing::{debug, info, warn};
+use tracing::{
+    debug,
+    info,
+    warn,
+};
 
 use crate::backend::AnsiBackend;
-use crate::cmds::{Ctx, Outcome};
+use crate::cmds::{
+    Ctx,
+    Outcome,
+};
 use crate::keys::KeyTables;
-use crate::model::{ClientId, Environment, Pane, PaneId, Session, SessionId, Window, WindowId};
+use crate::model::{
+    ClientId,
+    Environment,
+    Pane,
+    PaneId,
+    Session,
+    SessionId,
+    Window,
+    WindowId,
+};
 use crate::overlay::Overlay;
 
 /// Everything that can wake the server.
@@ -486,7 +528,10 @@ fn refresh_deadline(last: Instant, every: Duration, status_due: &[Instant]) -> O
 /// independent `RandomState` hashers seeded by the OS.
 fn generate_holder_token() -> [u8; 16] {
     use std::collections::hash_map::RandomState;
-    use std::hash::{BuildHasher as _, Hasher as _};
+    use std::hash::{
+        BuildHasher as _,
+        Hasher as _,
+    };
     let a = RandomState::new().build_hasher().finish();
     let b = RandomState::new().build_hasher().finish();
     let mut token = [0u8; 16];
@@ -498,7 +543,10 @@ fn generate_holder_token() -> [u8; 16] {
 /// Generate a random 64-bit server-instance id (non-zero) using `RandomState`.
 fn generate_instance_id() -> u64 {
     use std::collections::hash_map::RandomState;
-    use std::hash::{BuildHasher as _, Hasher as _};
+    use std::hash::{
+        BuildHasher as _,
+        Hasher as _,
+    };
     let id = RandomState::new().build_hasher().finish();
     if id == 0 { 1 } else { id }
 }
@@ -1938,7 +1986,10 @@ pub(crate) fn config_file(source: tmxr_config::ConfigSource) -> Option<PathBuf> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use testing::{attached, report};
+    use testing::{
+        attached,
+        report,
+    };
     use tmxr_term::encode::TMXR_KITTY_FLAGS;
 
     /// The kitty flags the server has told the client so far.

@@ -3,10 +3,21 @@
 //! with, under each flag and the combinations it names.
 
 use ttyr::event::{
-    KeyCode, KeyEncoding, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers, ModifierKeyCode,
+    KeyCode,
+    KeyEncoding,
+    KeyEvent,
+    KeyEventKind,
+    KeyEventState,
+    KeyModifiers,
+    ModifierKeyCode,
 };
 
-use crate::encode::{ExtendedKeys, ExtendedKeysFormat, InputModes, encode_key};
+use crate::encode::{
+    ExtendedKeys,
+    ExtendedKeysFormat,
+    InputModes,
+    encode_key,
+};
 
 const NONE: KeyModifiers = KeyModifiers::NONE;
 const S: KeyModifiers = KeyModifiers::SHIFT;

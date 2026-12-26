@@ -2,7 +2,10 @@
 //! counts. Execution lives in the server; this is the shared vocabulary the
 //! CLI, config binds and the command prompt are checked against.
 
-use crate::args::{Args, ArgsError};
+use crate::args::{
+    Args,
+    ArgsError,
+};
 
 /// One command's static description.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

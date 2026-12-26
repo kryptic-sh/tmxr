@@ -11,12 +11,25 @@
 
 mod driver;
 
-use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::path::{
+    Path,
+    PathBuf,
+};
+use std::time::{
+    Duration,
+    Instant,
+};
 
-use serde::{Deserialize, Serialize};
+use serde::{
+    Deserialize,
+    Serialize,
+};
 
-pub use driver::{Client, Server, Side};
+pub use driver::{
+    Client,
+    Server,
+    Side,
+};
 
 /// A corpus file.
 #[derive(Debug, Deserialize)]

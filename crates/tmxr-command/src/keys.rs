@@ -5,7 +5,13 @@ mod names;
 
 use std::fmt;
 
-use ttyr::event::{KeyCode, KeyEncoding, KeyEvent, KeyEventState, KeyModifiers};
+use ttyr::event::{
+    KeyCode,
+    KeyEncoding,
+    KeyEvent,
+    KeyEventState,
+    KeyModifiers,
+};
 
 /// A key as bound in a key table: a key code, the modifiers held with it
 /// (tmux's Ctrl, Alt and Shift, and the kitty protocol's Super, Hyper and

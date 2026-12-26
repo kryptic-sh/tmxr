@@ -342,14 +342,23 @@ fn process_args(_pid: u32) -> Option<Vec<String>> {
 
 #[cfg(windows)]
 mod win {
-    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Foundation::{
+        CloseHandle,
+        FILETIME,
+        INVALID_HANDLE_VALUE,
+    };
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+        CreateToolhelp32Snapshot,
+        PROCESSENTRY32W,
+        Process32FirstW,
+        Process32NextW,
         TH32CS_SNAPPROCESS,
     };
     use windows_sys::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
     use windows_sys::Win32::System::Threading::{
-        GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        GetProcessTimes,
+        OpenProcess,
+        PROCESS_QUERY_LIMITED_INFORMATION,
     };
 
     /// `(pid, parent pid, exe name)` for every process on the system.
@@ -431,7 +440,8 @@ mod win {
     /// The command line `pid` was started with, as one string.
     pub fn command_line(pid: u32) -> Option<Vec<u16>> {
         use windows_sys::Wdk::System::Threading::{
-            NtQueryInformationProcess, ProcessCommandLineInformation,
+            NtQueryInformationProcess,
+            ProcessCommandLineInformation,
         };
         use windows_sys::Win32::Foundation::UNICODE_STRING;
         // SAFETY: OpenProcess takes no pointers; the handle is checked and
@@ -494,7 +504,10 @@ mod win {
     /// the process cannot be opened for reading (another user's, elevated)
     /// or is gone.
     pub fn current_dir(pid: u32) -> Option<std::path::PathBuf> {
-        use windows_sys::Win32::System::Threading::{PROCESS_QUERY_INFORMATION, PROCESS_VM_READ};
+        use windows_sys::Win32::System::Threading::{
+            PROCESS_QUERY_INFORMATION,
+            PROCESS_VM_READ,
+        };
         // SAFETY: OpenProcess takes no pointers; the handle is checked and
         // closed below.
         let h = unsafe { OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, 0, pid) };
@@ -518,9 +531,13 @@ mod win {
     fn read_current_dir(h: windows_sys::Win32::Foundation::HANDLE) -> Option<std::path::PathBuf> {
         use std::os::windows::ffi::OsStringExt;
         use windows_sys::Wdk::System::Threading::{
-            NtQueryInformationProcess, ProcessBasicInformation,
+            NtQueryInformationProcess,
+            ProcessBasicInformation,
         };
-        use windows_sys::Win32::System::Threading::{PEB, PROCESS_BASIC_INFORMATION};
+        use windows_sys::Win32::System::Threading::{
+            PEB,
+            PROCESS_BASIC_INFORMATION,
+        };
         // SAFETY: PROCESS_BASIC_INFORMATION is integers and a raw pointer,
         // for which all-zero is a valid value.
         let mut info: PROCESS_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
@@ -600,7 +617,8 @@ mod win {
     #[cfg(target_pointer_width = "64")]
     fn wow64_peb(h: windows_sys::Win32::Foundation::HANDLE) -> Option<usize> {
         use windows_sys::Wdk::System::Threading::{
-            NtQueryInformationProcess, ProcessWow64Information,
+            NtQueryInformationProcess,
+            ProcessWow64Information,
         };
         let mut peb32 = 0usize;
         let mut written = 0u32;
@@ -745,9 +763,20 @@ fn process_cwd(pid: u32) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Emulator, PtyEvent, SpawnSpec};
-    use std::sync::{Arc, Mutex, mpsc};
-    use std::time::{Duration, Instant};
+    use crate::{
+        Emulator,
+        PtyEvent,
+        SpawnSpec,
+    };
+    use std::sync::{
+        Arc,
+        Mutex,
+        mpsc,
+    };
+    use std::time::{
+        Duration,
+        Instant,
+    };
 
     /// A command that stays alive long enough to be inspected, the name the
     /// inspection should report, and the arguments after the program.

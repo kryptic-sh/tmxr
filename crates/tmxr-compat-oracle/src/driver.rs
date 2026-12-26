@@ -2,16 +2,43 @@
 //! (its own socket label and directories), and for cases that attach, a
 //! client on a pseudo-terminal whose screen the oracle reads.
 
-use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+use std::io::{
+    Read,
+    Write,
+};
+use std::path::{
+    Path,
+    PathBuf,
+};
 use std::process::Command;
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::atomic::{
+    AtomicU32,
+    Ordering,
+};
+use std::sync::{
+    Arc,
+    Mutex,
+};
+use std::time::{
+    Duration,
+    Instant,
+};
 
-use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
+use portable_pty::{
+    CommandBuilder,
+    MasterPty,
+    PtySize,
+    native_pty_system,
+};
 
-use crate::{At, Case, Check, Mouse, Step, split_words};
+use crate::{
+    At,
+    Case,
+    Check,
+    Mouse,
+    Step,
+    split_words,
+};
 
 /// Which multiplexer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

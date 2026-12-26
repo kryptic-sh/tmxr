@@ -6,7 +6,13 @@
 //! wake-up when the queue goes from empty to non-empty, so a client's key
 //! waits behind at most one batch of each pane's output.
 
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{
+    Arc,
+    Condvar,
+    Mutex,
+    MutexGuard,
+    PoisonError,
+};
 
 /// Bytes a pane may have queued before its reader waits for the server.
 pub const QUEUE_LIMIT: usize = 256 * 1024;

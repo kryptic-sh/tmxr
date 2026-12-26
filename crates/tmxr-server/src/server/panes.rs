@@ -2,20 +2,44 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{
+    Duration,
+    Instant,
+};
 
-use hjkl_layout::{LayoutTree, SplitDir};
-use tmxr_term::{Pty, PtyEvent, Query, SpawnSpec};
+use hjkl_layout::{
+    LayoutTree,
+    SplitDir,
+};
+use tmxr_term::{
+    Pty,
+    PtyEvent,
+    Query,
+    SpawnSpec,
+};
 use tracing::debug;
 
-use super::{ChildEnv, Event, Server, SplitSize};
+use super::{
+    ChildEnv,
+    Event,
+    Server,
+    SplitSize,
+};
 
 /// How long a dead pane's output must be quiet before its
 /// `remain-on-exit-format` line is written, where no end of output tells
 /// sooner (ConPTY ends it only when the console closes).
 const DEAD_LINE_QUIET: Duration = Duration::from_millis(100);
-use crate::model::{Pane, PaneId, SessionId, WindowId};
-use crate::pane_io::{HolderClient, PaneIo};
+use crate::model::{
+    Pane,
+    PaneId,
+    SessionId,
+    WindowId,
+};
+use crate::pane_io::{
+    HolderClient,
+    PaneIo,
+};
 
 /// A program [`Server::start_pty`] started.
 pub struct Started {

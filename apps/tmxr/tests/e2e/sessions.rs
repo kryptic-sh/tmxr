@@ -909,7 +909,10 @@ fn the_server_does_not_keep_its_starters_pipes_open() {
     #[cfg(windows)]
     {
         use std::os::windows::io::AsRawHandle;
-        use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
+        use windows_sys::Win32::Foundation::{
+            HANDLE_FLAG_INHERIT,
+            SetHandleInformation,
+        };
         // SAFETY: sets the inherit flag on a handle this test owns.
         let ok = unsafe {
             SetHandleInformation(
@@ -2055,7 +2058,13 @@ fn a_client_without_a_controlling_terminal_attaches() {
 #[test]
 fn kill_server_ends_a_server_speaking_another_protocol() {
     use std::os::unix::process::ExitStatusExt as _;
-    use tmxr_proto::{ClientMsg, PROTOCOL_VERSION, ServerMsg, read_msg, write_msg};
+    use tmxr_proto::{
+        ClientMsg,
+        PROTOCOL_VERSION,
+        ServerMsg,
+        read_msg,
+        write_msg,
+    };
     let t = Tmxr::new("oldproto");
     let dir = t.dir.path().join("old");
     std::fs::create_dir(&dir).unwrap();

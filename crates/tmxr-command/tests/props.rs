@@ -3,8 +3,18 @@
 //! the quoting functions give words that read back as they were.
 
 use proptest::prelude::*;
-use tmxr_command::format::{Context, LoopItem, LoopKind, NameKind, expand};
-use tmxr_command::tokenize::{escape_arg, join_args, tokenize};
+use tmxr_command::format::{
+    Context,
+    LoopItem,
+    LoopKind,
+    NameKind,
+    expand,
+};
+use tmxr_command::tokenize::{
+    escape_arg,
+    join_args,
+    tokenize,
+};
 
 /// A format context that knows a few names, enough to reach the lookups.
 struct Vars;

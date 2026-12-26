@@ -22,24 +22,67 @@
 //!   `KILL_GRACE`; terminated on Windows. If the program has not been
 //!   reaped by [`CLOSE_WAIT`] the holder exits anyway, with a failure.
 
-use std::collections::{HashMap, VecDeque};
-use std::io::{self, Read as _, Write as _};
+use std::collections::{
+    HashMap,
+    VecDeque,
+};
+use std::io::{
+    self,
+    Read as _,
+    Write as _,
+};
 use std::path::Path;
-use std::process::{Child, ExitCode, Stdio};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, channel, sync_channel};
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::process::{
+    Child,
+    ExitCode,
+    Stdio,
+};
+use std::sync::mpsc::{
+    Receiver,
+    RecvTimeoutError,
+    Sender,
+    SyncSender,
+    channel,
+    sync_channel,
+};
+use std::sync::{
+    Arc,
+    Condvar,
+    Mutex,
+    PoisonError,
+};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::{
+    Duration,
+    Instant,
+};
 
 use interprocess::local_socket::Stream;
 use interprocess::local_socket::traits::ListenerExt as _;
 use tmxr_proto::holder::{
-    DEFAULT_RING_CAPACITY, FromHolder, HOLDER_PROTOCOL_VERSION, HolderCaps, HolderSignal,
-    ModesRecord, OutputRing, PipeRequest, SpawnRequest, ToHolder, read_holder_msg,
+    DEFAULT_RING_CAPACITY,
+    FromHolder,
+    HOLDER_PROTOCOL_VERSION,
+    HolderCaps,
+    HolderSignal,
+    ModesRecord,
+    OutputRing,
+    PipeRequest,
+    SpawnRequest,
+    ToHolder,
+    read_holder_msg,
     write_holder_msg,
 };
-use tmxr_proto::socket::{Access, Endpoint, verify_peer_is_owner};
-use tmxr_term::{Pty, PtyEvent, SpawnSpec};
+use tmxr_proto::socket::{
+    Access,
+    Endpoint,
+    verify_peer_is_owner,
+};
+use tmxr_term::{
+    Pty,
+    PtyEvent,
+    SpawnSpec,
+};
 
 /// Hidden subcommand a holder runs as: `tmxr __holder <ENDPOINT>`.
 pub const HOLDER_ARG: &str = "__holder";
@@ -1349,7 +1392,10 @@ impl Holder {
 /// peer.
 #[cfg(unix)]
 fn hang_up(stream: &Stream) {
-    use std::os::fd::{AsFd as _, AsRawFd as _};
+    use std::os::fd::{
+        AsFd as _,
+        AsRawFd as _,
+    };
     let Stream::UdSocket(socket) = stream;
     // SAFETY: `shutdown` takes no pointers and names the socket `stream` keeps
     // open for the call.
@@ -1361,7 +1407,10 @@ fn hang_up(stream: &Stream) {
 /// writer thread and delivering EOF to the peer.
 #[cfg(windows)]
 fn hang_up(stream: &Stream) {
-    use std::os::windows::io::{AsHandle as _, AsRawHandle as _};
+    use std::os::windows::io::{
+        AsHandle as _,
+        AsRawHandle as _,
+    };
     use windows_sys::Win32::System::Pipes::DisconnectNamedPipe;
     let Stream::NamedPipe(pipe) = stream;
     // SAFETY: `DisconnectNamedPipe` takes only the pipe's handle, which

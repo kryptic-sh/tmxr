@@ -2,9 +2,19 @@
 
 use std::sync::mpsc;
 
-use tmxr_proto::{ClientMsg, Hello, KeyboardReport, PROTOCOL_VERSION, ServerMsg, TerminalInfo};
+use tmxr_proto::{
+    ClientMsg,
+    Hello,
+    KeyboardReport,
+    PROTOCOL_VERSION,
+    ServerMsg,
+    TerminalInfo,
+};
 
-use super::{Client, Server};
+use super::{
+    Client,
+    Server,
+};
 
 /// A server with client 1 connected, its hello `hello`, not attached; and
 /// what the server sends the client.

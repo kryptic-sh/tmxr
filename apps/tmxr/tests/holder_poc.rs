@@ -2,17 +2,42 @@
 //! (`docs/pane-holders.md`): the real `tmxr` binary speaking
 //! the versioned `tmxr_proto::holder` protocol.
 
-use std::path::{Path, PathBuf};
-use std::process::{Child, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{Sender, channel};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::path::{
+    Path,
+    PathBuf,
+};
+use std::process::{
+    Child,
+    Stdio,
+};
+use std::sync::atomic::{
+    AtomicUsize,
+    Ordering,
+};
+use std::sync::mpsc::{
+    Sender,
+    channel,
+};
+use std::sync::{
+    Arc,
+    Mutex,
+};
+use std::time::{
+    Duration,
+    Instant,
+};
 
 use interprocess::local_socket::Stream;
 use tmxr_proto::holder::{
-    FromHolder, HOLDER_PROTOCOL_VERSION, HolderCaps, ModesRecord, PipeRequest, SpawnRequest,
-    ToHolder, read_holder_msg, write_holder_msg,
+    FromHolder,
+    HOLDER_PROTOCOL_VERSION,
+    HolderCaps,
+    ModesRecord,
+    PipeRequest,
+    SpawnRequest,
+    ToHolder,
+    read_holder_msg,
+    write_holder_msg,
 };
 use tmxr_proto::socket::Endpoint;
 
@@ -450,9 +475,14 @@ fn running(pid: u32) -> bool {
 /// code yet.
 #[cfg(windows)]
 fn running(pid: u32) -> bool {
-    use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+    use windows_sys::Win32::Foundation::{
+        CloseHandle,
+        STILL_ACTIVE,
+    };
     use windows_sys::Win32::System::Threading::{
-        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        GetExitCodeProcess,
+        OpenProcess,
+        PROCESS_QUERY_LIMITED_INFORMATION,
     };
     // SAFETY: OpenProcess takes no pointers; the handle is checked and
     // closed below.

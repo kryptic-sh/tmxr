@@ -3,7 +3,12 @@
 //! what is written reads back as it was.
 
 use proptest::prelude::*;
-use tmxr_proto::{ClientMsg, ServerMsg, read_msg, write_msg};
+use tmxr_proto::{
+    ClientMsg,
+    ServerMsg,
+    read_msg,
+    write_msg,
+};
 
 proptest! {
     #[test]

@@ -125,9 +125,16 @@ pub fn wait_for_exit(pid: u32) -> io::Result<()> {
 /// the last periodic one).
 #[cfg(windows)]
 pub fn end_server(pid: u32) -> io::Result<()> {
-    use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+    use windows_sys::Win32::Foundation::{
+        CloseHandle,
+        WAIT_OBJECT_0,
+    };
     use windows_sys::Win32::System::Threading::{
-        OpenProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject,
+        OpenProcess,
+        PROCESS_SYNCHRONIZE,
+        PROCESS_TERMINATE,
+        TerminateProcess,
+        WaitForSingleObject,
     };
     // SAFETY: OpenProcess takes plain values and returns a handle or null.
     let process = unsafe { OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, 0, pid) };
@@ -153,9 +160,15 @@ pub fn end_server(pid: u32) -> io::Result<()> {
 /// down via the frozen control frame).
 #[cfg(windows)]
 pub fn wait_for_exit(pid: u32) -> io::Result<()> {
-    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_INVALID_PARAMETER, WAIT_OBJECT_0};
+    use windows_sys::Win32::Foundation::{
+        CloseHandle,
+        ERROR_INVALID_PARAMETER,
+        WAIT_OBJECT_0,
+    };
     use windows_sys::Win32::System::Threading::{
-        OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+        OpenProcess,
+        PROCESS_SYNCHRONIZE,
+        WaitForSingleObject,
     };
     if pid == 0 {
         return Err(io::Error::new(

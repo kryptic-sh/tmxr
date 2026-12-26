@@ -4,10 +4,18 @@
 use std::borrow::Cow;
 
 use tmxr_command::keys::Key;
-use tmxr_config::{SessionOptions, WindowOptions};
+use tmxr_config::{
+    SessionOptions,
+    WindowOptions,
+};
 
 use super::Server;
-use crate::model::{ClientId, PaneId, SessionId, WindowId};
+use crate::model::{
+    ClientId,
+    PaneId,
+    SessionId,
+    WindowId,
+};
 
 impl Server {
     /// A session's options: its own over the global ones.

@@ -5,19 +5,44 @@
 use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{
+    Path,
+    PathBuf,
+};
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{
+    Arc,
+    Condvar,
+    Mutex,
+};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::{
+    Duration,
+    Instant,
+};
 
 use interprocess::local_socket::Stream;
 use tmxr_proto::holder::{
-    FromHolder, HOLDER_PROTOCOL_VERSION, HolderCaps, HolderSignal, ModesRecord, PipeRequest,
-    SpawnRequest, ToHolder, read_holder_msg, write_holder_msg,
+    FromHolder,
+    HOLDER_PROTOCOL_VERSION,
+    HolderCaps,
+    HolderSignal,
+    ModesRecord,
+    PipeRequest,
+    SpawnRequest,
+    ToHolder,
+    read_holder_msg,
+    write_holder_msg,
 };
-use tmxr_proto::socket::{Endpoint, verify_peer_is_owner};
-use tmxr_term::{Emulator, Pty, PtyEvent};
+use tmxr_proto::socket::{
+    Endpoint,
+    verify_peer_is_owner,
+};
+use tmxr_term::{
+    Emulator,
+    Pty,
+    PtyEvent,
+};
 
 use crate::model::PaneId;
 use crate::output::OutputQueue;
@@ -1211,7 +1236,10 @@ fn start_io_threads(
 /// Wake any thread blocked reading `stream` and close both directions on Unix.
 #[cfg(unix)]
 fn hang_up(stream: &Stream) -> io::Result<()> {
-    use std::os::fd::{AsFd as _, AsRawFd as _};
+    use std::os::fd::{
+        AsFd as _,
+        AsRawFd as _,
+    };
     let Stream::UdSocket(socket) = stream;
     // SAFETY: shutdown takes no pointers and names the socket `stream` keeps
     // open for the call.
@@ -1226,7 +1254,10 @@ fn hang_up(stream: &Stream) -> io::Result<()> {
 /// the reader thread wakes and exits.
 #[cfg(windows)]
 fn hang_up(stream: &Stream) -> io::Result<()> {
-    use std::os::windows::io::{AsHandle as _, AsRawHandle as _};
+    use std::os::windows::io::{
+        AsHandle as _,
+        AsRawHandle as _,
+    };
     use windows_sys::Win32::System::IO::CancelIoEx;
     let Stream::NamedPipe(pipe) = stream;
     // SAFETY: `pipe` keeps the handle open for the call; null overlapped cancels
@@ -1323,7 +1354,10 @@ impl DetachedChild {
     fn try_exited(&mut self) -> Option<String> {
         use std::os::windows::io::AsRawHandle as _;
         use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
-        use windows_sys::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
+        use windows_sys::Win32::System::Threading::{
+            GetExitCodeProcess,
+            WaitForSingleObject,
+        };
         // SAFETY: self.0 is a live process handle.
         let waited = unsafe { WaitForSingleObject(self.0.as_raw_handle(), 0) };
         if waited != WAIT_OBJECT_0 {
@@ -1359,11 +1393,18 @@ fn reap_in_background(_pane_id: PaneId, child: DetachedChild) {
 #[cfg(windows)]
 fn spawn_detached(exe: &Path, args: &[OsString]) -> io::Result<DetachedChild> {
     use std::os::windows::ffi::OsStrExt;
-    use std::os::windows::io::{FromRawHandle as _, OwnedHandle};
+    use std::os::windows::io::{
+        FromRawHandle as _,
+        OwnedHandle,
+    };
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::Threading::{
-        CREATE_NEW_PROCESS_GROUP, CreateProcessW, DETACHED_PROCESS, PROCESS_INFORMATION,
-        STARTF_USESTDHANDLES, STARTUPINFOW,
+        CREATE_NEW_PROCESS_GROUP,
+        CreateProcessW,
+        DETACHED_PROCESS,
+        PROCESS_INFORMATION,
+        STARTF_USESTDHANDLES,
+        STARTUPINFOW,
     };
     let program: Vec<u16> = exe.as_os_str().encode_wide().chain(Some(0)).collect();
     let mut line = Vec::new();
@@ -1507,7 +1548,10 @@ pub fn stage_holder_binary(
 }
 
 fn stage_file(src: &Path, dst: &Path) -> io::Result<()> {
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::{
+        AtomicU64,
+        Ordering,
+    };
     static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
     let src_meta = std::fs::metadata(src)?;
@@ -1607,7 +1651,10 @@ fn resolve_unix_holder_exe(current_exe: PathBuf, path_env: Option<&std::ffi::OsS
 
 #[cfg(unix)]
 fn strip_deleted_suffix(path: &Path) -> Option<PathBuf> {
-    use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
+    use std::os::unix::ffi::{
+        OsStrExt as _,
+        OsStringExt as _,
+    };
     let stripped = path.as_os_str().as_bytes().strip_suffix(b" (deleted)")?;
     Some(PathBuf::from(OsString::from_vec(stripped.to_vec())))
 }
@@ -1637,7 +1684,11 @@ fn find_on_path(name: &str, path_env: Option<&std::ffi::OsStr>) -> Option<PathBu
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Pane, Session, Window};
+    use crate::model::{
+        Pane,
+        Session,
+        Window,
+    };
 
     #[test]
     fn holder_modes_record_reflects_emulator_state() {

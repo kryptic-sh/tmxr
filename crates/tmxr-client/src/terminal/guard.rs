@@ -6,15 +6,42 @@
 //! over its input ([`Keys::reads_vt`]).
 
 use std::fs::File;
-use std::io::{self, Write};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, Once, PoisonError, TryLockError};
+use std::io::{
+    self,
+    Write,
+};
+use std::sync::atomic::{
+    AtomicBool,
+    Ordering,
+};
+use std::sync::{
+    Mutex,
+    Once,
+    PoisonError,
+    TryLockError,
+};
 
-use tmxr_proto::{KeyboardReport, MouseMode};
-use ttyr::cursor::{ResetCursorColor, SetCursorStyle};
-use ttyr::event::{Event, KeyboardEnhancementFlags};
-use ttyr::style::{Attribute, SetAttribute};
-use ttyr::terminal::{self as tty, Mode, RequestColorScheme};
+use tmxr_proto::{
+    KeyboardReport,
+    MouseMode,
+};
+use ttyr::cursor::{
+    ResetCursorColor,
+    SetCursorStyle,
+};
+use ttyr::event::{
+    Event,
+    KeyboardEnhancementFlags,
+};
+use ttyr::style::{
+    Attribute,
+    SetAttribute,
+};
+use ttyr::terminal::{
+    self as tty,
+    Mode,
+    RequestColorScheme,
+};
 
 use super::Keys;
 use super::probe::Probe;
