@@ -39,3 +39,12 @@ tmxr-client = { path = "crates/tmxr-client", version = "0.21.2" }
 lto = "thin"
 codegen-units = 1
 strip = true
+
+# Dev and test binaries: less disk use and link I/O. Backtraces still name our
+# own files and lines; `CARGO_PROFILE_DEV_DEBUG=full` for our own crates'
+# variables in a debugger.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
