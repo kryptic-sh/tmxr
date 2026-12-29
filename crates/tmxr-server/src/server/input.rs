@@ -214,31 +214,36 @@ impl Server {
         rows: u16,
         pixels: Option<(u16, u16)>,
     ) {
-        let Some(session) = self
-            .clients
-            .get_mut(&id)
-            .and_then(|c| c.att.as_mut())
-            .map(|att| {
-                (att.cols, att.rows) = super::terminal_size(cols, rows);
-                if let Some((xpixel, ypixel)) = pixels {
-                    (att.cell_xpixel, att.cell_ypixel) =
-                        super::attach::cell_pixels(att.cols, att.rows, xpixel, ypixel);
-                }
-                att.full_redraw = true;
-                att.dirty = true;
-                if let Some(t) = att.term.as_mut() {
-                    t.backend_mut().set_size(att.cols, att.rows);
-                    let _ = t.resize(Rect::new(0, 0, att.cols, att.rows));
-                }
-                if let Some(crate::overlay::Overlay::Popup(p)) = att.overlay.as_mut() {
-                    p.fit(att.cols, att.rows, (att.cell_xpixel, att.cell_ypixel));
-                }
-                att.session
-            })
+        let Some((session, peeked)) =
+            self.clients
+                .get_mut(&id)
+                .and_then(|c| c.att.as_mut())
+                .map(|att| {
+                    (att.cols, att.rows) = super::terminal_size(cols, rows);
+                    if let Some((xpixel, ypixel)) = pixels {
+                        (att.cell_xpixel, att.cell_ypixel) =
+                            super::attach::cell_pixels(att.cols, att.rows, xpixel, ypixel);
+                    }
+                    att.full_redraw = true;
+                    att.dirty = true;
+                    if let Some(t) = att.term.as_mut() {
+                        t.backend_mut().set_size(att.cols, att.rows);
+                        let _ = t.resize(Rect::new(0, 0, att.cols, att.rows));
+                    }
+                    if let Some(crate::overlay::Overlay::Popup(p)) = att.overlay.as_mut() {
+                        p.fit(att.cols, att.rows, (att.cell_xpixel, att.cell_ypixel));
+                    }
+                    (att.session, att.overlay.as_ref().and_then(Overlay::peeked))
+                })
         else {
             return;
         };
         self.size_session(session);
+        if let Some(p) = peeked
+            && p != session
+        {
+            self.size_session(p);
+        }
         self.ask_terminal_colours(id, false);
     }
 
@@ -498,8 +503,14 @@ impl Server {
             .and_then(|c| c.att.as_ref())
             .and_then(|a| a.overlay.as_ref())
             .and_then(Overlay::peeked);
-        if let Some(left) = peeked.filter(|&s| Some(s) != now) {
-            self.leave_session(left);
+        if now != peeked {
+            if let Some(left) = peeked {
+                self.leave_session(left);
+                self.size_session(left);
+            }
+            if let Some(s) = now {
+                self.size_session(s);
+            }
         }
         self.mark_client_dirty(id);
     }

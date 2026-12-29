@@ -9,7 +9,6 @@ deletes its file and its line.
 - [Keep the prompt's Tab menu, or follow tmux 3.8](command-prompt-tab-menu.md)
 - [Keep kitty's text-key release under flag 2, or the spec's](kitty-release-under-flag-2.md)
 - [Restyle the session picker after hjkl's](picker-restyle.md)
-- [Size a clientless session's preview to the viewer](preview-size.md)
 - [Give the refactor its go-ahead and the base64 call](refactor-decisions.md)
 - [Settle where the publish secrets live](release-secrets.md)
 - [Require `CI result` on `main`](require-ci-result.md)

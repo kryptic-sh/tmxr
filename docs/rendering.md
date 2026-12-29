@@ -52,8 +52,11 @@ first, the rest most recently used first, and opens on the second, so `Enter`
 goes back to the last one.
 
 - While it is open the client shows the highlighted session in place of its own,
-  without switching to it. The window picker previews the highlighted window's
-  active pane under its list.
+  without switching to it. When no attached client holds (or, with
+  `aggressive-resize`, shows) a highlighted session's window and `window-size`
+  is not `manual`, the window sizes to the viewing client so the preview fits
+  its viewport; a session with an attached client keeps that client's size. The
+  window picker previews the highlighted window's active pane under its list.
 - A `+` marks a session that printed since a client last saw it, worked out when
   the picker opens.
 - A click picks a row or `[X]`; the wheel and the preview take no mouse.

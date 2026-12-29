@@ -442,9 +442,8 @@ bump; that is expected between releases.
 - **PR 21** (`actions/cache` 5 to 6) edits `fuzz.yml`. Land it before slice 52.
 - **[The holder's fuzz target](../backlog/holder-fuzz-model.md)** takes the
   holder's state machine (see Left alone).
-- **Backlog, [picker restyle](../backlog/picker-restyle.md) and
-  [preview size](../backlog/preview-size.md)**: `draw_picker` and
-  `window_client_size`. Do slices 17 and 25 first.
+- **Backlog, [picker restyle](../backlog/picker-restyle.md)**: `draw_picker`. Do
+  slice 17 first.
 - PR 21 is the only pull request open.
 
 ## Left alone

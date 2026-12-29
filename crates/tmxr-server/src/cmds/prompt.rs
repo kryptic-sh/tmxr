@@ -614,8 +614,19 @@ pub(super) fn run(
                 let args = a.print(&|_| None);
                 picker.reopen = Some(format!("{} {args}", p.name()).trim_end().to_owned());
             }
-            if let Some(att) = srv.clients.get_mut(&c).and_then(|c| c.att.as_mut()) {
-                att.overlay = Some(ov);
+            let peeked = ov.peeked();
+            let prev = srv
+                .clients
+                .get_mut(&c)
+                .and_then(|c| c.att.as_mut())
+                .and_then(|att| att.overlay.replace(ov))
+                .and_then(|old| old.peeked());
+            if let Some(left) = prev.filter(|&s| Some(s) != peeked) {
+                srv.leave_session(left);
+                srv.size_session(left);
+            }
+            if let Some(s) = peeked {
+                srv.size_session(s);
             }
             srv.mark_client_dirty(c);
         }

@@ -6,6 +6,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **Previewing a clientless session in `choose-tree` now sizes its windows to
+  the viewing client.** When no attached client holds (or, with
+  `aggressive-resize`, shows) a highlighted session's window and `window-size`
+  is not `manual`, the window resizes to the previewing client's viewport as the
+  picker opens, moves, or resizes, so the preview renders at full size instead
+  of cropped or padded. Sessions with an attached client keep their connected
+  client's size.
+
 ## [0.21.2] - 2026-12-24
 
 ### Security

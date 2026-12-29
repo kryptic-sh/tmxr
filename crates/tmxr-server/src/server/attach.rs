@@ -440,7 +440,12 @@ impl Server {
     /// whose session holds it (with `aggressive-resize`, only those whose
     /// session shows it), less its status line; by `window-size`, the
     /// largest or smallest each way, or the window's latest client when
-    /// more than one has it. `None` keeps the size: `manual`, or no client.
+    /// more than one has it. When no attached client holds (or shows) `w`
+    /// and `window-size` is not `manual`, attached clients whose session
+    /// picker previews a session holding (or showing) `w` size it instead
+    /// (folding with `window-size`, where `latest` takes the smallest,
+    /// without mutating `latest`). `None` keeps the size: `manual`, or no
+    /// client.
     fn window_client_size(&self, w: WindowId) -> Option<(u16, u16, u16, u16)> {
         let options = self.window_options(w);
         let attached = || {
@@ -460,6 +465,13 @@ impl Server {
                 .and_then(crate::model::Session::current_window)
                 == Some(w)
         };
+        let matches = |session: SessionId| {
+            if options.aggressive_resize {
+                shows(session)
+            } else {
+                holds(session)
+            }
+        };
         // As tmux's clients_with_window: the clients that size windows.
         // A client away or out of focus gives no size while one in use does
         // (tmxr's: tmux counts every client).
@@ -470,33 +482,44 @@ impl Server {
         let gives_size = |c: &crate::server::Client, a: &crate::server::Attached| {
             (all_ignore || !c.ignore_size) && (none_in_use || in_use(c, a))
         };
-        let with_window = attached()
-            .filter(|(c, a)| gives_size(c, a) && holds(a.session))
-            .count();
-        let latest = self.windows.get(&w).and_then(|win| win.latest);
-        let sizes: Vec<(u16, u16, u16, u16)> = attached()
-            .filter(|(c, a)| gives_size(c, a))
-            .filter(|(_, a)| {
-                if options.aggressive_resize {
-                    shows(a.session)
-                } else {
-                    holds(a.session)
-                }
-            })
-            .filter(|(c, _)| {
-                options.window_size != tmxr_config::WindowSize::Latest
-                    || with_window <= 1
-                    || latest == Some(c.id)
-            })
-            .map(|(_, a)| {
-                (
-                    a.cols,
-                    a.rows.saturating_sub(self.status_rows(a.session)).max(1),
-                    a.cell_xpixel,
-                    a.cell_ypixel,
-                )
-            })
-            .collect();
+        let viewport = |a: &crate::server::Attached, session: SessionId| {
+            (
+                a.cols,
+                a.rows.saturating_sub(self.status_rows(session)).max(1),
+                a.cell_xpixel,
+                a.cell_ypixel,
+            )
+        };
+        let has_client = attached().any(|(_, a)| matches(a.session));
+        let sizes: Vec<(u16, u16, u16, u16)> = if has_client {
+            let with_window = attached()
+                .filter(|(c, a)| gives_size(c, a) && holds(a.session))
+                .count();
+            let latest = self.windows.get(&w).and_then(|win| win.latest);
+            attached()
+                .filter(|(c, a)| gives_size(c, a))
+                .filter(|(_, a)| matches(a.session))
+                .filter(|(c, _)| {
+                    options.window_size != tmxr_config::WindowSize::Latest
+                        || with_window <= 1
+                        || latest == Some(c.id)
+                })
+                .map(|(_, a)| viewport(a, a.session))
+                .collect()
+        } else if options.window_size != tmxr_config::WindowSize::Manual {
+            attached()
+                .filter(|(c, a)| gives_size(c, a))
+                .filter_map(|(_, a)| {
+                    let s = a
+                        .overlay
+                        .as_ref()
+                        .and_then(crate::overlay::Overlay::peeked)?;
+                    matches(s).then(|| viewport(a, s))
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         if sizes.is_empty() {
             return None;
         }
@@ -613,5 +636,333 @@ impl Server {
                 self.mark_window_dirty(window);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use tmxr_proto::{
+        Hello,
+        PROTOCOL_VERSION,
+        TerminalInfo,
+    };
+    use ttyr::event::{
+        Event as TermEvent,
+        KeyCode,
+        KeyEvent,
+        KeyModifiers,
+    };
+
+    use super::*;
+    use crate::cmds::{
+        Ctx,
+        run_string,
+    };
+    use crate::server::testing::with_client;
+
+    fn add_client(srv: &mut Server, id: ClientId, cols: u16, rows: u16) {
+        let (tx, _rx) = std::sync::mpsc::sync_channel(64);
+        srv.clients.insert(
+            id,
+            crate::server::Client {
+                id,
+                tx,
+                hello: Some(Hello {
+                    protocol: PROTOCOL_VERSION,
+                    version: String::new(),
+                    cwd: String::new(),
+                    pid: 0,
+                    env: Vec::new(),
+                    terminal: Some(TerminalInfo {
+                        cols,
+                        rows,
+                        xpixel: cols * 10,
+                        ypixel: rows * 20,
+                        term: "xterm-256color".into(),
+                        job_control: false,
+                        tty: String::new(),
+                        colour_answers: false,
+                    }),
+                }),
+                att: None,
+                user: String::new(),
+                user_read_only: false,
+                attach_read_only: false,
+                ignore_size: false,
+                no_detach_on_destroy: false,
+                stdin: None,
+                created: std::time::SystemTime::now(),
+                terminal_colours: (None, None),
+                theme: None,
+                colours_asked: None,
+                control: false,
+            },
+        );
+    }
+
+    fn new_empty_session(srv: &mut Server, name: &str, size: (u16, u16)) -> SessionId {
+        srv.new_session(
+            Some(name.into()),
+            std::env::temp_dir(),
+            crate::model::Environment::default(),
+            None,
+            None,
+            size,
+        )
+        .unwrap()
+    }
+
+    fn window_size(srv: &Server, sid: SessionId) -> (u16, u16, u16, u16) {
+        let wid = srv.sessions[&sid].current_window().unwrap();
+        let w = &srv.windows[&wid];
+        (w.cols, w.rows, w.xpixel, w.ypixel)
+    }
+
+    fn open_tree(srv: &mut Server, cid: ClientId, cmd: &str) {
+        let sid = srv.clients[&cid].att.as_ref().unwrap().session;
+        let ctx = Ctx {
+            client: Some(cid),
+            pane: srv.active_pane_of_session(sid),
+            ..Ctx::default()
+        };
+        let out = run_string(srv, &ctx, cmd);
+        assert_eq!(out.status, 0, "command failed: {}", out.stderr);
+    }
+
+    fn key(c: char) -> TermEvent {
+        TermEvent::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE))
+    }
+
+    #[test]
+    fn opening_session_picker_on_clientless_session_resizes_window_to_viewer() {
+        let (mut srv, _rx) = with_client(None);
+        srv.clients.clear();
+        add_client(&mut srv, 1, 120, 40);
+
+        let now = Instant::now();
+        let alpha = new_empty_session(&mut srv, "alpha", (80, 23));
+        let main = new_empty_session(&mut srv, "main", (80, 23));
+        // Two status rows on the clientless session must be subtracted from its preview height.
+        let out = run_string(&mut srv, &Ctx::default(), "set-option -t alpha status 2");
+        assert_eq!(out.status, 0, "{}", out.stderr);
+
+        srv.attach(1, main);
+        srv.sessions.get_mut(&alpha).unwrap().last_used = now + Duration::from_secs(10);
+        srv.sessions.get_mut(&main).unwrap().last_used = now + Duration::from_secs(20);
+        assert_eq!(window_size(&srv, alpha), (80, 23, 0, 0));
+
+        open_tree(&mut srv, 1, "choose-tree");
+        assert_eq!(window_size(&srv, alpha), (120, 38, 10, 20));
+        let wid = srv.sessions[&alpha].current_window().unwrap();
+        assert_eq!(srv.windows[&wid].latest, None);
+    }
+
+    #[test]
+    fn moving_picker_selection_or_filtering_to_another_clientless_session_resizes_it() {
+        let (mut srv, _rx) = with_client(None);
+        srv.clients.clear();
+        add_client(&mut srv, 1, 120, 40);
+
+        let now = Instant::now();
+        let delta = new_empty_session(&mut srv, "delta", (60, 20));
+        let beta = new_empty_session(&mut srv, "beta", (60, 20));
+        let alpha = new_empty_session(&mut srv, "alpha", (60, 20));
+        let main = new_empty_session(&mut srv, "main", (60, 20));
+
+        srv.attach(1, main);
+        srv.sessions.get_mut(&delta).unwrap().last_used = now + Duration::from_secs(10);
+        srv.sessions.get_mut(&beta).unwrap().last_used = now + Duration::from_secs(20);
+        srv.sessions.get_mut(&alpha).unwrap().last_used = now + Duration::from_secs(30);
+        srv.sessions.get_mut(&main).unwrap().last_used = now + Duration::from_secs(40);
+
+        open_tree(&mut srv, 1, "choose-tree");
+        assert_eq!(window_size(&srv, alpha), (120, 39, 10, 20));
+        assert_eq!(window_size(&srv, beta), (60, 20, 0, 0));
+        assert_eq!(window_size(&srv, delta), (60, 20, 0, 0));
+
+        srv.inputs(1, vec![key('j')]);
+        assert_eq!(window_size(&srv, beta), (120, 39, 10, 20));
+        assert_eq!(window_size(&srv, delta), (60, 20, 0, 0));
+
+        srv.inputs(
+            1,
+            vec![key('/'), key('d'), key('e'), key('l'), key('t'), key('a')],
+        );
+        assert_eq!(window_size(&srv, delta), (120, 39, 10, 20));
+    }
+
+    #[test]
+    fn resizing_previewing_client_resizes_previewed_clientless_session() {
+        let (mut srv, _rx) = with_client(None);
+        srv.clients.clear();
+        add_client(&mut srv, 1, 100, 30);
+
+        let now = Instant::now();
+        let alpha = new_empty_session(&mut srv, "alpha", (60, 20));
+        let main = new_empty_session(&mut srv, "main", (60, 20));
+
+        srv.attach(1, main);
+        srv.sessions.get_mut(&alpha).unwrap().last_used = now + Duration::from_secs(10);
+        srv.sessions.get_mut(&main).unwrap().last_used = now + Duration::from_secs(20);
+
+        open_tree(&mut srv, 1, "choose-tree");
+        assert_eq!(window_size(&srv, alpha), (100, 29, 10, 20));
+
+        srv.resize_client(1, 140, 50, Some((1400, 1000)));
+        assert_eq!(window_size(&srv, alpha), (140, 49, 10, 20));
+    }
+
+    #[test]
+    fn previewing_session_with_smaller_attached_client_keeps_attached_size() {
+        let (mut srv, _rx) = with_client(None);
+        srv.clients.clear();
+        add_client(&mut srv, 1, 80, 24);
+        add_client(&mut srv, 2, 140, 50);
+
+        let now = Instant::now();
+        let small = new_empty_session(&mut srv, "small", (60, 20));
+        let big = new_empty_session(&mut srv, "big", (60, 20));
+        srv.attach(1, small);
+        srv.attach(2, big);
+        srv.sessions.get_mut(&small).unwrap().last_used = now + Duration::from_secs(10);
+        srv.sessions.get_mut(&big).unwrap().last_used = now + Duration::from_secs(20);
+
+        assert_eq!(window_size(&srv, small), (80, 23, 10, 20));
+        open_tree(&mut srv, 2, "choose-tree");
+        assert_eq!(
+            srv.clients[&2]
+                .att
+                .as_ref()
+                .unwrap()
+                .overlay
+                .as_ref()
+                .unwrap()
+                .peeked(),
+            Some(small)
+        );
+        assert_eq!(window_size(&srv, small), (80, 23, 10, 20));
+    }
+
+    #[test]
+    fn previewing_clientless_session_with_manual_window_size_does_not_resize_it() {
+        let (mut srv, _rx) = with_client(None);
+        srv.clients.clear();
+        add_client(&mut srv, 1, 120, 40);
+
+        let now = Instant::now();
+        let alpha = new_empty_session(&mut srv, "alpha", (60, 20));
+        let main = new_empty_session(&mut srv, "main", (60, 20));
+
+        let out = run_string(
+            &mut srv,
+            &Ctx::default(),
+            "set-window-option -t alpha window-size manual",
+        );
+        assert_eq!(out.status, 0, "{}", out.stderr);
+
+        srv.attach(1, main);
+        srv.sessions.get_mut(&alpha).unwrap().last_used = now + Duration::from_secs(10);
+        srv.sessions.get_mut(&main).unwrap().last_used = now + Duration::from_secs(20);
+
+        open_tree(&mut srv, 1, "choose-tree");
+        assert_eq!(window_size(&srv, alpha), (60, 20, 0, 0));
+    }
+
+    #[test]
+    fn opening_choose_tree_without_preview_does_not_resize_clientless_session() {
+        let (mut srv, _rx) = with_client(None);
+        srv.clients.clear();
+        add_client(&mut srv, 1, 120, 40);
+
+        let now = Instant::now();
+        let alpha = new_empty_session(&mut srv, "alpha", (60, 20));
+        let main = new_empty_session(&mut srv, "main", (60, 20));
+
+        srv.attach(1, main);
+        srv.sessions.get_mut(&alpha).unwrap().last_used = now + Duration::from_secs(10);
+        srv.sessions.get_mut(&main).unwrap().last_used = now + Duration::from_secs(20);
+
+        open_tree(&mut srv, 1, "choose-tree -N");
+        assert_eq!(window_size(&srv, alpha), (60, 20, 0, 0));
+    }
+
+    #[test]
+    fn two_clients_previewing_a_clientless_session_fold_by_window_size_and_update_on_close() {
+        let (mut srv, _rx) = with_client(None);
+        srv.clients.clear();
+        add_client(&mut srv, 1, 80, 24);
+        add_client(&mut srv, 2, 140, 50);
+
+        let now = Instant::now();
+        let target = new_empty_session(&mut srv, "target", (60, 20));
+        let s1 = new_empty_session(&mut srv, "s1", (60, 20));
+        let s2 = new_empty_session(&mut srv, "s2", (60, 20));
+        srv.attach(1, s1);
+        srv.attach(2, s2);
+        srv.sessions.get_mut(&s1).unwrap().last_used = now + Duration::from_secs(10);
+        srv.sessions.get_mut(&s2).unwrap().last_used = now + Duration::from_secs(10);
+        srv.sessions.get_mut(&target).unwrap().last_used = now + Duration::from_secs(20);
+
+        // Default `window-size latest` folds two previewers as `Smallest` and
+        // leaves `win.latest` unset.
+        open_tree(&mut srv, 2, "choose-tree");
+        assert_eq!(window_size(&srv, target), (140, 49, 10, 20));
+        open_tree(&mut srv, 1, "choose-tree");
+        assert_eq!(window_size(&srv, target), (80, 23, 10, 20));
+        let wid = srv.sessions[&target].current_window().unwrap();
+        assert_eq!(srv.windows[&wid].latest, None);
+
+        // `window-size largest` takes the larger previewer.
+        let out = run_string(
+            &mut srv,
+            &Ctx::default(),
+            "set-window-option -t target window-size largest",
+        );
+        assert_eq!(out.status, 0, "{}", out.stderr);
+        assert_eq!(window_size(&srv, target), (140, 49, 10, 20));
+
+        // Back to `latest`: closing the smaller previewer lets the larger
+        // remaining previewer resize `target` back up.
+        let out = run_string(
+            &mut srv,
+            &Ctx::default(),
+            "set-window-option -t target window-size latest",
+        );
+        assert_eq!(out.status, 0, "{}", out.stderr);
+        assert_eq!(window_size(&srv, target), (80, 23, 10, 20));
+        srv.inputs(1, vec![key('q')]);
+        assert_eq!(window_size(&srv, target), (140, 49, 10, 20));
+    }
+
+    #[test]
+    fn aggressive_resize_only_sizes_the_previewed_sessions_current_window() {
+        let (mut srv, _rx) = with_client(None);
+        srv.clients.clear();
+        add_client(&mut srv, 1, 120, 40);
+
+        let now = Instant::now();
+        let alpha = new_empty_session(&mut srv, "alpha", (60, 20));
+        let bg_wid = srv
+            .new_window(alpha, None, None, None, None, &[], (60, 20), false)
+            .unwrap();
+        let main = new_empty_session(&mut srv, "main", (60, 20));
+
+        let out = run_string(
+            &mut srv,
+            &Ctx::default(),
+            "set-window-option -g aggressive-resize on",
+        );
+        assert_eq!(out.status, 0, "{}", out.stderr);
+
+        srv.attach(1, main);
+        srv.sessions.get_mut(&alpha).unwrap().last_used = now + Duration::from_secs(10);
+        srv.sessions.get_mut(&main).unwrap().last_used = now + Duration::from_secs(20);
+
+        open_tree(&mut srv, 1, "choose-tree");
+        assert_eq!(window_size(&srv, alpha), (120, 39, 10, 20));
+        let bg = &srv.windows[&bg_wid];
+        assert_eq!((bg.cols, bg.rows, bg.xpixel, bg.ypixel), (60, 20, 0, 0));
     }
 }
