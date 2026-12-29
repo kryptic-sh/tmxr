@@ -16,6 +16,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   of cropped or padded. Sessions with an attached client keep their connected
   client's size.
 
+### Fixed
+
+- **Under `kitty-keys off`, panes no longer answer `CSI ? u`.** A nested tmxr or
+  other program probing for the kitty keyboard protocol sees no reply (only DA1
+  behind it) and falls back instead of misdetecting the kitty tier while the
+  outer server drops its flags.
+
 ## [0.21.2] - 2026-12-24
 
 ### Security

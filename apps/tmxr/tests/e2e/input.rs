@@ -331,9 +331,9 @@ fn kitty_flags_pushed_on_the_alternate_screen_stay_there() {
 }
 
 /// `kitty-keys off` asks the client's kitty terminal for no flags, and a
-/// pane's program that pushes flags and asks for them is told none and gets
-/// legacy keys: Ctrl+Shift+h as C-h. `on` again asks the terminal for
-/// tmxr's own flags. ConPTY does not pass these.
+/// pane's program that pushes flags and probes (`CSI ? u` followed by DA1)
+/// is answered only DA1 and gets legacy keys: Ctrl+Shift+h as C-h. `on`
+/// again asks the terminal for tmxr's own flags. ConPTY does not pass these.
 #[cfg(unix)]
 #[test]
 fn kitty_keys_off_asks_for_no_flags_and_panes_get_legacy_keys() {
@@ -364,7 +364,7 @@ fn kitty_keys_off_asks_for_no_flags_and_panes_get_legacy_keys() {
     let log = t.dir.path().join("keys.log");
     let argv = key_log_program(&t, "kittyoffpane");
     let env = format!("{KEY_LOG}={}", log.display());
-    let raw = format!(r"{KEY_LOG_RAW}=\e[>1u\e[?u");
+    let raw = format!(r"{KEY_LOG_RAW}=\e[>1u\e[?u\e[c");
     let mut new = vec!["new-window", "-t", "ko", "-e", &env, "-e", &raw];
     new.extend(argv.iter().map(String::as_str));
     t.run(&new);
@@ -383,9 +383,9 @@ fn kitty_keys_off_asks_for_no_flags_and_panes_get_legacy_keys() {
             std::thread::sleep(Duration::from_millis(50));
         }
     };
-    assert_eq!(logged(r"\x1b[?0u"), "ready\n\\x1b[?0u\n");
+    assert_eq!(logged(r"\x1b[?1;2c"), "ready\n\\x1b[?1;2c\n");
     s.send(b"\x1b[104:72;6u");
-    assert_eq!(logged(r"\x08"), "ready\n\\x1b[?0u\n\\x08\n");
+    assert_eq!(logged(r"\x08"), "ready\n\\x1b[?1;2c\n\\x08\n");
     t.run(&["set", "-g", "kitty-keys", "on"]);
     terminal_flags(TMXR_KITTY_FLAGS);
 }
@@ -414,9 +414,10 @@ fn kitty_keys_off_at_attach_asks_for_no_flags_at_all() {
 }
 
 /// A pane's program that pushed kitty flags (`CSI > 1 u`) loses them when
-/// `kitty-keys` goes off by `turn_off`: it is told none (`CSI ? u`, which
-/// the program asks after each key it reads) and gets Ctrl+Shift+h as C-h.
-/// `on` again leaves them dropped until it pushes again.
+/// `kitty-keys` goes off by `turn_off`: probing (`CSI ? u` followed by DA1,
+/// after each key it reads) answers only DA1 and it gets Ctrl+Shift+h as
+/// C-h. `on` again leaves them dropped until it pushes again, and the probe
+/// answers `CSI ? 0 u` + DA1.
 #[cfg(unix)]
 fn kitty_keys_off_drops_a_panes_flags(name: &str, turn_off: impl Fn(&Tmxr)) {
     let t = Tmxr::new(name);
@@ -429,7 +430,7 @@ fn kitty_keys_off_drops_a_panes_flags(name: &str, turn_off: impl Fn(&Tmxr)) {
     let argv = key_log_program(&t, "kittydroppane");
     let env = format!("{KEY_LOG}={}", log.display());
     let raw = format!(r"{KEY_LOG_RAW}=\e[>1u");
-    let after = format!(r"{KEY_LOG_AFTER_READ}=\e[?u");
+    let after = format!(r"{KEY_LOG_AFTER_READ}=\e[?u\e[c");
     let mut new = vec![
         "new-window",
         "-t",
@@ -459,27 +460,28 @@ fn kitty_keys_off_drops_a_panes_flags(name: &str, turn_off: impl Fn(&Tmxr)) {
         assert!(Instant::now() < deadline, "no ready in {:?}", whole());
         std::thread::sleep(Duration::from_millis(50));
     }
-    // Ctrl+Shift+h, then what the pane logged for it and for its query.
-    let key = |want: [&str; 2]| {
+    // Ctrl+Shift+h, then what the pane logged for it and for its probe
+    // (`CSI ? u` + DA1; replies may arrive across one or two reads).
+    let key = |want: &str| {
         let before = whole();
         s.send(b"\x1b[104:72;6u");
         let deadline = Instant::now() + TIMEOUT;
         loop {
             let got = whole();
-            let new: Vec<&str> = got[before.len()..].lines().collect();
-            if new.len() >= want.len() {
-                assert_eq!(new, want, "{got:?}");
+            let joined: String = got[before.len()..].lines().collect();
+            if joined.ends_with(r"\x1b[?1;2c") {
+                assert_eq!(joined, want, "{got:?}");
                 break;
             }
             assert!(Instant::now() < deadline, "no {want:?} in {got:?}");
             std::thread::sleep(Duration::from_millis(50));
         }
     };
-    key([r"\x1b[104;6u", r"\x1b[?1u"]);
+    key(r"\x1b[104;6u\x1b[?1u\x1b[?1;2c");
     turn_off(&t);
-    key([r"\x08", r"\x1b[?0u"]);
+    key(r"\x08\x1b[?1;2c");
     t.run(&["set", "-s", "kitty-keys", "on"]);
-    key([r"\x08", r"\x1b[?0u"]);
+    key(r"\x08\x1b[?0u\x1b[?1;2c");
 }
 
 #[cfg(unix)]

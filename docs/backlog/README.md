@@ -27,7 +27,6 @@ deletes its file and its line.
 - [Keyboard probe edge cases](keyboard-probe-edges.md)
 - [Keys and key names that differ from tmux](keys-tmux-differences.md)
 - [Mouse and special keys a pane gets differently from tmux](mouse-differences.md)
-- [A nested tmxr reports the kitty tier under `kitty-keys off`](nested-kitty-tier.md)
 - [A client with no controlling terminal never sees a resize](resize-without-controlling-tty.md)
 - [Popups send C-h and C-j raw on Windows](windows-conpty-keys-popups.md)
 - [Ask the terminal more outside Windows Terminal](windows-queries-outside-wt.md)
