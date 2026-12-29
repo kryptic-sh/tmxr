@@ -887,12 +887,7 @@ impl Server {
     pub(super) fn write_key(&mut self, pane: PaneId, ev: &KeyEvent) {
         let (option, format) = (self.extended_keys(), self.extended_keys_format());
         if let Some(p) = self.panes.get_mut(&pane) {
-            let mut bytes = encode_key(ev, p.emu.input_modes(), option, format);
-            if tmxr_term::pty::CONPTY
-                && let Some(win32) = conpty_key(ev, &bytes)
-            {
-                bytes = win32;
-            }
+            let bytes = encode_pty_key(ev, p.emu.input_modes(), option, format);
             if !bytes.is_empty() {
                 let _ = p.pty.write(&bytes);
             }
@@ -961,6 +956,24 @@ impl Server {
             _ => vec![pane],
         }
     }
+}
+
+/// Encode `ev` for a PTY as `modes` and `extended-keys` ask, converting
+/// `C-h` and `C-j` to win32-input-mode sequences when `modes.conpty` is true
+/// so ConPTY does not read them as Ctrl+Backspace and Ctrl+Enter.
+pub fn encode_pty_key(
+    ev: &KeyEvent,
+    modes: tmxr_term::InputModes,
+    extended_keys: tmxr_term::ExtendedKeys,
+    extended_keys_format: tmxr_term::ExtendedKeysFormat,
+) -> Vec<u8> {
+    let bytes = encode_key(ev, modes, extended_keys, extended_keys_format);
+    if modes.conpty
+        && let Some(win32) = conpty_key(ev, &bytes)
+    {
+        return win32;
+    }
+    bytes
 }
 
 /// Whether `key` is not a key typed: a release, or a modifier key itself.

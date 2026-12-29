@@ -13,6 +13,7 @@ pub mod signals;
 pub(crate) mod testing;
 mod windows;
 
+pub(crate) use input::encode_pty_key;
 pub use shell::{
     ChildEnv,
     pipe_to_shell,

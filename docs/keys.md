@@ -67,5 +67,5 @@ A terminal's bytes for C-j, C-h, NUL, 0x1e and 0x1f reach a console as
 Ctrl+Enter, Ctrl+Backspace and Ctrl+Shift chords, so outside Windows Terminal
 the client reads those chords back (`ConsoleBytes`). A real Ctrl+Enter there is
 C-j too: the records do not say which they came from. The other way, C-h and C-j
-go to a Windows pane in win32-input-mode (`encode::conpty_key`), as ConPTY reads
-their bytes as Ctrl+Backspace and Ctrl+Enter.
+go to a Windows pane or popup in win32-input-mode (`encode::conpty_key`), as
+ConPTY reads their bytes as Ctrl+Backspace and Ctrl+Enter.

@@ -18,6 +18,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Popups on Windows now send `C-h` and `C-j` in win32-input-mode.** Previously
+  `Popup::send_key` wrote raw `0x08` and `0x0a` bytes, which ConPTY misread as
+  Ctrl+Backspace and Ctrl+Enter instead of `C-h` and `C-j`.
 - **Under `kitty-keys off`, panes no longer answer `CSI ? u`.** A nested tmxr or
   other program probing for the kitty keyboard protocol sees no reply (only DA1
   behind it) and falls back instead of misdetecting the kitty tier while the

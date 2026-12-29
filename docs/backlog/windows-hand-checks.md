@@ -14,6 +14,8 @@ Only CI has run these; none was tried by hand on Windows.
 - **Releases:** a program under kitty flags 1 and 2 (the e2e `key_log_fixture`)
   gets each release when the key is let go; also whether kitty sequences reach a
   Windows pane at all.
+- **Extended keys:** whether ConPTY passes `CSI 27;…~` to a program that asked
+  for extended keys (WSL, nvim).
 - **Mouse:** click, double and triple click, drag, wheel (and sideways), past
   column 223, `mouse off` with a program asking, Quick Edit restored; in Windows
   Terminal and conhost, and drag-select in Claude Code.

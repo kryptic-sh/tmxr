@@ -173,7 +173,10 @@ impl Server {
         if p.input_off {
             return Ok(());
         }
-        let bytes = tmxr_term::encode_key(key, p.emu.input_modes(), option, format);
+        let bytes = crate::server::encode_pty_key(key, p.emu.input_modes(), option, format);
+        if bytes.is_empty() {
+            return Ok(());
+        }
         p.pty.write(&bytes).map_err(|e| e.to_string())
     }
 }

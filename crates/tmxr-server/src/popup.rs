@@ -10,7 +10,6 @@ use ratatui::layout::Rect;
 use tmxr_term::{
     Emulator,
     Pty,
-    encode_key,
     encode_paste,
 };
 use ttyr::event::{
@@ -177,6 +176,21 @@ impl Popup {
         OverlayAction::Keep
     }
 
+    /// Encode `ev` for the command, as its terminal modes and ConPTY ask.
+    pub fn encode_key(
+        &self,
+        ev: &KeyEvent,
+        extended_keys: tmxr_term::ExtendedKeys,
+        extended_keys_format: tmxr_term::ExtendedKeysFormat,
+    ) -> Vec<u8> {
+        crate::server::encode_pty_key(
+            ev,
+            self.emu.input_modes(),
+            extended_keys,
+            extended_keys_format,
+        )
+    }
+
     /// Send `ev` to the command, encoded as its terminal modes ask: a key
     /// [`Popup::key`] passed on, or that key's release.
     pub fn send_key(
@@ -185,12 +199,7 @@ impl Popup {
         extended_keys: tmxr_term::ExtendedKeys,
         extended_keys_format: tmxr_term::ExtendedKeysFormat,
     ) {
-        let bytes = encode_key(
-            ev,
-            self.emu.input_modes(),
-            extended_keys,
-            extended_keys_format,
-        );
+        let bytes = self.encode_key(ev, extended_keys, extended_keys_format);
         if !bytes.is_empty() {
             let _ = self.pty.write(&bytes);
         }
@@ -438,22 +447,26 @@ impl Server {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use std::time::{
         Duration,
         Instant,
     };
 
+    #[cfg(unix)]
     use tmxr_config::CursorStyle;
 
     use super::*;
+    #[cfg(unix)]
     use crate::model::{
         Environment,
         SessionId,
     };
     use crate::overlay::BoxLook;
 
+    #[cfg(unix)]
     fn attached_server() -> (Server, SessionId) {
         let (mut srv, _rx) = crate::server::testing::attached(false);
         let sid = srv
@@ -470,6 +483,7 @@ mod tests {
         (srv, sid)
     }
 
+    #[cfg(unix)]
     fn open_shell_popup(srv: &mut Server, sid: SessionId, cmd: &str) -> (PaneId, u64) {
         let spec = PopupSpec {
             rect: Rect::new(2, 2, 60, 10),
@@ -491,6 +505,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     fn wait_popup(srv: &mut Server, id: PaneId, spawn: u64, needle: &str) {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
@@ -510,6 +525,154 @@ mod tests {
         }
     }
 
+    #[test]
+    fn encode_pty_key_uses_win32_input_for_c_h_and_c_j_only_under_conpty() {
+        use tmxr_term::{
+            ExtendedKeys,
+            ExtendedKeysFormat,
+            InputModes,
+        };
+
+        let ctrl = |c, extra| KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL | extra);
+        let c_h = ctrl('h', KeyModifiers::NONE);
+        let c_j = ctrl('j', KeyModifiers::NONE);
+        let c_m_h = ctrl('h', KeyModifiers::ALT);
+        let c_m_j = ctrl('j', KeyModifiers::ALT);
+        let c_k = ctrl('k', KeyModifiers::NONE);
+        let c_bs = KeyEvent::new(KeyCode::Backspace, KeyModifiers::CONTROL);
+
+        let conpty_modes = InputModes {
+            conpty: true,
+            ..InputModes::default()
+        };
+        let plain_modes = InputModes {
+            conpty: false,
+            ..InputModes::default()
+        };
+
+        let enc = |ev, modes, opt| {
+            crate::server::encode_pty_key(ev, modes, opt, ExtendedKeysFormat::Xterm)
+        };
+
+        assert_eq!(
+            enc(&c_h, conpty_modes, ExtendedKeys::On),
+            b"\x1b[72;0;8;1;8;1_\x1b[72;0;8;0;8;1_"
+        );
+        assert_eq!(
+            enc(&c_j, conpty_modes, ExtendedKeys::On),
+            b"\x1b[74;0;10;1;8;1_\x1b[74;0;10;0;8;1_"
+        );
+        assert_eq!(
+            enc(&c_m_h, conpty_modes, ExtendedKeys::On),
+            b"\x1b[72;0;8;1;10;1_\x1b[72;0;8;0;10;1_"
+        );
+        assert_eq!(
+            enc(&c_m_j, conpty_modes, ExtendedKeys::On),
+            b"\x1b[74;0;10;1;10;1_\x1b[74;0;10;0;10;1_"
+        );
+        // `extended-keys always` without a program request still sends win32-input under ConPTY.
+        assert_eq!(
+            enc(&c_h, conpty_modes, ExtendedKeys::Always),
+            b"\x1b[72;0;8;1;8;1_\x1b[72;0;8;0;8;1_"
+        );
+
+        // Non-ConPTY sends the raw control bytes.
+        assert_eq!(enc(&c_h, plain_modes, ExtendedKeys::On), b"\x08");
+        assert_eq!(enc(&c_j, plain_modes, ExtendedKeys::On), b"\x0a");
+        assert_eq!(enc(&c_m_h, plain_modes, ExtendedKeys::On), b"\x1b\x08");
+        assert_eq!(enc(&c_m_j, plain_modes, ExtendedKeys::On), b"\x1b\x0a");
+
+        // Other keys and kitty-enabled programs keep their normal encoding under ConPTY.
+        assert_eq!(enc(&c_k, conpty_modes, ExtendedKeys::On), b"\x0b");
+        assert_eq!(enc(&c_bs, conpty_modes, ExtendedKeys::On), b"\x08");
+        let kitty_modes = InputModes {
+            kitty_flags: 1,
+            conpty: true,
+            ..InputModes::default()
+        };
+        assert_eq!(enc(&c_h, kitty_modes, ExtendedKeys::On), b"\x1b[104;5u");
+    }
+
+    #[test]
+    fn popup_send_key_uses_conpty_encoding_path() {
+        use tmxr_term::{
+            ExtendedKeys,
+            ExtendedKeysFormat,
+        };
+
+        let mut popup = Popup {
+            id: 1,
+            spawn: 1,
+            pty: Pty::empty(),
+            emu: Emulator::new(8, 40, 0),
+            output: OutputHandle::default(),
+            rect: Rect::new(0, 0, 42, 10),
+            border: true,
+            title: String::new(),
+            look: BoxLook::default(),
+            close_on_exit: 0,
+            any_key: false,
+            exited: false,
+            edit: None,
+        };
+
+        let c_h = KeyEvent::new(KeyCode::Char('h'), KeyModifiers::CONTROL);
+        let c_j = KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL);
+
+        let expected_h = if tmxr_term::pty::CONPTY {
+            b"\x1b[72;0;8;1;8;1_\x1b[72;0;8;0;8;1_".as_slice()
+        } else {
+            b"\x08".as_slice()
+        };
+        let expected_j = if tmxr_term::pty::CONPTY {
+            b"\x1b[74;0;10;1;8;1_\x1b[74;0;10;0;8;1_".as_slice()
+        } else {
+            b"\x0a".as_slice()
+        };
+
+        assert_eq!(
+            popup.encode_key(&c_h, ExtendedKeys::On, ExtendedKeysFormat::Xterm),
+            expected_h
+        );
+        assert_eq!(
+            popup.encode_key(&c_j, ExtendedKeys::On, ExtendedKeysFormat::Xterm),
+            expected_j
+        );
+        popup.send_key(&c_h, ExtendedKeys::On, ExtendedKeysFormat::Xterm);
+        popup.send_key(&c_j, ExtendedKeys::On, ExtendedKeysFormat::Xterm);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn popup_send_key_forwards_c_h_and_c_j() {
+        let (mut srv, sid) = attached_server();
+        let (id, spawn) =
+            open_shell_popup(&mut srv, sid, "stty raw -echo; printf 'ready'; exec cat -v");
+        wait_popup(&mut srv, id, spawn, "ready");
+
+        srv.client_key(
+            1,
+            KeyEvent::new(KeyCode::Char('h'), KeyModifiers::CONTROL),
+            false,
+        );
+        wait_popup(&mut srv, id, spawn, "^H");
+
+        srv.client_key(
+            1,
+            KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL),
+            false,
+        );
+        srv.client_key(
+            1,
+            KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE),
+            false,
+        );
+        // Under `stty raw -echo`, `0x0a` from `C-j` moves down to the next row
+        // without carriage return, placing `x` directly below col 7.
+        wait_popup(&mut srv, id, spawn, "ready^H\n       x");
+    }
+
+    #[cfg(unix)]
     #[test]
     fn popup_reads_extended_keys_and_format_live() {
         let (mut srv, sid) = attached_server();
@@ -536,6 +699,7 @@ mod tests {
         wait_popup(&mut srv, id, spawn, "^[[13;2u");
     }
 
+    #[cfg(unix)]
     #[test]
     fn popup_output_applies_cursor_style_option() {
         let (mut srv, sid) = attached_server();
@@ -561,6 +725,7 @@ mod tests {
         wait_popup(&mut srv, id, spawn, "^[[?12;2$y");
     }
 
+    #[cfg(unix)]
     #[test]
     fn popup_emulator_does_not_hold_sync_output() {
         let (mut srv, sid) = attached_server();
