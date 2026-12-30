@@ -889,9 +889,9 @@ dependencies = [
 
 [[package]]
 name = "hjkl-clipboard"
-version = "0.47.0"
+version = "0.48.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0331c1f3f0659ab5817c44a00f88b0831ed8e96d0c34b0c534d63078971de38f"
+checksum = "52a6b37bb688a533462c87e0365a9eeea0f2886779ed8de643be9681ab6b594c"
 dependencies = [
  "async-trait",
  "bitflags 2.13.3",
