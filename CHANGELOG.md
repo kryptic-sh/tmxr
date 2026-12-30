@@ -6,15 +6,23 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.21.3] - 2026-12-30
+
 ### Changed
 
+- **Dependencies updated to their latest compatible releases**, among them
+  async-trait 0.1.95, bitflags 2.13.3, cc 1.16.0, js-sys 0.3.108 (which pulls in
+  tokio 1.55.1), kasuari 0.4.16, line-clipping 0.3.9, proc-macro2 1.0.113,
+  signal-hook 0.4.7, siphasher 1.0.6, syn 3.0.12, thiserror and thiserror-impl
+  2.0.27, and the wasm-bindgen crates 0.2.131.
 - **Previewing a clientless session in `choose-tree` now sizes its windows to
   the viewing client.** When no attached client holds (or, with
   `aggressive-resize`, shows) a highlighted session's window and `window-size`
   is not `manual`, the window resizes to the previewing client's viewport as the
-  picker opens, moves, or resizes, so the preview renders at full size instead
-  of cropped or padded. Sessions with an attached client keep their connected
-  client's size.
+  picker opens or moves, when the viewing client resizes, or when the picker
+  closes and leaves a client sizing the session, so the preview renders at full
+  size instead of cropped or padded. Sessions with an attached client keep their
+  connected client's size.
 
 ### Fixed
 
@@ -23,18 +31,22 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `resurrect::apply` rejoins members into their named `SessionGroup` while
   preserving each member's active and last window.
 - **Mouse buttons 8 and 9 (`Back` and `Forward`) now reach panes and can be
-  bound.** `MouseDown8`..`TripleClick9` are accepted as mouse keys, and
-  `encode_mouse` sends xterm codes `128` and `129` (with `+ 32` on drag) in SGR
-  and legacy encodings.
+  bound.** Buttons 8 and 9 are accepted in every button mouse key
+  (`MouseDown8Pane`, `MouseDragEnd9Pane`, …), and `encode_mouse` sends xterm
+  codes `128` and `129` (with `+ 32` on drag) in SGR and legacy encodings.
 - **Drags past a pane's edge or into another pane no longer leak or clamp.**
   With `mouse off`, a drag now tracks the press so motion outside the starting
   pane is dropped instead of sent to another pane; with `mouse on` or `off`,
   forwarded events outside the pane's rectangle are dropped rather than clamped
-  to its edge, and legacy one-byte/UTF-8 mouse releases drop modifiers as tmux
+  to its edge, a `MouseDragEnd` key is located at the release cell rather than
+  the press, and legacy one-byte/UTF-8 mouse releases drop modifiers as tmux
   does.
-- **Non-kitty panes now receive `CSI E` (`KPBegin`) and `F13`–`F20`.** Legacy
-  encoding now emits `CSI E` / `CSI 1;mod E` for `KeypadBegin` and VT220
-  `CSI n ~` sequences (`25`–`34`) for `F13`–`F20`.
+- **Non-kitty panes now receive `CSI E` (`KPBegin`) and `F13`–`F20`, and binds
+  on them no longer need kitty keys.** Legacy encoding now emits `CSI E` /
+  `CSI 1;mod E` for `KeypadBegin` and xterm's VT220 `CSI 25 ~`, `26`, `28`,
+  `29`, `31`–`34` for `F13`–`F20`. `KeypadBegin` and `F13`–`F20` now need only
+  the `Legacy` tier, so `list-keys` no longer appends `# needs kitty keys` to
+  binds on them.
 - **Popups on Windows now send `C-h` and `C-j` in win32-input-mode.** Previously
   `Popup::send_key` wrote raw `0x08` and `0x0a` bytes, which ConPTY misread as
   Ctrl+Backspace and Ctrl+Enter instead of `C-h` and `C-j`.
@@ -3111,7 +3123,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   published to GitHub Releases with `.sha256` files, and shell completions and a
   man page from the hidden `tmxr --completions <shell>` and `tmxr --man`.
 
-[Unreleased]: https://github.com/kryptic-sh/tmxr/compare/v0.21.2...HEAD
+[Unreleased]: https://github.com/kryptic-sh/tmxr/compare/v0.21.3...HEAD
+[0.21.3]: https://github.com/kryptic-sh/tmxr/compare/v0.21.2...v0.21.3
 [0.21.2]: https://github.com/kryptic-sh/tmxr/compare/v0.21.1...v0.21.2
 [0.21.1]: https://github.com/kryptic-sh/tmxr/compare/v0.21.0...v0.21.1
 [0.21.0]: https://github.com/kryptic-sh/tmxr/compare/v0.20.0...v0.21.0
