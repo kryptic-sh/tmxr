@@ -48,6 +48,9 @@ pub struct SavedSession {
     pub cwd: PathBuf,
     pub current: u32,
     pub last: Option<u32>,
+    /// Session group name (`new-session -t`), if this session belongs to one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
     pub windows: Vec<SavedWindow>,
 }
 
@@ -273,6 +276,10 @@ pub fn capture(srv: &Server) -> Save {
             cwd: s.cwd.clone(),
             current: s.current,
             last: s.last(),
+            group: srv
+                .group_of(s.id)
+                .map(|g| g.name.clone())
+                .filter(|n| !n.is_empty()),
             windows: s
                 .windows
                 .iter()
@@ -502,7 +509,7 @@ pub fn apply(srv: &mut Server, save: &Save, size: (u16, u16)) -> Result<Restored
             continue;
         }
         let sid = restore_session(srv, s, size, &mut done.missing_dirs, &mut placed)?;
-        current.push((sid, s.current, s.last));
+        current.push((sid, s.current, s.last, s.group.as_deref()));
         done.sessions += 1;
     }
     // Linked windows, now that every window they name exists.
@@ -524,14 +531,23 @@ pub fn apply(srv: &mut Server, save: &Save, size: (u16, u16)) -> Result<Restored
             srv.kill_window(old);
         }
     }
-    // Last, as the current window may be a link.
-    for (sid, cur, last) in current {
+    // Session groups, after links are placed so members already hold their
+    // restored windows, and before current/last so join_group does not reset
+    // every member to its first window.
+    for &(sid, _, _, group) in &current {
+        if let Some(name) = group.filter(|n| !n.is_empty()) {
+            srv.join_group(sid, None, name);
+        }
+    }
+    // Last, as the current window may be a link (and join_group resets
+    // current to the first window).
+    for (sid, cur, last, _) in current {
         if let Some(sess) = srv.sessions.get_mut(&sid) {
             if sess.windows.contains_key(&cur) {
                 sess.current = cur;
             }
             sess.stack = last
-                .filter(|l| sess.windows.contains_key(l))
+                .filter(|l| *l != sess.current && sess.windows.contains_key(l))
                 .into_iter()
                 .collect();
         }
@@ -723,6 +739,7 @@ mod tests {
                 cwd: "/home/u".into(),
                 current: 1,
                 last: Some(0),
+                group: None,
                 windows: vec![SavedWindow {
                     index: 1,
                     name: "hjkl".into(),
@@ -872,5 +889,343 @@ mod tests {
         assert_eq!(mode(&dir), 0o700);
         assert_eq!(mode(&path), 0o600);
         assert_eq!(mode(&dir.join("last")), 0o600);
+    }
+
+    fn test_server() -> Server {
+        crate::server::testing::with_client(None).0
+    }
+
+    fn session_by_name(srv: &Server, name: &str) -> SessionId {
+        srv.sessions
+            .values()
+            .find(|s| s.name == name)
+            .unwrap_or_else(|| panic!("missing session {name}"))
+            .id
+    }
+
+    #[test]
+    fn saves_without_group_still_load() {
+        let json = serde_json::to_value(sample()).unwrap();
+        assert!(
+            json["sessions"][0].get("group").is_none(),
+            "ungrouped session should omit group"
+        );
+        let old: Save = serde_json::from_value(json).unwrap();
+        assert_eq!(old.sessions[0].group, None);
+    }
+
+    #[test]
+    fn session_group_round_trips_with_members_and_active_windows() {
+        let mut srv = test_server();
+        let cwd = std::env::temp_dir();
+        let s0 = srv
+            .new_session(
+                Some("work-0".into()),
+                cwd.clone(),
+                crate::model::Environment::default(),
+                Some("w0".into()),
+                None,
+                (80, 24),
+            )
+            .unwrap();
+        let _w1 = srv
+            .new_window(
+                s0,
+                Some(1),
+                Some("w1".into()),
+                Some(cwd.clone()),
+                None,
+                &[],
+                (80, 24),
+                true,
+            )
+            .unwrap();
+        srv.join_group(s0, None, "work");
+
+        let s1 = srv
+            .new_session(
+                Some("work-1".into()),
+                cwd.clone(),
+                crate::model::Environment::default(),
+                None,
+                None,
+                (80, 24),
+            )
+            .unwrap();
+        srv.join_group(s1, None, "work");
+        srv.select_window(s1, 1).unwrap();
+        srv.select_window(s1, 0).unwrap();
+
+        let solo = srv
+            .new_session(
+                Some("solo".into()),
+                cwd.clone(),
+                crate::model::Environment::default(),
+                Some("s".into()),
+                None,
+                (80, 24),
+            )
+            .unwrap();
+        assert!(srv.group_of(solo).is_none());
+
+        let s2 = srv
+            .new_session(
+                Some("other-0".into()),
+                cwd.clone(),
+                crate::model::Environment::default(),
+                Some("o0".into()),
+                None,
+                (80, 24),
+            )
+            .unwrap();
+        srv.join_group(s2, None, "other");
+        let s3 = srv
+            .new_session(
+                Some("other-1".into()),
+                cwd,
+                crate::model::Environment::default(),
+                None,
+                None,
+                (80, 24),
+            )
+            .unwrap();
+        srv.join_group(s3, None, "other");
+
+        let saved = capture(&srv);
+        assert_eq!(saved.sessions[0].group.as_deref(), Some("work"));
+        assert_eq!(saved.sessions[1].group.as_deref(), Some("work"));
+        assert_eq!(saved.sessions[2].group, None);
+        assert_eq!(saved.sessions[3].group.as_deref(), Some("other"));
+        assert_eq!(saved.sessions[4].group.as_deref(), Some("other"));
+
+        let mut srv2 = test_server();
+        apply(&mut srv2, &saved, (80, 24)).unwrap();
+
+        let r0 = session_by_name(&srv2, "work-0");
+        let r1 = session_by_name(&srv2, "work-1");
+        let r_solo = session_by_name(&srv2, "solo");
+        let r2 = session_by_name(&srv2, "other-0");
+        let r3 = session_by_name(&srv2, "other-1");
+
+        assert_eq!(srv2.group_of(r0).unwrap().name, "work");
+        assert_eq!(srv2.group_of(r1).unwrap().name, "work");
+        assert!(srv2.grouped_together(r0, r1));
+        assert!(srv2.group_of(r_solo).is_none());
+        assert_eq!(srv2.group_of(r2).unwrap().name, "other");
+        assert_eq!(srv2.group_of(r3).unwrap().name, "other");
+        assert!(srv2.grouped_together(r2, r3));
+        assert!(!srv2.grouped_together(r0, r2));
+
+        assert_eq!(srv2.sessions[&r0].current, 1);
+        assert_eq!(srv2.sessions[&r0].last(), Some(0));
+        assert_eq!(srv2.sessions[&r1].current, 0);
+        assert_eq!(srv2.sessions[&r1].last(), Some(1));
+
+        // Adding and killing a window in one member synchronizes to the other.
+        let added = srv2
+            .new_window(
+                r0,
+                None,
+                Some("w2".into()),
+                None,
+                None,
+                &[],
+                (80, 24),
+                false,
+            )
+            .unwrap();
+        srv2.sync_groups();
+        assert_eq!(srv2.sessions[&r0].windows, srv2.sessions[&r1].windows);
+        assert!(srv2.sessions[&r1].windows.values().any(|&w| w == added));
+
+        srv2.kill_window(added);
+        srv2.sync_groups();
+        assert_eq!(srv2.sessions[&r0].windows, srv2.sessions[&r1].windows);
+        assert_eq!(srv2.sessions[&r0].windows.len(), 2);
+    }
+
+    #[test]
+    fn single_member_session_group_round_trips() {
+        let mut srv = test_server();
+        let s0 = srv
+            .new_session(
+                Some("lonely".into()),
+                std::env::temp_dir(),
+                crate::model::Environment::default(),
+                Some("w0".into()),
+                None,
+                (80, 24),
+            )
+            .unwrap();
+        srv.join_group(s0, None, "solo-group");
+
+        let saved = capture(&srv);
+        assert_eq!(saved.sessions[0].group.as_deref(), Some("solo-group"));
+
+        let mut srv2 = test_server();
+        apply(&mut srv2, &saved, (80, 24)).unwrap();
+
+        let r0 = session_by_name(&srv2, "lonely");
+        let grp = srv2.group_of(r0).expect("single-member group restored");
+        assert_eq!(grp.name, "solo-group");
+        assert_eq!(grp.sessions, vec![r0]);
+    }
+
+    #[test]
+    fn empty_group_name_in_save_is_ignored() {
+        let mut save = sample();
+        save.sessions[0].cwd = std::env::temp_dir();
+        save.sessions[0].group = Some(String::new());
+        for pane in &mut save.sessions[0].windows[0].panes {
+            pane.cwd = std::env::temp_dir();
+            pane.command = None;
+            pane.args.clear();
+            pane.empty = true;
+        }
+
+        let mut srv = test_server();
+        apply(&mut srv, &save, (80, 24)).unwrap();
+
+        let sid = session_by_name(&srv, "main");
+        assert!(srv.group_of(sid).is_none());
+        assert!(srv.groups.is_empty());
+    }
+
+    #[test]
+    fn partially_skipped_group_still_groups_remaining_members() {
+        let cwd = std::env::temp_dir();
+        let mut src = test_server();
+        let s0 = src
+            .new_session(
+                Some("g0".into()),
+                cwd.clone(),
+                crate::model::Environment::default(),
+                Some("w0".into()),
+                None,
+                (80, 24),
+            )
+            .unwrap();
+        let _w1 = src
+            .new_window(
+                s0,
+                Some(1),
+                Some("w1".into()),
+                Some(cwd.clone()),
+                None,
+                &[],
+                (80, 24),
+                false,
+            )
+            .unwrap();
+        src.join_group(s0, None, "grp");
+        let s1 = src
+            .new_session(
+                Some("g1".into()),
+                cwd.clone(),
+                crate::model::Environment::default(),
+                None,
+                None,
+                (80, 24),
+            )
+            .unwrap();
+        src.join_group(s1, None, "grp");
+        src.select_window(s1, 1).unwrap();
+        let s2 = src
+            .new_session(
+                Some("g2".into()),
+                cwd.clone(),
+                crate::model::Environment::default(),
+                None,
+                None,
+                (80, 24),
+            )
+            .unwrap();
+        src.join_group(s2, None, "grp");
+        let saved = capture(&src);
+
+        // Case 1: g0 already runs in the same group on the target server.
+        let mut dst_grouped = test_server();
+        let live_g0 = dst_grouped
+            .new_session(
+                Some("g0".into()),
+                cwd.clone(),
+                crate::model::Environment::default(),
+                Some("live0".into()),
+                None,
+                (80, 24),
+            )
+            .unwrap();
+        dst_grouped
+            .new_window(
+                live_g0,
+                Some(1),
+                Some("live1".into()),
+                Some(cwd.clone()),
+                None,
+                &[],
+                (80, 24),
+                false,
+            )
+            .unwrap();
+        dst_grouped.join_group(live_g0, None, "grp");
+        let live_win_count = dst_grouped.windows.len();
+
+        let done = apply(&mut dst_grouped, &saved, (80, 24)).unwrap();
+        assert_eq!(done.sessions, 2);
+        let r1 = session_by_name(&dst_grouped, "g1");
+        let r2 = session_by_name(&dst_grouped, "g2");
+        assert!(dst_grouped.grouped_together(live_g0, r1));
+        assert!(dst_grouped.grouped_together(live_g0, r2));
+        assert_eq!(dst_grouped.sessions[&r1].current, 1);
+        assert_eq!(
+            dst_grouped.windows.len(),
+            live_win_count,
+            "placeholder windows from skipped first member should not leak"
+        );
+
+        // Case 2: g0 already runs as an ungrouped session; g1 and g2 still group.
+        let mut dst_ungrouped = test_server();
+        let plain_g0 = dst_ungrouped
+            .new_session(
+                Some("g0".into()),
+                cwd,
+                crate::model::Environment::default(),
+                Some("plain".into()),
+                None,
+                (80, 24),
+            )
+            .unwrap();
+        let done = apply(&mut dst_ungrouped, &saved, (80, 24)).unwrap();
+        assert_eq!(done.sessions, 2);
+        let u1 = session_by_name(&dst_ungrouped, "g1");
+        let u2 = session_by_name(&dst_ungrouped, "g2");
+        assert!(dst_ungrouped.group_of(plain_g0).is_none());
+        assert!(dst_ungrouped.grouped_together(u1, u2));
+        assert_eq!(dst_ungrouped.group_of(u1).unwrap().name, "grp");
+        assert_eq!(
+            dst_ungrouped.sessions[&u1].windows,
+            dst_ungrouped.sessions[&u2].windows
+        );
+        assert_eq!(dst_ungrouped.windows.len(), 2);
+    }
+
+    #[test]
+    fn group_membership_change_changes_captured_snapshot() {
+        let mut srv = test_server();
+        let s0 = srv
+            .new_session(
+                Some("main".into()),
+                std::env::temp_dir(),
+                crate::model::Environment::default(),
+                Some("w0".into()),
+                None,
+                (80, 24),
+            )
+            .unwrap();
+        srv.last_saved = Some(capture(&srv));
+        assert_eq!(srv.last_saved.as_ref(), Some(&capture(&srv)));
+
+        srv.join_group(s0, None, "work");
+        assert_ne!(srv.last_saved.as_ref(), Some(&capture(&srv)));
     }
 }

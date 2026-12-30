@@ -18,6 +18,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Resurrect now saves and restores session groups.** `SavedSession` records an
+  optional `group` name (backwards-compatible with existing saves) and
+  `resurrect::apply` rejoins members into their named `SessionGroup` while
+  preserving each member's active and last window.
 - **Mouse buttons 8 and 9 (`Back` and `Forward`) now reach panes and can be
   bound.** `MouseDown8`..`TripleClick9` are accepted as mouse keys, and
   `encode_mouse` sends xterm codes `128` and `129` (with `+ 32` on drag) in SGR

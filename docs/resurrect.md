@@ -3,9 +3,9 @@
 `resurrect` saves and restores sessions, as tmux-resurrect with tmux-continuum's
 auto-save and restore (`crates/tmxr-server/src/resurrect.rs`).
 
-- Saved: sessions, windows, layouts, zoom, links, each pane's directory, title
-  and foreground program. Not saved: pane contents, session options, session
-  groups (a group restores as linked windows).
+- Saved: sessions, session groups, windows, layouts, zoom, links, each pane's
+  directory, title and foreground program. Not saved: pane contents, session
+  options.
 - A pane restarts its program if it is in `resurrect.processes`, with its
   arguments only if also in `resurrect.restore-args`: re-running any saved
   command line is how a restore does something destructive twice. `sqeel` is in
