@@ -18,6 +18,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Mouse buttons 8 and 9 (`Back` and `Forward`) now reach panes and can be
+  bound.** `MouseDown8`..`TripleClick9` are accepted as mouse keys, and
+  `encode_mouse` sends xterm codes `128` and `129` (with `+ 32` on drag) in SGR
+  and legacy encodings.
+- **Drags past a pane's edge or into another pane no longer leak or clamp.**
+  With `mouse off`, a drag now tracks the press so motion outside the starting
+  pane is dropped instead of sent to another pane; with `mouse on` or `off`,
+  forwarded events outside the pane's rectangle are dropped rather than clamped
+  to its edge, and legacy one-byte/UTF-8 mouse releases drop modifiers as tmux
+  does.
+- **Non-kitty panes now receive `CSI E` (`KPBegin`) and `F13`–`F20`.** Legacy
+  encoding now emits `CSI E` / `CSI 1;mod E` for `KeypadBegin` and VT220
+  `CSI n ~` sequences (`25`–`34`) for `F13`–`F20`.
 - **Popups on Windows now send `C-h` and `C-j` in win32-input-mode.** Previously
   `Popup::send_key` wrote raw `0x08` and `0x0a` bytes, which ConPTY misread as
   Ctrl+Backspace and Ctrl+Enter instead of `C-h` and `C-j`.

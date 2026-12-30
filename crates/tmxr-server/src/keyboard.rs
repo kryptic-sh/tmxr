@@ -65,9 +65,10 @@ pub fn tier(report: &KeyboardReport, term: &str, kitty_keys: bool, features: &Ar
 ///   front) and Ctrl only where a C0 byte names it: a lower-case ASCII
 ///   letter but `i` and `m` (Tab's and Enter's bytes), and C-Space and
 ///   C-\ C-] C-^ C-_; no Shift kept apart (C-S-h). Enter, Tab, BTab,
-///   BSpace and Escape with Alt alone. The cursor and editing keys and F1
-///   to F12 with any of Ctrl, Alt and Shift, in xterm's `CSI 1 ; mods`
-///   forms. xterm's Meta modifier (bit 8) in those forms is `M-`, as tmux
+///   BSpace and Escape with Alt alone. The cursor and editing keys,
+///   KPBegin, and F1 to F20 with any of Ctrl, Alt and Shift, in xterm's
+///   `CSI 1 ; mods` and `CSI n ; mods ~` forms. xterm's Meta modifier
+///   (bit 8) in those forms is `M-`, as tmux
 ///   reads it ([`tmxr_command::keys::xterm_meta_as_alt`]), so it fires the
 ///   same binds as Alt.
 /// - `Xterm`: modifyOtherKeys's `CSI 27 ; mods ; key ~` adds Ctrl, Alt (or
@@ -75,7 +76,7 @@ pub fn tier(report: &KeyboardReport, term: &str, kitty_keys: bool, features: &Ar
 ///   Enter, Tab, BSpace and Escape (C-S-h, C-i apart from Tab, C-4 apart
 ///   from C-\).
 /// - `Kitty`: the rest. Super, Hyper and the kitty protocol's own Meta
-///   (`Meta-`), the function keys above F12, the keypad apart from the main
+///   (`Meta-`), the function keys above F20, the keypad apart from the main
 ///   keys (tmxr asks no terminal for application keypad mode), the lock,
 ///   media and modifier keys. tmux's C-H (Ctrl with an upper-case letter
 ///   and no Shift) and `S-Tab` are here too though no terminal tmxr reads
@@ -116,7 +117,8 @@ pub fn needs(key: &BindKey) -> Keyboard {
         | KeyCode::PageDown
         | KeyCode::Insert
         | KeyCode::Delete
-        | KeyCode::F(1..=12) => true,
+        | KeyCode::KeypadBegin
+        | KeyCode::F(1..=20) => true,
         _ => return Keyboard::Kitty,
     };
     if legacy {
@@ -243,6 +245,9 @@ mod tests {
             "F1",
             "C-F12",
             "S-F5",
+            "F13",
+            "C-F20",
+            "KPBegin",
             "MouseDown1Pane",
             "C-WheelUpPane",
         ] {
@@ -267,12 +272,11 @@ mod tests {
             "S-Tab",
             "C-Super-h",
             "Super-Up",
-            "F13",
+            "F21",
             "F35",
             "KP1",
             "KPEnter",
             "KPLeft",
-            "KPBegin",
             "CapsLock",
             "PrintScreen",
             "Pause",
@@ -351,23 +355,23 @@ mod tests {
         };
         let run = |srv: &mut Server, line: &str| crate::cmds::run_line(srv, &ctx, line).stdout;
         run(&mut srv, "bind -T t C-S-h display a");
-        run(&mut srv, "bind -T t F13 display b");
+        run(&mut srv, "bind -T t F21 display b");
         let marked = |srv: &mut Server| run(srv, "list-keys -T t");
         assert_eq!(
             marked(&mut srv),
-            "bind-key  -T t F13   display-message b # needs kitty keys\n\
+            "bind-key  -T t F21   display-message b # needs kitty keys\n\
              bind-key  -T t C-S-h display-message a # needs extended keys\n"
         );
         say_keyboard(&mut srv, told(false, Some("XTerm(388)")));
         assert_eq!(
             marked(&mut srv),
-            "bind-key  -T t F13   display-message b # needs kitty keys\n\
+            "bind-key  -T t F21   display-message b # needs kitty keys\n\
              bind-key  -T t C-S-h display-message a\n"
         );
         say_keyboard(&mut srv, told(true, None));
         assert_eq!(
             marked(&mut srv),
-            "bind-key  -T t F13   display-message b\n\
+            "bind-key  -T t F21   display-message b\n\
              bind-key  -T t C-S-h display-message a\n"
         );
     }

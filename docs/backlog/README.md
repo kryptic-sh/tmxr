@@ -26,7 +26,6 @@ deletes its file and its line.
 
 - [Keyboard probe edge cases](keyboard-probe-edges.md)
 - [Keys and key names that differ from tmux](keys-tmux-differences.md)
-- [Mouse and special keys a pane gets differently from tmux](mouse-differences.md)
 - [A client with no controlling terminal never sees a resize](resize-without-controlling-tty.md)
 - [Ask the terminal more outside Windows Terminal](windows-queries-outside-wt.md)
 

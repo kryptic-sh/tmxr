@@ -95,7 +95,7 @@ impl Server {
                 self.terminal_colour(id, colour);
                 return;
             }
-            // A mouse button tmxr has no number for (back, forward).
+            // A mouse button tmxr has no number for.
             TermEvent::Mouse(m) if !crate::mouse::numbered(&m) => return,
             TermEvent::Key(_)
             | TermEvent::Mouse(_)
@@ -1022,7 +1022,7 @@ mod tests {
     }
 
     #[test]
-    fn a_button_tmxr_does_not_number_is_no_input() {
+    fn mouse_buttons_count_as_input_and_ignored_reports_do_not() {
         let press = |button| {
             TermEvent::Mouse(MouseEvent {
                 kind: MouseEventKind::Down(button),
@@ -1042,15 +1042,20 @@ mod tests {
             let att = srv.clients[&1].att.as_ref().unwrap();
             (att.last_input != long_ago, !att.away)
         };
-        for button in [MouseButton::Back, MouseButton::Forward] {
+        for button in [MouseButton::Left, MouseButton::Back, MouseButton::Forward] {
             reset(&mut srv);
             srv.inputs(1, vec![press(button)]);
-            assert_eq!(seen(&srv), (false, false), "{button:?}");
+            assert_eq!(seen(&srv), (true, true), "{button:?}");
         }
-        // A left press is input, so the check above can tell.
+        // Reports not on the allow-list are ignored and do not count as input.
         reset(&mut srv);
-        srv.inputs(1, vec![press(MouseButton::Left)]);
-        assert_eq!(seen(&srv), (true, true));
+        srv.inputs(
+            1,
+            vec![TermEvent::Report(
+                ttyr::event::Report::PrimaryDeviceAttributes(vec![]),
+            )],
+        );
+        assert_eq!(seen(&srv), (false, false));
     }
 
     /// Client pixel dimensions from `TerminalInfo` and `ClientMsg::Resize`

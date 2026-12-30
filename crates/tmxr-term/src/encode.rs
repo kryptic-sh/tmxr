@@ -358,6 +358,10 @@ fn legacy_key(key: &KeyEvent, modes: InputModes, level: u8, format: ExtendedKeys
         KeyCode::Down => cursor('B'),
         KeyCode::Right => cursor('C'),
         KeyCode::Left => cursor('D'),
+        KeyCode::KeypadBegin => match modifier_param(m) {
+            1 => b"\x1b[E".to_vec(),
+            p => format!("\x1b[1;{p}E").into_bytes(),
+        },
         // As tmux's table, the `tmux-256color` terminfo's khome and kend
         // whatever the cursor key mode; only a modified one is `CSI 1;m H`.
         KeyCode::Home if modifier_param(m) == 1 => tilde(1),
@@ -373,6 +377,7 @@ fn legacy_key(key: &KeyEvent, modes: InputModes, level: u8, format: ExtendedKeys
         KeyCode::F(3) => ss3('R'),
         KeyCode::F(4) => ss3('S'),
         KeyCode::F(n @ 5..=12) => tilde([15, 17, 18, 19, 20, 21, 23, 24][usize::from(n - 5)]),
+        KeyCode::F(n @ 13..=20) => tilde([25, 26, 28, 29, 31, 32, 33, 34][usize::from(n - 13)]),
         _ => Vec::new(),
     }
 }
@@ -439,11 +444,12 @@ pub fn encode_mouse(
     mode: MouseProtocolMode,
     encoding: MouseProtocolEncoding,
 ) -> Vec<u8> {
-    // xterm's buttons 8 and 9 (back and forward) are not encoded.
     let button = |b: MouseButton| match b {
         MouseButton::Left => Some(0u32),
         MouseButton::Middle => Some(1),
         MouseButton::Right => Some(2),
+        MouseButton::Back => Some(128),
+        MouseButton::Forward => Some(129),
         _ => None,
     };
     let (code, release, reported) = match ev.kind {
@@ -482,8 +488,9 @@ pub fn encode_mouse(
             format!("\x1b[<{code};{x};{y}{}", if release { 'm' } else { 'M' }).into_bytes()
         }
         MouseProtocolEncoding::Default | MouseProtocolEncoding::Utf8 => {
-            // The legacy forms cannot say which button was released.
-            let code = if release { 3 + (code & !3) } else { code };
+            // The legacy forms cannot say which button was released and drop
+            // modifiers on release, as tmux's input_key_get_mouse.
+            let code = if release { 3 } else { code };
             let mut out = b"\x1b[M".to_vec();
             for v in [code + 32, x + 32, y + 32] {
                 match encoding {
@@ -607,6 +614,20 @@ mod tests {
             (KeyCode::F(4), S, b"\x1b[1;2S"),
             (KeyCode::F(5), NONE, b"\x1b[15~"),
             (KeyCode::F(12), NONE, b"\x1b[24~"),
+            (KeyCode::F(13), NONE, b"\x1b[25~"),
+            (KeyCode::F(14), NONE, b"\x1b[26~"),
+            (KeyCode::F(15), NONE, b"\x1b[28~"),
+            (KeyCode::F(16), NONE, b"\x1b[29~"),
+            (KeyCode::F(17), NONE, b"\x1b[31~"),
+            (KeyCode::F(18), NONE, b"\x1b[32~"),
+            (KeyCode::F(19), NONE, b"\x1b[33~"),
+            (KeyCode::F(20), NONE, b"\x1b[34~"),
+            (KeyCode::F(13), S, b"\x1b[25;2~"),
+            (KeyCode::F(20), C, b"\x1b[34;5~"),
+            (KeyCode::KeypadBegin, NONE, b"\x1b[E"),
+            (KeyCode::KeypadBegin, S, b"\x1b[1;2E"),
+            (KeyCode::KeypadBegin, C, b"\x1b[1;5E"),
+            (KeyCode::KeypadBegin, A | S, b"\x1b[1;4E"),
         ];
         for (code, m, want) in cases {
             assert_eq!(enc(*code, *m), *want, "{code:?} {m:?}");
@@ -630,6 +651,12 @@ mod tests {
         assert_eq!(
             encode_key(&home, modes, ExtendedKeys::On, XTERM),
             b"\x1b[1~",
+            "not SS3"
+        );
+        let kp_begin = KeyEvent::new(KeyCode::KeypadBegin, NONE);
+        assert_eq!(
+            encode_key(&kp_begin, modes, ExtendedKeys::On, XTERM),
+            b"\x1b[E",
             "not SS3"
         );
     }
@@ -1129,5 +1156,53 @@ mod tests {
         assert!(utf8(max + 1, 0).is_empty());
         assert_eq!(utf8(0, max), b"\x1b[M !\xdf\xbf");
         assert!(utf8(0, max + 1).is_empty());
+
+        // Buttons 8 and 9 (back and forward) in SGR, Default and Utf8.
+        let back_down = ev(MouseEventKind::Down(MouseButton::Back));
+        let back_drag = ev(MouseEventKind::Drag(MouseButton::Back));
+        let back_up = ev(MouseEventKind::Up(MouseButton::Back));
+        let fwd_down = ev(MouseEventKind::Down(MouseButton::Forward));
+        let fwd_drag = ev(MouseEventKind::Drag(MouseButton::Forward));
+        let fwd_up = ev(MouseEventKind::Up(MouseButton::Forward));
+        let bm = MouseProtocolMode::ButtonMotion;
+        assert_eq!(encode_mouse(&back_down, 4, 2, bm, sgr), b"\x1b[<128;5;3M");
+        assert_eq!(encode_mouse(&back_drag, 4, 2, bm, sgr), b"\x1b[<160;5;3M");
+        assert_eq!(encode_mouse(&back_up, 4, 2, bm, sgr), b"\x1b[<128;5;3m");
+        assert_eq!(encode_mouse(&fwd_down, 4, 2, bm, sgr), b"\x1b[<129;5;3M");
+        assert_eq!(encode_mouse(&fwd_drag, 4, 2, bm, sgr), b"\x1b[<161;5;3M");
+        assert_eq!(encode_mouse(&fwd_up, 4, 2, bm, sgr), b"\x1b[<129;5;3m");
+        let shift_back_down = MouseEvent {
+            modifiers: S,
+            ..back_down
+        };
+        assert_eq!(
+            encode_mouse(&shift_back_down, 4, 2, bm, sgr),
+            b"\x1b[<132;5;3M"
+        );
+        let def = MouseProtocolEncoding::Default;
+        assert_eq!(encode_mouse(&back_down, 4, 2, bm, def), b"\x1b[M\xa0%#");
+        assert_eq!(encode_mouse(&back_drag, 4, 2, bm, def), b"\x1b[M\xc0%#");
+        assert_eq!(encode_mouse(&back_up, 4, 2, bm, def), b"\x1b[M#%#");
+        assert_eq!(encode_mouse(&fwd_down, 4, 2, bm, def), b"\x1b[M\xa1%#");
+        assert_eq!(encode_mouse(&fwd_drag, 4, 2, bm, def), b"\x1b[M\xc1%#");
+        assert_eq!(encode_mouse(&fwd_up, 4, 2, bm, def), b"\x1b[M#%#");
+        let u = MouseProtocolEncoding::Utf8;
+        assert_eq!(encode_mouse(&back_down, 4, 2, bm, u), b"\x1b[M\xc2\xa0%#");
+        assert_eq!(encode_mouse(&back_drag, 4, 2, bm, u), b"\x1b[M\xc3\x80%#");
+        assert_eq!(encode_mouse(&back_up, 4, 2, bm, u), b"\x1b[M#%#");
+        assert_eq!(encode_mouse(&fwd_down, 4, 2, bm, u), b"\x1b[M\xc2\xa1%#");
+        assert_eq!(encode_mouse(&fwd_drag, 4, 2, bm, u), b"\x1b[M\xc3\x81%#");
+        assert_eq!(encode_mouse(&fwd_up, 4, 2, bm, u), b"\x1b[M#%#");
+
+        // Legacy Default and Utf8 drop modifiers on release, while SGR keeps them.
+        let mod_up = MouseEvent {
+            modifiers: S | A | C,
+            ..up
+        };
+        assert_eq!(encode_mouse(&mod_up, 4, 2, pr, sgr), b"\x1b[<28;5;3m");
+        assert_eq!(encode_mouse(&mod_up, 4, 2, pr, def), b"\x1b[M#%#");
+        assert_eq!(encode_mouse(&mod_up, 4, 2, pr, u), b"\x1b[M#%#");
+        let shift_up = MouseEvent { modifiers: S, ..up };
+        assert_eq!(encode_mouse(&shift_up, 4, 2, pr, def), b"\x1b[M#%#");
     }
 }

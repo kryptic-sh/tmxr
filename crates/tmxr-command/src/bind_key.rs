@@ -67,9 +67,9 @@ pub struct MouseKey {
 }
 
 /// Buttons tmux names and a terminal can report: 1 left, 2 middle, 3
-/// right, and 6 and 7, the wheel left and right. tmux also names 8 to 11,
-/// buttons crossterm cannot read.
-const BUTTONS: [u8; 5] = [1, 2, 3, 6, 7];
+/// right, 6 and 7 the wheel left and right, and 8 and 9 back and forward.
+/// tmux also names 10 and 11, which ttyr does not report.
+const BUTTONS: [u8; 7] = [1, 2, 3, 6, 7, 8, 9];
 
 /// Builds a button action from its button number.
 type ButtonAction = fn(u8) -> MouseAction;
@@ -490,6 +490,14 @@ mod tests {
             code("MouseDown7Pane") - code("MouseDown1Pane"),
             4 * MOUSE_PLACES
         );
+        assert_eq!(
+            code("MouseDown8Pane") - code("MouseDown1Pane"),
+            5 * MOUSE_PLACES
+        );
+        assert_eq!(
+            code("MouseDown9Pane") - code("MouseDown1Pane"),
+            6 * MOUSE_PLACES
+        );
     }
 
     #[test]
@@ -508,6 +516,10 @@ mod tests {
             "MouseDown3StatusLeft",
             "MouseDown6Pane",
             "SecondClick7Pane",
+            "MouseDown8Pane",
+            "MouseUp9Pane",
+            "MouseDrag8Pane",
+            "MouseDragEnd9Pane",
             "MouseUp1StatusRight",
             "WheelUpStatusDefault",
             "M-MouseDown1Pane",

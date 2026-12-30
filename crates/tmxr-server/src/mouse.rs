@@ -190,7 +190,7 @@ pub fn handle(srv: &mut Server, id: ClientId, m: MouseEvent) {
             let Some(b) = button(b) else { return };
             set_press(srv, id, None);
             match press {
-                Some(p) if p.dragged => (MouseAction::DragEnd(b), (p.col, p.row)),
+                Some(p) if p.dragged => (MouseAction::DragEnd(b), here),
                 _ => (MouseAction::Up(b), here),
             }
         }
@@ -270,10 +270,53 @@ fn touch_key_at(srv: &mut Server, session: SessionId) {
 /// does (tmux's window_clock_key), and goes no further. Returns whether the
 /// event was consumed.
 fn pass_through(srv: &mut Server, id: ClientId, m: MouseEvent) -> bool {
+    let press = srv
+        .clients
+        .get(&id)
+        .and_then(|c| c.att.as_ref())
+        .and_then(|a| a.press);
+    let here = (m.column, m.row);
+    let at = match m.kind {
+        MouseEventKind::Down(b) => {
+            if button(b).is_none() {
+                return false;
+            }
+            set_press(
+                srv,
+                id,
+                Some(Press {
+                    col: m.column,
+                    row: m.row,
+                    dragged: false,
+                }),
+            );
+            here
+        }
+        MouseEventKind::Up(b) => {
+            if button(b).is_none() {
+                return false;
+            }
+            set_press(srv, id, None);
+            here
+        }
+        MouseEventKind::Drag(b) => {
+            if button(b).is_none() {
+                return false;
+            }
+            let p = press.unwrap_or(Press {
+                col: m.column,
+                row: m.row,
+                dragged: false,
+            });
+            set_press(srv, id, Some(Press { dragged: true, ..p }));
+            (p.col, p.row)
+        }
+        _ => here,
+    };
     if srv.client_read_only(id) {
         return false;
     }
-    let Some(target) = locate(srv, id, m, (m.column, m.row)) else {
+    let Some(target) = locate(srv, id, m, at) else {
         return false;
     };
     if target.location != MouseLocation::Pane {
@@ -433,13 +476,14 @@ pub(crate) fn numbered(m: &MouseEvent) -> bool {
     }
 }
 
-/// tmux's button numbers: 1 left, 2 middle, 3 right. `None` for the back
-/// and forward buttons: an event with one goes nowhere.
+/// tmux's button numbers: 1 left, 2 middle, 3 right, 8 back, 9 forward.
 fn button(b: MouseButton) -> Option<u8> {
     match b {
         MouseButton::Left => Some(1),
         MouseButton::Middle => Some(2),
         MouseButton::Right => Some(3),
+        MouseButton::Back => Some(8),
+        MouseButton::Forward => Some(9),
         _ => None,
     }
 }
@@ -721,9 +765,24 @@ fn forward_inner(srv: &mut Server, ctx: &Ctx) -> Result<bool, String> {
     }
     // Where the event itself is, as tmux's input_key_mouse reports it: a
     // drag's key is located at its press, but its motion and release are
-    // told where they happen. In window cells, as the pane's rect.
+    // told where they happen. In window cells, as the pane's rect; events
+    // outside the pane (including on a status bar) are dropped rather than
+    // clamped, as tmux does.
     let (col, row) = match ctx.client {
-        Some(id) => window_cell(srv, id, t.event),
+        Some(id) => {
+            if let Some(att) = srv.clients.get(&id).and_then(|c| c.att.as_ref()) {
+                let lines = srv.status_rows(att.session);
+                let on_status = if srv.status_at_top(att.session) {
+                    t.event.row < lines
+                } else {
+                    t.event.row >= att.rows.saturating_sub(lines)
+                };
+                if lines > 0 && on_status {
+                    return Ok(false);
+                }
+            }
+            window_cell(srv, id, t.event)
+        }
         None => (t.col, t.row),
     };
     let p = srv.panes.get_mut(&pane).ok_or("no pane under the mouse")?;
@@ -731,8 +790,11 @@ fn forward_inner(srv: &mut Server, ctx: &Ctx) -> Result<bool, String> {
         return Ok(false);
     }
     let r = p.rect;
-    let col = col.saturating_sub(r.x).min(r.w.saturating_sub(1));
-    let row = row.saturating_sub(r.y).min(r.h.saturating_sub(1));
+    if col < r.x || col >= r.x + r.w || row < r.y || row >= r.y + r.h {
+        return Ok(false);
+    }
+    let col = col - r.x;
+    let row = row - r.y;
     let s = p.emu.screen();
     let bytes = tmxr_term::encode::encode_mouse(
         &t.event,
@@ -1641,5 +1703,407 @@ mod tests {
             "client 2 stayed on session A and must not receive a redundant Mouse update"
         );
         assert_eq!(capture(&srv, 2), MouseMode::Button);
+    }
+
+    #[test]
+    fn back_and_forward_buttons_reach_pane_with_mouse_on_and_off() {
+        let (mut srv, sid, pid) = attached_server();
+        srv.panes
+            .get_mut(&pid)
+            .unwrap()
+            .emu
+            .process(b"\x1b[?1002h\x1b[?1006h");
+
+        for mouse_opt in [true, false] {
+            srv.cfg.session.mouse = mouse_opt;
+            for button in [MouseButton::Back, MouseButton::Forward] {
+                for kind in [
+                    MouseEventKind::Down(button),
+                    MouseEventKind::Drag(button),
+                    MouseEventKind::Up(button),
+                ] {
+                    srv.sessions.get_mut(&sid).unwrap().key_at = None;
+                    handle(&mut srv, 1, mouse_ev(kind, 5, 5));
+                    assert!(
+                        srv.sessions[&sid].key_at.is_some(),
+                        "mouse={mouse_opt} {kind:?} should reach pane"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn mouse_off_drag_into_another_pane_or_from_border_drops_motion() {
+        let (mut srv, sid, p1) = attached_server();
+        let p2 = srv
+            .split(
+                p1,
+                true,
+                false,
+                false,
+                None,
+                std::path::PathBuf::from("/"),
+                None,
+                &[],
+                true,
+            )
+            .unwrap();
+        for pid in [p1, p2] {
+            srv.panes
+                .get_mut(&pid)
+                .unwrap()
+                .emu
+                .process(b"\x1b[?1002h\x1b[?1006h");
+        }
+        srv.cfg.session.mouse = false;
+        let r1 = srv.panes[&p1].rect;
+        let r2 = srv.panes[&p2].rect;
+
+        // Press in p1, drag inside p1 (accepted), drag into p2 (dropped),
+        // drag back inside p1 (accepted), release in p2 (accepted).
+        srv.sessions.get_mut(&sid).unwrap().key_at = None;
+        handle(
+            &mut srv,
+            1,
+            mouse_ev(MouseEventKind::Down(MouseButton::Left), r1.x + 1, r1.y + 1),
+        );
+        assert!(srv.sessions[&sid].key_at.is_some());
+
+        srv.sessions.get_mut(&sid).unwrap().key_at = None;
+        handle(
+            &mut srv,
+            1,
+            mouse_ev(MouseEventKind::Drag(MouseButton::Left), r1.x + 2, r1.y + 1),
+        );
+        assert!(srv.sessions[&sid].key_at.is_some());
+
+        srv.sessions.get_mut(&sid).unwrap().key_at = None;
+        handle(
+            &mut srv,
+            1,
+            mouse_ev(MouseEventKind::Drag(MouseButton::Left), r2.x + 1, r2.y + 1),
+        );
+        assert!(
+            srv.sessions[&sid].key_at.is_none(),
+            "drag into another pane with mouse off must drop motion"
+        );
+
+        srv.sessions.get_mut(&sid).unwrap().key_at = None;
+        handle(
+            &mut srv,
+            1,
+            mouse_ev(MouseEventKind::Drag(MouseButton::Left), r1.x + 3, r1.y + 1),
+        );
+        assert!(srv.sessions[&sid].key_at.is_some());
+
+        srv.sessions.get_mut(&sid).unwrap().key_at = None;
+        handle(
+            &mut srv,
+            1,
+            mouse_ev(MouseEventKind::Up(MouseButton::Left), r2.x + 1, r2.y + 1),
+        );
+        assert!(srv.sessions[&sid].key_at.is_some());
+
+        // Press on the border between p1 and p2, then drag into p2 (dropped).
+        let border_x = r1.x + r1.w;
+        srv.sessions.get_mut(&sid).unwrap().key_at = None;
+        handle(
+            &mut srv,
+            1,
+            mouse_ev(MouseEventKind::Down(MouseButton::Left), border_x, r1.y + 1),
+        );
+        assert!(srv.sessions[&sid].key_at.is_none());
+        handle(
+            &mut srv,
+            1,
+            mouse_ev(MouseEventKind::Drag(MouseButton::Left), r2.x + 1, r2.y + 1),
+        );
+        assert!(
+            srv.sessions[&sid].key_at.is_none(),
+            "drag from border into pane with mouse off must drop motion"
+        );
+        handle(
+            &mut srv,
+            1,
+            mouse_ev(MouseEventKind::Up(MouseButton::Left), r2.x + 1, r2.y + 1),
+        );
+    }
+
+    #[test]
+    fn mouse_on_drag_past_pane_edge_drops_forwarded_motion_but_keeps_copy_selection() {
+        let (mut srv, sid, p1) = attached_server();
+        let p2 = srv
+            .split(
+                p1,
+                true,
+                false,
+                false,
+                None,
+                std::path::PathBuf::from("/"),
+                None,
+                &[],
+                true,
+            )
+            .unwrap();
+        for pid in [p1, p2] {
+            srv.panes
+                .get_mut(&pid)
+                .unwrap()
+                .emu
+                .process(b"\x1b[?1002h\x1b[?1006h");
+        }
+        srv.cfg.session.mouse = true;
+        let r2 = srv.panes[&p2].rect;
+
+        // `forward_inner` accepts motions inside p2 and drops motions outside
+        // p2 (into p1, onto the border, or onto bottom/top status bars).
+        let target_in_p2 = |srv: &Server, ev: MouseEvent| {
+            locate(srv, 1, ev, (r2.x + 5, r2.y + 1)).expect("p2 target")
+        };
+        let inside = mouse_ev(MouseEventKind::Drag(MouseButton::Left), r2.x + 2, r2.y + 1);
+        let ctx_in = Ctx {
+            client: Some(1),
+            pane: Some(p2),
+            mouse: Some(target_in_p2(&srv, inside)),
+            ..Ctx::default()
+        };
+        assert_eq!(forward_inner(&mut srv, &ctx_in), Ok(true));
+
+        for (col, row) in [(1, r2.y + 1), (r2.x - 1, r2.y + 1), (r2.x + 5, 23)] {
+            let outside = mouse_ev(MouseEventKind::Drag(MouseButton::Left), col, row);
+            let ctx_out = Ctx {
+                client: Some(1),
+                pane: Some(p2),
+                mouse: Some(target_in_p2(&srv, outside)),
+                ..Ctx::default()
+            };
+            assert_eq!(
+                forward_inner(&mut srv, &ctx_out),
+                Ok(false),
+                "drag outside pane at ({col}, {row}) must be dropped"
+            );
+        }
+
+        // With status-position top, dragging onto row 0 (status bar) is also dropped.
+        srv.cfg.session.status_position = tmxr_config::StatusPosition::Top;
+        let r2 = srv.panes[&p2].rect;
+        let on_top_status = mouse_ev(MouseEventKind::Drag(MouseButton::Left), r2.x + 5, 0);
+        let ctx_status = Ctx {
+            client: Some(1),
+            pane: Some(p2),
+            mouse: Some(locate(&srv, 1, on_top_status, (r2.x + 5, r2.y + 2)).unwrap()),
+            ..Ctx::default()
+        };
+        assert_eq!(
+            forward_inner(&mut srv, &ctx_status),
+            Ok(false),
+            "drag onto top status bar must be dropped"
+        );
+
+        // Unbound drag release clears press and targets the release pane.
+        let _ = sid;
+        handle(
+            &mut srv,
+            1,
+            mouse_ev(MouseEventKind::Down(MouseButton::Left), r2.x + 5, r2.y + 2),
+        );
+        handle(
+            &mut srv,
+            1,
+            mouse_ev(MouseEventKind::Drag(MouseButton::Left), 1, r2.y + 2),
+        );
+        handle(
+            &mut srv,
+            1,
+            mouse_ev(MouseEventKind::Up(MouseButton::Left), 1, r2.y + 2),
+        );
+        assert!(srv.clients[&1].att.as_ref().unwrap().press.is_none());
+
+        // Copy-mode drag selection on a non-mouse pane still clamps past the edge.
+        srv.cfg.session.status_position = tmxr_config::StatusPosition::Bottom;
+        srv.panes.get_mut(&p2).unwrap().emu.process(b"\x1b[?1002l");
+        handle(
+            &mut srv,
+            1,
+            mouse_ev(MouseEventKind::Down(MouseButton::Left), r2.x + 5, r2.y + 1),
+        );
+        handle(
+            &mut srv,
+            1,
+            mouse_ev(MouseEventKind::Drag(MouseButton::Left), 0, r2.y + 1),
+        );
+        assert!(srv.panes[&p2].copy.is_some());
+        assert_eq!(srv.panes[&p2].copy.as_ref().unwrap().cx, 0);
+        handle(
+            &mut srv,
+            1,
+            mouse_ev(MouseEventKind::Up(MouseButton::Left), 0, r2.y + 1),
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn mouse_drag_and_buttons_8_9_bytes_match_tmux() {
+        use std::sync::{
+            Arc,
+            Mutex,
+        };
+
+        let (mut srv, _sid, p1) = attached_server();
+        let p2 = srv
+            .split(
+                p1,
+                true,
+                false,
+                false,
+                None,
+                std::path::PathBuf::from("/"),
+                None,
+                &[],
+                true,
+            )
+            .unwrap();
+        let out1 = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let out2 = Arc::new(Mutex::new(Vec::<u8>::new()));
+        for (pid, buf) in [(p1, &out1), (p2, &out2)] {
+            let r = srv.panes[&pid].rect;
+            let spec = tmxr_term::SpawnSpec {
+                argv: vec![
+                    "/bin/sh".into(),
+                    "-c".into(),
+                    "stty raw -echo; printf 'READY\\r\\n'; exec cat -v".into(),
+                ],
+                cwd: Some(std::path::PathBuf::from("/")),
+                rows: r.h,
+                cols: r.w,
+                ..Default::default()
+            };
+            let sink_buf = Arc::clone(buf);
+            let sink = Arc::new(move |ev| {
+                if let tmxr_term::PtyEvent::Output(bytes) = ev {
+                    sink_buf.lock().unwrap().extend_from_slice(&bytes);
+                }
+            });
+            let pty = Pty::spawn(&spec, sink).unwrap();
+            let pane = srv.panes.get_mut(&pid).unwrap();
+            pane.pty = crate::pane_io::PaneIo::Direct(pty);
+            pane.emu.process(b"\x1b[?1002h\x1b[?1006h");
+        }
+
+        let wait_text = |buf: &Arc<Mutex<Vec<u8>>>, needle: &str| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                let s = String::from_utf8_lossy(&buf.lock().unwrap()).into_owned();
+                if s.contains(needle) {
+                    return s;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "timed out waiting for {needle:?} in {s:?}"
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        wait_text(&out1, "READY");
+        wait_text(&out2, "READY");
+        out1.lock().unwrap().clear();
+        out2.lock().unwrap().clear();
+
+        let r1 = srv.panes[&p1].rect;
+        let r2 = srv.panes[&p2].rect;
+
+        // 1) Buttons 8 and 9 with `mouse on` (unbound) and `mouse off`.
+        srv.cfg.session.mouse = true;
+        handle(
+            &mut srv,
+            1,
+            mouse_ev(MouseEventKind::Down(MouseButton::Back), r1.x + 2, r1.y + 3),
+        );
+        handle(
+            &mut srv,
+            1,
+            mouse_ev(MouseEventKind::Drag(MouseButton::Back), r1.x + 3, r1.y + 3),
+        );
+        handle(
+            &mut srv,
+            1,
+            mouse_ev(MouseEventKind::Up(MouseButton::Back), r1.x + 3, r1.y + 3),
+        );
+        wait_text(&out1, "^[[<128;3;4M^[[<160;4;4M^[[<128;4;4m");
+        out1.lock().unwrap().clear();
+
+        srv.cfg.session.mouse = false;
+        handle(
+            &mut srv,
+            1,
+            mouse_ev(
+                MouseEventKind::Down(MouseButton::Forward),
+                r1.x + 2,
+                r1.y + 3,
+            ),
+        );
+        handle(
+            &mut srv,
+            1,
+            mouse_ev(MouseEventKind::Up(MouseButton::Forward), r1.x + 2, r1.y + 3),
+        );
+        wait_text(&out1, "^[[<129;3;4M^[[<129;3;4m");
+        out1.lock().unwrap().clear();
+
+        // 2) `mouse off` drag from p1 into p2: motion in p2 is dropped, release goes to p2.
+        handle(
+            &mut srv,
+            1,
+            mouse_ev(MouseEventKind::Down(MouseButton::Left), r1.x + 4, r1.y + 4),
+        );
+        handle(
+            &mut srv,
+            1,
+            mouse_ev(MouseEventKind::Drag(MouseButton::Left), r1.x + 6, r1.y + 4),
+        );
+        handle(
+            &mut srv,
+            1,
+            mouse_ev(MouseEventKind::Drag(MouseButton::Left), r2.x + 5, r2.y + 4),
+        );
+        handle(
+            &mut srv,
+            1,
+            mouse_ev(MouseEventKind::Up(MouseButton::Left), r2.x + 5, r2.y + 4),
+        );
+        let s1 = wait_text(&out1, "^[[<32;7;5M");
+        let s2 = wait_text(&out2, "^[[<0;6;5m");
+        assert_eq!(s1.trim(), "^[[<0;5;5M^[[<32;7;5M");
+        assert_eq!(s2.trim(), "^[[<0;6;5m");
+        out1.lock().unwrap().clear();
+        out2.lock().unwrap().clear();
+
+        // 3) `mouse on` drag from p2 past edge into p1: motion in p1 is dropped, release goes to p1.
+        srv.cfg.session.mouse = true;
+        handle(
+            &mut srv,
+            1,
+            mouse_ev(MouseEventKind::Down(MouseButton::Left), r2.x + 5, r2.y + 4),
+        );
+        handle(
+            &mut srv,
+            1,
+            mouse_ev(MouseEventKind::Drag(MouseButton::Left), r2.x + 3, r2.y + 4),
+        );
+        handle(
+            &mut srv,
+            1,
+            mouse_ev(MouseEventKind::Drag(MouseButton::Left), r1.x + 4, r1.y + 4),
+        );
+        handle(
+            &mut srv,
+            1,
+            mouse_ev(MouseEventKind::Up(MouseButton::Left), r1.x + 4, r1.y + 4),
+        );
+        let s2 = wait_text(&out2, "^[[<32;4;5M");
+        let s1 = wait_text(&out1, "^[[<0;5;5m");
+        assert_eq!(s2.trim(), "^[[<0;6;5M^[[<32;4;5M");
+        assert_eq!(s1.trim(), "^[[<0;5;5m");
     }
 }
