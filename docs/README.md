@@ -2,6 +2,8 @@
 
 - [Backlog](backlog/README.md): open work.
 - [Plans](plan/README.md): what is being built, in order.
+- [Known issues](known-issues.md): faults outside our code — toolchains,
+  drivers, CI runners, dependencies.
 
 Topic docs, each with what it covers:
 

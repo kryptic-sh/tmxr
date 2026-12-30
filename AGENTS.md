@@ -492,4 +492,6 @@ cargo test --manifest-path fuzz/Cargo.toml --locked
 - Before adding tests or fuzz targets, read [testing](docs/testing.md); before
   changing `ci.yml` or cutting a release, [CI and release](docs/ci.md); before
   changing behaviour to match tmux,
-  [differences from tmux](docs/tmux-differences.md).
+  [differences from tmux](docs/tmux-differences.md). When a build, a link or CI
+  fails in a way our code does not explain, read
+  [known issues](docs/known-issues.md).
