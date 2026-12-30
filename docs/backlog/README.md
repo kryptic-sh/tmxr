@@ -16,10 +16,6 @@ deletes its file and its line.
 - [Format `%c` and `%x` by the locale, as tmux does](strftime-locale.md)
 - [Set `TERM_PROGRAM` in panes, or not](term-program.md)
 
-## Work queue
-
-- [Finish and cut release v0.21.3](release-v0.21.3.md)
-
 ## Panes and terminal
 
 - [`#{pane_current_command}` is cut to 15 characters on Linux](pane-command-linux.md)
