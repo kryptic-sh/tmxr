@@ -847,9 +847,9 @@ dependencies = [
  "ahash",
  "anyhow",
  "cc",
- "hjkl-fs",
+ "hjkl-fs 0.47.0",
  "hjkl-theme",
- "hjkl-xdg",
+ "hjkl-xdg 0.47.0",
  "libloading",
  "libmimalloc-sys",
  "memchr",
@@ -901,12 +901,12 @@ dependencies = [
 
 [[package]]
 name = "hjkl-config"
-version = "0.47.0"
+version = "0.48.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d70a2fe8c8803cc332729e428146ef1197b41cdf55857b0c1bd429c524e99907"
+checksum = "e4c9169a416aedb221bb037697a07946eb1b769658c7f49490c96463840753bc"
 dependencies = [
- "hjkl-fs",
- "hjkl-xdg",
+ "hjkl-fs 0.48.0",
+ "hjkl-xdg 0.48.0",
  "serde",
  "thiserror 2.0.27",
  "toml",
@@ -958,7 +958,19 @@ version = "0.47.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "86b95de057557e8c98c1a1ec359e89451b068c50864bf413a2fdbb19d1510091"
 dependencies = [
- "hjkl-xdg",
+ "hjkl-xdg 0.47.0",
+ "ignore",
+ "libc",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "hjkl-fs"
+version = "0.48.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "14205fbc51ea02a2b40200e78318bcd9ac679eb1053981964af45c21e43480e8"
+dependencies = [
+ "hjkl-xdg 0.48.0",
  "ignore",
  "libc",
  "windows-sys 0.61.2",
@@ -1006,7 +1018,7 @@ dependencies = [
  "hjkl-buffer",
  "hjkl-engine",
  "hjkl-form",
- "hjkl-fs",
+ "hjkl-fs 0.47.0",
  "hjkl-fuzzy",
  "regex",
 ]
@@ -1065,6 +1077,16 @@ name = "hjkl-xdg"
 version = "0.47.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "76591a09273ea199d97de2d34b527bfc8e6f3751569e3bc60f9b32ee0cb56af0"
+dependencies = [
+ "dirs",
+ "thiserror 2.0.27",
+]
+
+[[package]]
+name = "hjkl-xdg"
+version = "0.48.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b02a6033a7b7e17d8583740a9d741a16745ac14dd8f88554e54aa32002f2cf09"
 dependencies = [
  "dirs",
  "thiserror 2.0.27",
@@ -2449,7 +2471,7 @@ dependencies = [
  "clap_complete",
  "clap_complete_nushell",
  "clap_mangen",
- "hjkl-xdg",
+ "hjkl-xdg 0.47.0",
  "interprocess",
  "libc",
  "portable-pty",
@@ -2541,7 +2563,7 @@ dependencies = [
  "hjkl-layout",
  "hjkl-picker",
  "hjkl-picker-tui",
- "hjkl-xdg",
+ "hjkl-xdg 0.47.0",
  "interprocess",
  "libc",
  "postcard",
