@@ -993,9 +993,9 @@ dependencies = [
 
 [[package]]
 name = "hjkl-layout"
-version = "0.47.0"
+version = "0.48.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c0d023f7ac182b9c30f70543c161bbb8150c575fce3e24c6fa2dbc3b50ef6dcf"
+checksum = "ba5997846e2681e0514818521ec98fa36bec605652ba0d6a321663adcd0cf615"
 
 [[package]]
 name = "hjkl-picker"
