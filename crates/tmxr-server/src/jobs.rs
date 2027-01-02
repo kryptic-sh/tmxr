@@ -348,6 +348,8 @@ mod tests {
                 },
                 reply: None,
             };
+            // A new server may have logged config warnings (Windows does).
+            srv.messages.clear();
             srv.job_failed(then, "run-shell: could not start the job: no thread".into());
             assert_eq!(srv.messages.len(), logged, "{:?}", srv.messages);
         }
