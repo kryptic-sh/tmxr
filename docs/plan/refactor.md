@@ -3,8 +3,9 @@
 ## Status
 
 Planned, 2026-12-23, asked for by the owner. Slice 1, the fix for a crash that
-the default options reach, is done and shipped in 0.21.1. No other slice starts
-until the plan is reviewed and the owner says to start.
+the default options reach, is done and shipped in 0.21.1. The owner said on
+2027-01-02 to go ahead: slices 2 to 13 come first. The rest waits until phase 7
+ends, with a stop for the owner after each phase (see [Slices](#slices)).
 
 The rules are the organisation block of `AGENTS.md` and its "This project"
 section, which wins where they differ.
@@ -39,12 +40,12 @@ paths are under `crates/tmxr-server/src/server/`.
 | `cmds/prompt.rs`                       | 877 / 0      | Prompts, popups and menus, shell commands, choosers: `cmds/popup`, `cmds/shell`, `cmds/choose`      |
 | `overlay/prompt.rs`                    | 876 / 48     | Line editor, plus Tab completion: `completion`                                                      |
 | `overlay/mod.rs`                       | 768 / 308    | Overlay state, plus the picker constructors: `choosers`                                             |
-| `crates/tmxr-server/src/util.rs`       | 243 / 111    | A `util` module with several owners. Gone: `host`, `argv`, `base64`, `pattern`, `foreground`        |
+| `crates/tmxr-server/src/util.rs`       | 243 / 111    | A `util` module with several owners. Gone: `host`, `argv`, `pattern`, `foreground`, own base64      |
 | `.github/workflows/ci.yml`             | 1,317 lines  | Checks, plus the release. Left alone                                                                |
 
 In the table, `server/sizing`, `server/completions`, `server/typing` and
-`server/foreground` are new files under `server/`. `host`, `argv`, `base64` and
-`pattern` are new files at the server crate's root.
+`server/foreground` are new files under `server/`. `host`, `argv` and `pattern`
+are new files at the server crate's root.
 
 Read: the production code of every file over 500 lines, with comments and inline
 test modules left out, plus `ci.yml`. The data rows of the option table and the
@@ -202,8 +203,8 @@ compile error. Only test names under three words were checked.
 
 ## Slices
 
-One commit each, one coder and one review each. One fix and the `vt1k` upgrade
-come first, then what phase 7 of the
+One commit each, except slice 31, which has two; one coder and one review each.
+One fix and the `vt1k` upgrade come first, then what phase 7 of the
 [pane-holders default](pane-holders-default.md) plan would otherwise collide
 with. The rest waits until phase 7 ends: the commit that turns `pane-holders` on
 by default is on `main`, or the owner decides to leave it off. It runs in three
@@ -298,8 +299,23 @@ Slices 16 to 31 each take one source file, to the modules in the survey table.
 28. `hooks.rs`: monitor hooks.
 29. `overlay/mod.rs`: the picker constructors.
 30. `overlay/prompt.rs`: completion.
-31. `util.rs`, which is then deleted. Old paths need no re-export: the callers
-    are all in the crate, so update them.
+31. `util.rs`, which is then deleted. Two commits.
+
+    First the swap to the `base64` crate, with no `base64` module of ours:
+    - The crate is in `Cargo.lock` already (0.22.1, through `termwiz`). It
+      becomes a direct dependency of `tmxr-server`.
+    - `tmxr-cli`'s one call, in the e2e `panes.rs`, is under `#[cfg(windows)]`.
+      Its dev-dependency goes under `[target."cfg(windows)".dev-dependencies]`.
+    - Both lockfiles change, the root's and `fuzz/`'s, as in slice 3.
+    - Today's decoder accepts non-zero trailing bits (`Zh==`). The crate's
+      `STANDARD` engine refuses them, so configure the engine to keep that.
+    - A move proof cannot show a swap. The RFC 4648 tests, bad inputs included,
+      do, with a new one that `Zh==` decodes. See it pass on the old code first,
+      then on the crate with the same inputs and results.
+
+    Then the moves. The configured engine and the base64 tests go to
+    `server/clipboard`, where slice 16 put their callers. Old paths need no
+    re-export: update the callers.
 
 ### Phase 2: cuts
 
@@ -426,9 +442,9 @@ Only CI proves: the Windows and macOS arms (`pane_io.rs`, the holder,
 `process.rs`, `socket.rs`, the client's console code), the bundled ConPTY job,
 the pane holder end-to-end run on the three systems, the tmux oracle, the leak
 guard, the handoff and access checks, and the release rehearsal. Slices 5, 6, 8
-to 10, 13, 16 to 19, 22, 56 and 57 are not done until the three system jobs are
-green. The rehearsal warns when a published crate has changed without a version
-bump; that is expected between releases.
+to 10, 13, 16 to 19, 22, 31, 56 and 57 are not done until the three system jobs
+are green. The rehearsal warns when a published crate has changed without a
+version bump; that is expected between releases.
 
 ## Order against other plans and open branches
 
@@ -444,7 +460,8 @@ bump; that is expected between releases.
   holder's state machine (see Left alone).
 - **Backlog, [picker restyle](../backlog/picker-restyle.md)**: `draw_picker`. Do
   slice 17 first.
-- PR 21 is the only pull request open.
+- The other open pull requests, 26 to 31, are Dependabot's `hjkl-*` 0.48.0
+  bumps, to manifests and `Cargo.lock`.
 
 ## Left alone
 
@@ -477,7 +494,5 @@ bump; that is expected between releases.
 Settled as above: `x.rs` is the module file style, `String` errors stay, the Tab
 completion menu stays, and `ci.yml` is left whole.
 
-For the owner: **base64**. `util.rs` has its own encoder and decoder. Keep them
-in a `base64` module (slice 31 as written), or use the `base64` crate, already
-in the lockfile but a new direct dependency. Recommended: the crate, which is
-the ecosystem's answer and needs no tests of ours.
+Decided by the owner, 2027-01-02: the refactor goes ahead, and the `base64`
+crate replaces the encoder and decoder of `util.rs` (slice 31).

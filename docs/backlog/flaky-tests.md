@@ -17,6 +17,11 @@ recurs.
   `remain_on_exit_failed_monitor_bell_and_rename_format`,
   `if_shell_picks_a_command_by_status_or_format` (2026-10-14),
   `word_separators_and_wrap_search_reach_copy_mode` (2026-10-18).
+- `pane_holders_orphan_timeout_on_vs_off`: "gap output missing after adoption"
+  once under load; passed on retry and 10 times alone (2027-01-02).
+- `a_job_whose_command_changes_stops_its_old_run` failed under load
+  (2027-01-02); which of its three 10 s waits was not recorded. Likely cause: it
+  looks processes up with `pgrep`, seen hanging on the machine then.
 - `choose_tree_t_starts_from_its_target` at its 30 s timeout (2026-11-29).
 - `keys_match_tmux` (Linux; 2026-10-26, 2026-10-29, 2026-11-02 against tmux 3.6,
   which may split keys sent in one write) and

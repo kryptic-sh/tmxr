@@ -6,10 +6,10 @@ deletes its file and its line.
 
 ## Waiting on the owner
 
+- [Leave a read-only attach's size out, as tmux does](attach-read-only-size.md)
 - [Keep the prompt's Tab menu, or follow tmux 3.8](command-prompt-tab-menu.md)
 - [Keep kitty's text-key release under flag 2, or the spec's](kitty-release-under-flag-2.md)
 - [Restyle the session picker after hjkl's](picker-restyle.md)
-- [Give the refactor its go-ahead and the base64 call](refactor-decisions.md)
 - [Settle where the publish secrets live](release-secrets.md)
 - [Require `CI result` on `main`](require-ci-result.md)
 - [Ask before restarting a restored pane's command](resurrect-confirm-restart.md)
@@ -31,11 +31,13 @@ deletes its file and its line.
 
 ## Commands, options and server
 
+- [A hook's commands lose the hook after a wait](hook-commands-after-a-wait.md)
 - [tmux features tmxr lacks](missing-tmux-features.md)
 - [Options and hooks that differ from tmux](option-and-hook-differences.md)
 - [Copy mode and process lookups cost more than they need](performance.md)
 - [A server in a container refuses clients from outside it](server-in-a-container.md)
 - [tmux behaviour not compared yet](unchecked-against-tmux.md)
+- [A client made read-only cannot release its lock](wait-lock-read-only.md)
 
 ## Pane holders
 
