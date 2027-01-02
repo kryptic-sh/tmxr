@@ -338,10 +338,14 @@ impl Out {
         if !a.has('g') || a.has('p') || a.has('w') || a.value('t').is_some() {
             return Err("only global hooks (set-hook -g) are configured: left out".into());
         }
-        if a.has('u') || a.has('R') {
+        if a.has('u') || a.has('R') || a.has('E') {
             return Err("unsetting or running a hook: left out".into());
         }
-        let name = pos[0].clone();
+        // `-B` names the hook itself, so a positional is its command.
+        if a.has('B') {
+            return Err("a monitor hook (-B) is not configured here: left out".into());
+        }
+        let name = pos.first().ok_or("a hook with no name: left out")?.clone();
         let cmd = command_line(&pos[1..]).ok_or("a hook with no command: left out")?;
         let hooks = table(&mut self.file, "hooks");
         let mut cmds = match hooks.get(&name) {
@@ -559,6 +563,44 @@ mod tests {
         assert_eq!(
             cfg.hooks["session-created"],
             ["new-window -d", "new-window -d"]
+        );
+    }
+
+    #[test]
+    fn a_set_hook_with_no_name_is_listed_as_skipped() {
+        let (cfg, skipped) = import("set-hook -g\nset-hook -ga\n");
+        assert_eq!(
+            skipped,
+            [
+                "set-hook -g: a hook with no name: left out",
+                "set-hook -ga: a hook with no name: left out",
+            ]
+        );
+        assert!(cfg.hooks.is_empty(), "{:?}", cfg.hooks);
+    }
+
+    #[test]
+    fn a_monitor_hook_is_listed_as_skipped_and_never_imported() {
+        let lines = [
+            "set-hook -g -B '@mon::#{pane_id}'",
+            "set-hook -g -B '@mon::#{pane_id}' 'display -p x'",
+            "set-hook -g -B '@mon::#{pane_id}' a b",
+        ];
+        let (cfg, skipped) = import(&lines.join("\n"));
+        assert_eq!(
+            skipped,
+            lines.map(|l| format!("{l}: a monitor hook (-B) is not configured here: left out"))
+        );
+        assert!(cfg.hooks.is_empty(), "{:?}", cfg.hooks);
+    }
+
+    #[test]
+    fn running_a_hooks_event_is_listed_as_skipped() {
+        let (cfg, skipped) = import("set-hook -gE @foo\n");
+        assert!(cfg.hooks.is_empty(), "{:?}", cfg.hooks);
+        assert_eq!(
+            skipped,
+            ["set-hook -gE @foo: unsetting or running a hook: left out"]
         );
     }
 

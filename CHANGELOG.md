@@ -6,6 +6,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Importing a `tmux.conf` no longer panics on a `set-hook -g` with no hook
+  name, or on a `-B` monitor hook with no command.** Both are listed as skipped,
+  with why, and `-B spec a b` is no longer imported as a hook named `a`.
+
 ## [0.21.3] - 2026-12-30
 
 ### Changed
