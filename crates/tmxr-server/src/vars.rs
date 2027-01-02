@@ -403,10 +403,14 @@ pub fn mouse_var(
         "mouse_hyperlink" => {
             let screen = p.emu.screen();
             match &p.copy {
-                Some(cm) => cm.view_link(usize::from(y), usize::from(x)),
-                None => screen.cell(y, x).and_then(vt1k::Cell::hyperlink_id),
+                Some(cm) => cm
+                    .view_link(usize::from(y), usize::from(x))
+                    .and_then(|id| cm.links.get(id)),
+                None => screen
+                    .cell(y, x)
+                    .and_then(vt1k::Cell::hyperlink_id)
+                    .and_then(|id| screen.hyperlink(id)),
             }
-            .and_then(|id| screen.hyperlink(id))
             .map(|h| h.uri.clone())
             .unwrap_or_default()
         }
@@ -1088,11 +1092,9 @@ impl<'a> Context for Vars<'a> {
             "copy_cursor_word" => pane?.copy.as_ref()?.cursor_word(),
             "copy_cursor_line" => pane?.copy.as_ref()?.cursor_line(),
             "copy_cursor_hyperlink" => {
-                let pane = pane?;
-                pane.copy
-                    .as_ref()?
-                    .cursor_link()
-                    .and_then(|id| pane.emu.screen().hyperlink(id))
+                let cm = pane?.copy.as_ref()?;
+                cm.cursor_link()
+                    .and_then(|id| cm.links.get(id))
                     .map(|h| h.uri.clone())
                     .unwrap_or_default()
             }

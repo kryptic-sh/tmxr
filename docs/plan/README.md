@@ -26,4 +26,4 @@ status.
 - Fuzzing: retired; what is left is
   [in the backlog](../backlog/holder-fuzz-model.md).
 - ASCII and colour: done.
-- [Refactor](refactor.md): slice 1 done; started, slices 2 to 13 next.
+- [Refactor](refactor.md): slices 1 and 2 done; slices 3 to 13 next.

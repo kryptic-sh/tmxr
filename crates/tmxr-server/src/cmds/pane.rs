@@ -333,12 +333,13 @@ pub(super) fn run(
             let (_, _, pid) = target::pane(srv, ctx, a.value('t'))?;
             let p = srv.panes.get_mut(&pid).ok_or("no such pane")?;
             p.emu.clear_history();
+            let window = p.window;
             // -H: the pane's hyperlinks go too, those on the screen
             // included, as tmux's screen_reset_hyperlinks.
             if a.has('H') {
                 p.emu.screen_mut().clear_hyperlinks();
+                crate::copy::forget_links(srv, pid);
             }
-            let window = p.window;
             srv.mark_window_dirty(window);
         }
         // tmux's move-pane is join-pane under another name.

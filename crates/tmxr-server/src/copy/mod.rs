@@ -6,6 +6,7 @@
 //! (`send-keys -X <name>`), so every key is an ordinary bind.
 
 mod commands;
+mod links;
 mod model;
 mod search;
 mod words;
@@ -24,6 +25,10 @@ pub use commands::{
     leave,
     refuses_args,
 };
+pub use links::{
+    Links,
+    forget_links,
+};
 pub use model::{
     Cell,
     Line,
@@ -31,7 +36,6 @@ pub use model::{
     cell_style,
     colour,
     link_of,
-    snapshot,
     snapshot_lines,
     snapshot_normal_rows,
 };
@@ -81,6 +85,8 @@ pub struct CopyMode {
     /// `run-shell` output opens): its lines are the pane's `view` screen.
     pub view: bool,
     pub lines: Vec<Line>,
+    /// What the link numbers in `lines` mean.
+    pub links: Links,
     /// Lines the shell marked as starting a prompt (OSC 133 A) and an
     /// output (C), for `next-prompt` / `previous-prompt` (`-o`).
     pub prompts: Vec<usize>,
@@ -221,7 +227,7 @@ impl Jump {
 impl CopyMode {
     pub fn new(screen: &mut vt1k::Screen) -> Self {
         let (rows, cols) = tmxr_term::screen_size(screen);
-        let lines = snapshot(screen);
+        let (lines, links) = model::snapshot_linked(screen);
         let (crow, ccol) = screen.cursor_position();
         let top = lines.len().saturating_sub(usize::from(rows));
         Self {
@@ -229,6 +235,7 @@ impl CopyMode {
             cy: top + usize::from(crow),
             cx: usize::from(ccol),
             lines,
+            links,
             prompts: Vec::new(),
             outputs: Vec::new(),
             times: Vec::new(),
@@ -643,7 +650,7 @@ impl CopyMode {
     }
 
     /// The OSC 8 link of the cell shown at `col`, `row` rows down the view,
-    /// as the pane's `Screen::hyperlink` numbers it.
+    /// as [`Self::links`] numbers it.
     pub fn view_link(&self, row: usize, col: usize) -> Option<std::num::NonZeroU16> {
         link_of(&self.lines.get(self.top + row)?.cell(col)?.style)
     }

@@ -68,6 +68,15 @@ running and the view is frozen, as tmux's. tmxr implements tmux's `-X` commands
 itself (`copy/`); driving `hjkl_engine` was set aside, as that is an editor that
 wants a host and a surface a frozen grid lacks.
 
+A cell keeps its OSC 8 link as the number its screen gave it, so the links the
+lines name are copied with them (`copy/links.rs`): under `copy-mode -s` and in
+view mode that screen is not the pane's. `clear-history -H` empties the links
+copied from its pane; the modes stay open over their text. tmux's copy shares
+the pane's table, so a `copy-mode -s` copy elsewhere loses its links there too,
+while the pane's own copy mode it leaves before clearing, with or without `-H`.
+A terminal reset (`ESC c`, `send-keys -R`) leaves the copied links, as tmux's
+leaves its table.
+
 A copy goes to the paste buffers, as OSC 52 to the clients, and to the local
 clipboard of the desktop the copying client sits at (`clipboard::Local`), unless
 `set-clipboard` is `off`. On Linux and the BSDs a selection lives only while its

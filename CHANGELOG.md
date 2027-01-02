@@ -29,8 +29,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   terminals' names use,** so `#{client_termname}` and `#{client_tty}` are safe
   in shell commands.
 
+### Breaking
+
+- **`tmxr-server`'s `copy::snapshot` is removed.** A library caller uses
+  `copy::snapshot_lines` with the range of every line.
+
 ### Fixed
 
+- **Copy mode and view mode show the links of the text they show.** Under
+  `copy-mode -s`, in `run-shell` output, and after the pane's program reset its
+  terminal, hyperlinks (drawn, and in `#{copy_cursor_hyperlink}` and
+  `#{mouse_hyperlink}`) could be missing or wrong. A copy now keeps its links,
+  until `clear-history -H` on the pane it was taken from.
 - **An alert is logged once in `show-messages`,** also when no client is
   watching its session.
 - **Clients attached when the server binds its socket again (SIGUSR1) stay

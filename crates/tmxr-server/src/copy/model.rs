@@ -9,6 +9,8 @@ use ratatui::style::{
     Style,
 };
 
+use super::Links;
+
 /// One captured cell.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Cell {
@@ -362,33 +364,44 @@ pub fn cell_style(cell: &vt1k::Cell) -> Style {
     s
 }
 
-/// Capture every line of history plus the visible screen.
-pub fn snapshot(screen: &vt1k::Screen) -> Vec<Line> {
-    let total = screen.scrollback_len() + usize::from(tmxr_term::screen_size(screen).0);
-    snapshot_lines(screen, 0..total)
+/// Capture the lines `range` of history and screen, the oldest line of
+/// history 0, read straight from vt1k's rows (`Screen::line_cells`, which
+/// unpacks a row of history) without moving the pane's view.
+pub fn snapshot_lines(screen: &vt1k::Screen, range: std::ops::Range<usize>) -> Vec<Line> {
+    screen_lines(screen, range, |_| {})
 }
 
-/// Capture the lines `range` of history and screen, numbered as
-/// [`snapshot`]'s, the oldest line of history 0, read straight from vt1k's
-/// rows (`Screen::line_cells`, which unpacks a row of history) without
-/// moving the pane's view.
-pub fn snapshot_lines(screen: &vt1k::Screen, range: std::ops::Range<usize>) -> Vec<Line> {
-    lines_from(screen, range, |idx| {
-        Some((screen.line_cells(idx)?, screen.line_wrapped(idx)))
-    })
+/// Capture every line of history plus the visible screen, with the links the
+/// lines name, collected as the cells are copied.
+pub(super) fn snapshot_linked(screen: &vt1k::Screen) -> (Vec<Line>, Links) {
+    let total = screen.scrollback_len() + usize::from(tmxr_term::screen_size(screen).0);
+    let mut links = Links::default();
+    let lines = screen_lines(screen, 0..total, |cell| links.keep(screen, cell));
+    (lines, links)
+}
+
+/// [`snapshot_lines`], showing `seen` each cell copied.
+fn screen_lines(
+    screen: &vt1k::Screen,
+    range: std::ops::Range<usize>,
+    seen: impl FnMut(&vt1k::Cell),
+) -> Vec<Line> {
+    let row = |idx: usize| Some((screen.line_cells(idx)?, screen.line_wrapped(idx)));
+    lines_from(screen, range, row, seen)
 }
 
 /// Capture the rows `range` of the normal screen the alternate screen hides,
 /// as it was when the alternate screen came on (`capture-pane -a`): no rows
 /// when the alternate screen is not shown.
 pub fn snapshot_normal_rows(screen: &vt1k::Screen, range: std::ops::Range<usize>) -> Vec<Line> {
-    lines_from(screen, range, |idx| {
+    let row = |idx: usize| {
         let row = u16::try_from(idx).ok()?;
         Some((
             std::borrow::Cow::Borrowed(screen.normal_screen_row_cells(row)?),
             screen.normal_screen_row_wrapped(row),
         ))
-    })
+    };
+    lines_from(screen, range, row, |_| {})
 }
 
 /// The lines `range`, each read by `row` as its cells and whether it wraps;
@@ -397,13 +410,16 @@ fn lines_from<'s>(
     screen: &vt1k::Screen,
     range: std::ops::Range<usize>,
     row: impl Fn(usize) -> Option<(std::borrow::Cow<'s, [vt1k::Cell]>, bool)>,
+    mut seen: impl FnMut(&vt1k::Cell),
 ) -> Vec<Line> {
     let width = usize::from(tmxr_term::screen_size(screen).1);
     range
         .map(|idx| match row(idx) {
             // A row of history from before a narrowing resize can be wider
             // than the pane; it shows as wide as the pane.
-            Some((cells, wrapped)) => line_of(&cells[..cells.len().min(width)], width, wrapped),
+            Some((cells, wrapped)) => {
+                line_of(&cells[..cells.len().min(width)], width, wrapped, &mut seen)
+            }
             None => Line {
                 cells: Cells::new(&[]),
                 width: 0,
@@ -431,7 +447,7 @@ fn with_link(style: Style, link: Option<std::num::NonZeroU16>) -> Style {
 }
 
 /// The OSC 8 link a snapshot cell's style carries (see [`with_link`]), for
-/// the pane's `Screen::hyperlink`.
+/// the [`Links`] taken with it.
 pub fn link_of(style: &Style) -> Option<std::num::NonZeroU16> {
     match style.underline_color {
         Some(Color::Rgb(0, hi, lo)) => std::num::NonZeroU16::new(u16::from_be_bytes([hi, lo])),
@@ -439,8 +455,14 @@ pub fn link_of(style: &Style) -> Option<std::num::NonZeroU16> {
     }
 }
 
-/// A copy of one row of vt1k cells, `width` wide.
-fn line_of(cells: &[vt1k::Cell], width: usize, wrapped: bool) -> Line {
+/// A copy of one row of vt1k cells, `width` wide, `seen` shown each cell
+/// kept.
+fn line_of(
+    cells: &[vt1k::Cell],
+    width: usize,
+    wrapped: bool,
+    seen: &mut impl FnMut(&vt1k::Cell),
+) -> Line {
     let written = |cell: &vt1k::Cell| {
         cell.has_contents() || cell.is_wide_continuation() || cell.bgcolor() != vt1k::Color::Default
     };
@@ -456,7 +478,10 @@ fn line_of(cells: &[vt1k::Cell], width: usize, wrapped: bool) -> Line {
         cells: Cells::new(
             &cells[..kept]
                 .iter()
-                .map(|c| cell_of(Some(c)))
+                .map(|c| {
+                    seen(c);
+                    cell_of(Some(c))
+                })
                 .collect::<Vec<_>>(),
         ),
         width,
@@ -490,6 +515,11 @@ fn cell_of(cell: Option<&vt1k::Cell>) -> Cell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every line of `screen`, without its links.
+    fn snapshot(screen: &vt1k::Screen) -> Vec<Line> {
+        snapshot_linked(screen).0
+    }
 
     /// A snapshot keeps each cell's link in its style, and a cell stays as
     /// small as one without (its underline's style and colour beside it).

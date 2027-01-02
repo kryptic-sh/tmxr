@@ -46,7 +46,7 @@ pub fn add_to_view(srv: &mut Server, pane: PaneId, text: &str) {
         written = true;
     }
     match p.copy.as_mut().filter(|cm| cm.view) {
-        Some(cm) => cm.lines = super::snapshot(view.screen()),
+        Some(cm) => (cm.lines, cm.links) = super::model::snapshot_linked(view.screen()),
         None => {
             if let Some(existing) = p.copy.take() {
                 p.saved_copy = Some(existing);
@@ -74,6 +74,7 @@ fn snapshot_for(srv: &mut Server, pane: PaneId, source: PaneId) -> Option<CopyMo
     let (rows, cols) = tmxr_term::screen_size(srv.panes.get(&pane)?.emu.screen());
     let emu = &mut srv.panes.get_mut(&source)?.emu;
     let mut cm = CopyMode::new(emu.screen_mut());
+    cm.links.from = Some(source);
     cm.prompts = emu.prompt_lines(false);
     cm.outputs = emu.prompt_lines(true);
     cm.times = (0..cm.lines.len()).map(|l| emu.line_time(l)).collect();

@@ -965,8 +965,7 @@ fn draw_pane(
                     .map_or(" ", |c| if c.symbol.is_empty() { " " } else { &c.symbol });
                 if let Some(out) = buf.cell_mut((r.x + col, r.y + row)) {
                     out.set_symbol(sym).set_style(style);
-                    let screen = pane.emu.screen();
-                    let link = link.and_then(|id| screen.hyperlink(id));
+                    let link = link.and_then(|id| cm.links.get(id));
                     let underline = cell.map_or(crate::copy::Underline::NONE, |c| c.underline);
                     if link.is_some() || !underline.is_plain() {
                         out.underline_color = links.borrow_mut().carrier(link, underline);

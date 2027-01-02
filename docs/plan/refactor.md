@@ -3,9 +3,10 @@
 ## Status
 
 Planned, 2026-12-23, asked for by the owner. Slice 1, the fix for a crash that
-the default options reach, is done and shipped in 0.21.1. The owner said on
-2027-01-02 to go ahead: slices 2 to 13 come first. The rest waits until phase 7
-ends, with a stop for the owner after each phase (see [Slices](#slices)).
+the default options reach, is done and shipped in 0.21.1. Slice 2, copy mode
+keeping its own links, is done. The owner said on 2027-01-02 to go ahead: slices
+2 to 13 come first. The rest waits until phase 7 ends, with a stop for the owner
+after each phase (see [Slices](#slices)).
 
 The rules are the organisation block of `AGENTS.md` and its "This project"
 section, which wins where they differ.
@@ -204,7 +205,7 @@ compile error. Only test names under three words were checked.
 ## Slices
 
 One commit each, except slice 31, which has two; one coder and one review each.
-One fix and the `vt1k` upgrade come first, then what phase 7 of the
+The `vt1k` upgrade comes first, then what phase 7 of the
 [pane-holders default](pane-holders-default.md) plan would otherwise collide
 with. The rest waits until phase 7 ends: the commit that turns `pane-holders` on
 by default is on `main`, or the owner decides to leave it off. It runs in three
@@ -218,13 +219,6 @@ test. Private items get `pub(super)`, not `pub(crate)`, where that is enough.
 
 ### Fixes first
 
-2. **Copy mode keeps its own links.** `CopyMode::lines` holds bare numbers that
-   `render.rs`, `mouse_hyperlink` and `copy_cursor_hyperlink` look up in the
-   pane's live table, so `copy-mode -s` and view mode, whose lines come from
-   another screen, look them up in the wrong one today: a test of each is seen
-   to fail first. Copy the links in when the lines are taken, into a map keyed
-   by number. `add_to_view` replaces `cm.lines` in place, so it refreshes them
-   too. It must land before slice 3.
 3. **Upgrade to `vt1k` 0.3.0**, which reuses link numbers and which
    `vt1k = "0.2.2"` does not accept. Not between phase 7's two builds, and not
    beside slice 23. Change the root and `fuzz/` manifests and both lockfiles.
@@ -452,9 +446,8 @@ version bump; that is expected between releases.
   (measure, then turn `pane-holders` on) works in `pane_io.rs` and the holder.
   Slices 2 and 4 to 13 come before it, so its fixes land in the split files. Its
   two builds must not straddle a slice.
-- **`vt1k`**: slice 2, then slice 3 once 0.3.0 is out. `park/alt-screen-fixes`
-  changes `Emulator::snapshot`: slice 23 comes before it or after it, not beside
-  it.
+- **`vt1k`**: slice 3 once 0.3.0 is out. `park/alt-screen-fixes` changes
+  `Emulator::snapshot`: slice 23 comes before it or after it, not beside it.
 - **PR 21** (`actions/cache` 5 to 6) edits `fuzz.yml`. Land it before slice 52.
 - **[The holder's fuzz target](../backlog/holder-fuzz-model.md)** takes the
   holder's state machine (see Left alone).
