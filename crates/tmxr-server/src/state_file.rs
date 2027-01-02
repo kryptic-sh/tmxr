@@ -1253,6 +1253,10 @@ fn fnv1a_64(bytes: &[u8]) -> u64 {
 
 #[cfg(test)]
 mod tests {
+    mod fixture;
+    mod golden;
+    mod spellings;
+
     use super::*;
     use hjkl_layout::LayoutTree;
     use std::sync::mpsc;

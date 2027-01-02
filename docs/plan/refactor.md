@@ -4,9 +4,10 @@
 
 Planned, 2026-12-23, asked for by the owner. Slice 1, the fix for a crash that
 the default options reach, is done and shipped in 0.21.1. Slice 2, copy mode
-keeping its own links, is done. The owner said on 2027-01-02 to go ahead: slices
-2 to 13 come first. The rest waits until phase 7 ends, with a stop for the owner
-after each phase (see [Slices](#slices)).
+keeping its own links, is done. Slice 4, the tests that pin the state file's
+bytes and the option spellings in it, is done. The owner said on 2027-01-02 to
+go ahead: slices 2 to 13 come first. The rest waits until phase 7 ends, with a
+stop for the owner after each phase (see [Slices](#slices)).
 
 The rules are the organisation block of `AGENTS.md` and its "This project"
 section, which wins where they differ.
@@ -230,12 +231,6 @@ test. Private items get `pub(super)`, not `pub(crate)`, where that is enough.
 
 ### Before phase 7 of pane-holders-default
 
-4. Pin the state file: a golden digest of `encode_state_bytes` for a fully
-   filled `ServerState`, with both `SavedOptionValue` variants, shown to fail
-   when two fields are swapped. Today only round trips and fuzz seeds cover it,
-   and a round trip passes a reorder. Pin every option value's `show()` spelling
-   too: the file stores that text, and a restore drops a spelling it cannot read
-   without a word.
 5. Move `pane_io.rs` (survey table). `apply_modes_record` and
    `replay_into_emulator` keep their paths, which `fuzz/` imports.
 6. Move `apps/tmxr/src/holder.rs`. `Holder` stays; `conn` and `program` take
