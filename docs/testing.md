@@ -20,6 +20,10 @@ Every test is shown to fail against broken code before it is trusted.
   one write, and `default-command`, so panes do not run a login shell.
 - Type into a new pane only after its prompt: a Windows ConPTY can hold an Enter
   typed before the shell's first read.
+- Windows' console host merges mouse moves in a row (drags too) that its reader
+  has not taken yet into the last one, unless the reader has VT input on, which
+  the oracle's client does not: a case that checks each move waits for it to
+  show before sending the next.
 - Load decides most one-off failures: with other programs busy the e2e suite
   fails several tests in a run, idle none.
 

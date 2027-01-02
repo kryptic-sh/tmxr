@@ -352,14 +352,24 @@ steps = [
 checks = [{ format = "#{@m}", expect = "StatusDefault" }]
 
 # A program that asked for the mouse (as Claude Code does) is told where a
-# drag is as it moves, and where it ended, not where it started.
+# drag is as it moves, and where it ended, not where it started. Windows'
+# console host keeps only the last of unread mouse moves in a row, drags
+# included, so each move shows before the next is sent.
 [[cases]]
 name = "a_drag_reaches_a_program_that_asked_for_the_mouse"
 attach = true
 pane = ["raw", { print = "\u001b[?1002h\u001b[?1006hready\r\n" }, "cat"]
 steps = [
   { wait_text = "ready" },
-  { mouse = { action = "drag", at = [0, 5], to = [8, 5] } },
+  { mouse = { action = "down", at = [0, 5] } },
+  { keys = "\u001b[<32;3;6M" },
+  { wait_text = "^[[<32;3;6M" },
+  { keys = "\u001b[<32;5;6M" },
+  { wait_text = "^[[<32;5;6M" },
+  { keys = "\u001b[<32;7;6M" },
+  { wait_text = "^[[<32;7;6M" },
+  { keys = "\u001b[<32;9;6M" },
+  { mouse = { action = "up", at = [8, 5] } },
   { sleep = 0.5 },
 ]
 checks = [
@@ -376,6 +386,8 @@ pane = ["raw", { print = "\u001b[?1003h\u001b[?1006hready\r\n" }, "cat"]
 steps = [
   { wait_text = "ready" },
   { mouse = { action = "move", at = [3, 5] } },
+  # Shown before the next move, as for the drag above.
+  { wait_text = "^[[<35;4;6M" },
   { mouse = { action = "move", at = [6, 5] } },
   { sleep = 0.5 },
 ]
