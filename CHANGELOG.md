@@ -8,6 +8,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Closing delimiters in formats are found in one read of the text:** those of
+  glob classes (`#{m:…}`, `#{C:…}`), of `#[…]` when measuring, and of `#(…)`.
+  `#{C:…}` also translates its pattern once rather than for every line of the
+  screen. Formats expand to the same text as before.
 - **Importing a `tmux.conf` no longer panics on a `set-hook -g` with no hook
   name, or on a `-B` monitor hook with no command.** Both are listed as skipped,
   with why, and `-B spec a b` is no longer imported as a hook named `a`.

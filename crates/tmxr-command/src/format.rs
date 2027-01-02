@@ -21,6 +21,13 @@
 //! `#[…]` is left in the expanded text; [`styled`] splits text into styled
 //! runs afterwards.
 
+mod closers;
+
+use closers::{
+    Parens,
+    find_closer,
+};
+
 /// Supplies variable values (`session_name`, `@my_option`, …).
 pub trait Context {
     fn get(&self, name: &str) -> Option<String>;
@@ -455,25 +462,20 @@ pub fn expand(fmt: &str, ctx: &dyn Context) -> String {
     )
 }
 
-/// `#(command)` at the start of `after` (just past the `#`): the command's
-/// text and what follows its `)`, found by counting parentheses as tmux's
-/// format_expand1 does; `None` without a closing one.
-fn job_text(after: &str) -> Option<(&str, &str)> {
+/// `#(command)` at the start of `after`, the end of `fmt` just past a `#`:
+/// the command's text and what follows its `)`, found by counting parentheses
+/// as tmux's format_expand1 does; `None` without a closing one. `parens` is
+/// `fmt`'s, made at its first job.
+fn job_text<'a>(
+    fmt: &str,
+    after: &'a str,
+    parens: &mut Option<Parens>,
+) -> Option<(&'a str, &'a str)> {
     let body = after.strip_prefix('(')?;
-    let mut depth = 1;
-    for (i, c) in body.char_indices() {
-        match c {
-            '(' => depth += 1,
-            ')' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some((&body[..i], &body[i + 1..]));
-                }
-            }
-            _ => {}
-        }
-    }
-    None
+    let open = fmt.len() - after.len();
+    let close = parens.get_or_insert_with(|| Parens::of(fmt)).closer(open)?;
+    let end = close - open - 1;
+    Some((&body[..end], &body[end + 1..]))
 }
 
 fn expand_depth(fmt: &str, ctx: &dyn Context, pass: Pass) -> String {
@@ -489,6 +491,7 @@ fn expand_depth(fmt: &str, ctx: &dyn Context, pass: Pass) -> String {
     };
     let mut out = String::with_capacity(fmt.len().min(MAX_OUTPUT));
     let mut rest = fmt;
+    let mut parens = None;
     while let Some(at) = rest.find('#') {
         if push_capped(&mut out, &rest[..at], MAX_OUTPUT) {
             return out;
@@ -520,8 +523,7 @@ fn expand_depth(fmt: &str, ctx: &dyn Context, pass: Pass) -> String {
                 rest = &after[1..];
                 continue;
             }
-            Some('(') if job_text(after).is_some() => {
-                let (cmd, tail) = job_text(after).unwrap_or_default();
+            Some('(') if let Some((cmd, tail)) = job_text(fmt, after, &mut parens) => {
                 if pass.jobs {
                     // The command and what it printed are formats with no
                     // jobs and no time in them, as tmux's.
@@ -814,9 +816,11 @@ fn item_value(body: &str, ctx: &dyn Context, pass: Pass) -> String {
             format!("*{term}*")
         };
         let found = ctx.pane_lines().and_then(|lines| {
+            // Translated once, whatever the number of lines.
+            let matcher = matcher(flags, &pattern)?;
             lines.iter().position(|line| {
                 let line = line.trim_end_matches(|c: char| c.is_ascii_whitespace());
-                format_match(flags, &pattern, line)
+                matcher.is_match(line)
             })
         });
         return found.map_or(0, |i| i + 1).to_string();
@@ -1262,10 +1266,13 @@ fn limit(text: &str, n: i64, marker: &str) -> String {
 fn style_pieces(text: &str) -> Vec<(&str, bool)> {
     let mut pieces = Vec::new();
     let mut rest = text;
+    let last_close = text.rfind(']');
     while let Some(c) = rest.chars().next() {
+        let at = text.len() - rest.len();
         if rest.starts_with("#[")
-            && let Some(end) = rest.find(']')
+            && let Some(end) = find_closer(text.as_bytes(), at + 2, &b']', last_close)
         {
+            let end = end - at;
             pieces.push((&rest[..=end], true));
             rest = &rest[end + 1..];
             continue;
@@ -1334,12 +1341,17 @@ fn modifier_args(rest: &str) -> Option<(&str, &str)> {
 /// `text`, or with `r` as an extended regular expression found anywhere in
 /// it; `i` ignores case. A pattern that does not compile matches nothing.
 fn format_match(flags: &str, pattern: &str, text: &str) -> bool {
+    matcher(flags, pattern).is_some_and(|r| r.is_match(text))
+}
+
+/// [`format_match`]'s pattern made ready, for matching many texts.
+fn matcher(flags: &str, pattern: &str) -> Option<regex::Regex> {
     let regex = if flags.contains('r') {
         pattern.to_owned()
     } else {
         glob_regex(pattern)
     };
-    compiled(&regex, flags.contains('i')).is_some_and(|r| r.is_match(text))
+    compiled(&regex, flags.contains('i'))
 }
 
 /// The most patterns [`compiled`] keeps before starting afresh.
@@ -1377,6 +1389,7 @@ pub fn glob_regex(glob: &str) -> String {
     let lit = |c: char| regex::escape(c.encode_utf8(&mut [0; 4]));
     let chars: Vec<char> = glob.chars().collect();
     let mut out = String::from("^");
+    let last_close = chars.iter().rposition(|&c| c == ']');
     let mut i = 0;
     while i < chars.len() {
         match chars[i] {
@@ -1393,12 +1406,8 @@ pub fn glob_regex(glob: &str) -> String {
                     j += 1;
                 }
                 let first = j;
-                while j < chars.len() && (chars[j] != ']' || j == first) {
-                    j += 1;
-                }
-                if j >= chars.len() {
-                    out.push_str(&lit('['));
-                } else {
+                // A `]` first in the class is part of it.
+                if let Some(j) = find_closer(&chars, first + 1, &']', last_close) {
                     out.push('[');
                     if negate {
                         out.push('^');
@@ -1412,6 +1421,8 @@ pub fn glob_regex(glob: &str) -> String {
                     }
                     out.push(']');
                     i = j;
+                } else {
+                    out.push_str(&lit('['));
                 }
             }
             c => out.push_str(&lit(c)),
