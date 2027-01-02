@@ -31,6 +31,8 @@ deletes its file and its line.
 
 ## Commands, options and server
 
+- [`clear-history` leaves the pane in its mode](clear-history-keeps-modes.md)
+- [A copy keeps naming a source pane that is gone](copy-mode-dead-source.md)
 - [A hook's commands lose the hook after a wait](hook-commands-after-a-wait.md)
 - [tmux features tmxr lacks](missing-tmux-features.md)
 - [Options and hooks that differ from tmux](option-and-hook-differences.md)
