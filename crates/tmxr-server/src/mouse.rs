@@ -155,7 +155,7 @@ pub fn handle(srv: &mut Server, id: ClientId, m: MouseEvent) {
                 .and_then(|a| a.overlay.as_mut())
             && p.mouse(&m)
         {
-            touch_key_at(srv, session);
+            touch_key_at(srv, id, session);
         }
         return;
     }
@@ -163,12 +163,12 @@ pub fn handle(srv: &mut Server, id: ClientId, m: MouseEvent) {
     let session = att.session;
     if !srv.client_session_options(id).mouse {
         if pass_through(srv, id, m) {
-            touch_key_at(srv, session);
+            touch_key_at(srv, id, session);
         }
         return;
     }
     if follow_drag(srv, id, m) {
-        touch_key_at(srv, session);
+        touch_key_at(srv, id, session);
         return;
     }
     let here = (m.column, m.row);
@@ -246,7 +246,7 @@ pub fn handle(srv: &mut Server, id: ClientId, m: MouseEvent) {
         click.double = Some(target);
     }
     if dispatch(srv, id, action, target) {
-        touch_key_at(srv, session);
+        touch_key_at(srv, id, session);
     }
     // A drag a bind just started takes this event as its first motion.
     if matches!(action, MouseAction::Drag(_)) {
@@ -254,9 +254,12 @@ pub fn handle(srv: &mut Server, id: ClientId, m: MouseEvent) {
     }
 }
 
-/// Record that handled input arrived on `session` for `assume-paste-time`.
-fn touch_key_at(srv: &mut Server, session: SessionId) {
-    if let Some(s) = srv.sessions.get_mut(&session) {
+/// Record that client `id`'s handled input arrived on `session` for
+/// `assume-paste-time`; a read-only client's is not counted.
+fn touch_key_at(srv: &mut Server, id: ClientId, session: SessionId) {
+    if !srv.client_read_only(id)
+        && let Some(s) = srv.sessions.get_mut(&session)
+    {
         s.key_at = Some(Instant::now());
     }
 }
@@ -329,10 +332,9 @@ fn pass_through(srv: &mut Server, id: ClientId, m: MouseEvent) -> bool {
         return false;
     }
     let ctx = Ctx {
-        client: Some(id),
         pane: target.pane,
         mouse: Some(target),
-        ..Ctx::default()
+        ..srv.ctx_of(id)
     };
     forward_inner(srv, &ctx).unwrap_or(false)
 }
@@ -506,12 +508,11 @@ fn dispatch(srv: &mut Server, id: ClientId, action: MouseAction, target: MouseTa
         mods: target.event.modifiers & MODS,
     };
     let ctx = Ctx {
-        client: Some(id),
         pane: target
             .pane
             .or_else(|| srv.active_pane_of_session(target.session)),
         mouse: Some(target),
-        ..Ctx::default()
+        ..srv.ctx_of(id)
     };
     // Not bound in copy mode's table, the root table's bind runs, as tmux's
     // server_client_key_callback tries the root table after a mode's.
@@ -634,6 +635,9 @@ fn follow_drag(srv: &mut Server, id: ClientId, m: MouseEvent) -> bool {
     else {
         return false;
     };
+    if srv.client_read_only(id) {
+        return false;
+    }
     // In window cells, as the drag's start was found.
     let (col, row) = window_cell(srv, id, m);
     match (drag, m.kind) {
@@ -1371,7 +1375,7 @@ mod tests {
             .process(b"\x1b[?1000h\x1b[?1006h");
 
         // Attach-flag read-only client cannot forward clicks to the pane.
-        srv.clients.get_mut(&1).unwrap().attach_read_only = true;
+        srv.set_attach_read_only(1, true);
         srv.sessions.get_mut(&sid).unwrap().key_at = None;
         handle(
             &mut srv,
@@ -1384,8 +1388,8 @@ mod tests {
         );
 
         // User-ACL read-only client cannot forward clicks either.
-        srv.clients.get_mut(&1).unwrap().attach_read_only = false;
-        srv.clients.get_mut(&1).unwrap().user_read_only = true;
+        srv.set_attach_read_only(1, false);
+        srv.set_user_read_only(1, true);
         handle(
             &mut srv,
             1,
@@ -1397,7 +1401,7 @@ mod tests {
         );
 
         // Once writable, the same click forwards.
-        srv.clients.get_mut(&1).unwrap().user_read_only = false;
+        srv.set_user_read_only(1, false);
         handle(
             &mut srv,
             1,
@@ -1640,8 +1644,7 @@ mod tests {
                 hello: Some(hello2),
                 att: None,
                 user: String::new(),
-                user_read_only: false,
-                attach_read_only: false,
+                rights: crate::rights::Rights::default(),
                 ignore_size: false,
                 no_detach_on_destroy: false,
                 stdin: None,

@@ -40,12 +40,15 @@ use crate::model::{
     PaneId,
     SessionId,
 };
+use crate::rights::Authority;
 use crate::server::Server;
 use crate::vars::Vars;
 
 /// Who is running a command and on whose behalf.
 #[derive(Debug, Clone, Default)]
 pub struct Ctx {
+    /// What the list may do.
+    pub authority: Authority,
     /// The client that sent the command (attached or not).
     pub client: Option<ClientId>,
     /// The pane commands default to (the pane a key was pressed in, or the
@@ -60,6 +63,17 @@ pub struct Ctx {
     /// The mouse event that triggered a bind: the `=` target, and what
     /// `send-keys -M`, `copy-mode -M` and `resize-pane -M` act on.
     pub mouse: Option<crate::mouse::MouseTarget>,
+}
+
+#[cfg(test)]
+impl Ctx {
+    /// A context with the owner's authority and no client.
+    pub fn owner() -> Self {
+        Self {
+            authority: Authority::Owner,
+            ..Self::default()
+        }
+    }
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -222,9 +236,12 @@ fn attached_client(srv: &Server, ctx: &Ctx) -> Option<ClientId> {
 
 /// The client to show something on: the caller when it is attached, else
 /// (a command client) the attached client typed into most recently, as tmux
-/// picks its "best" client.
+/// picks its "best" client. A read-only list has no client but its own.
 fn display_client(srv: &Server, ctx: &Ctx) -> Option<ClientId> {
     attached_client(srv, ctx).or_else(|| {
+        if srv.read_only_run {
+            return None;
+        }
         srv.clients
             .values()
             .filter_map(|c| c.att.as_ref().map(|a| (c.id, a.last_input)))
@@ -236,7 +253,7 @@ fn display_client(srv: &Server, ctx: &Ctx) -> Option<ClientId> {
 /// The attached client `-c` names, else the best one ([`display_client`]).
 fn target_client(srv: &Server, ctx: &Ctx, a: &Args) -> Result<ClientId, String> {
     match a.value('c') {
-        Some(name) => session::target_client(srv, name),
+        Some(name) => session::target_client(srv, ctx, name),
         None => display_client(srv, ctx).ok_or_else(|| "no current client".to_owned()),
     }
 }
@@ -407,7 +424,8 @@ fn updated_env(
 fn session_env(srv: &Server, ctx: &Ctx) -> crate::model::Environment {
     let mut env = crate::model::Environment::default();
     let client = ctx.client.and_then(|c| srv.clients.get(&c));
-    if let Some(hello) = client.and_then(|c| c.hello.as_ref()) {
+    let writer = client.filter(|c| !c.read_only());
+    if let Some(hello) = writer.and_then(|c| c.hello.as_ref()) {
         for (name, value) in updated_env(&srv.cfg.session.update_environment, &hello.env) {
             env.set(&name, value);
         }
@@ -437,21 +455,17 @@ fn run_one(srv: &mut Server, ctx: &Ctx, p: &Parsed, out: &mut Outcome) -> Res {
     // The command's name for its formats; a command it runs in turn has
     // its own while it runs.
     let outer = srv.running.replace(p.name());
+    let outer_read_only = srv.read_only_run;
     let ran = dispatch(srv, ctx, p, out);
+    srv.read_only_run = outer_read_only;
     srv.running = outer;
     ran
 }
 
 fn dispatch(srv: &mut Server, ctx: &Ctx, p: &Parsed, out: &mut Outcome) -> Res {
-    // A read-only client runs only what looks; a hook's commands are the
-    // owner's, whoever's event fired it.
-    if !srv.in_hook
-        && !access::read_only_may_run(p)
-        && ctx
-            .client
-            .and_then(|c| srv.clients.get(&c))
-            .is_some_and(crate::server::Client::read_only)
-    {
+    // A read-only list runs only what looks.
+    srv.read_only_run = ctx.authority.read_only();
+    if srv.read_only_run && !access::read_only_may_run(p) {
         return Err(format!("{}: the client is read-only", p.name()));
     }
     for family in [

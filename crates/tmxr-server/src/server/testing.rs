@@ -32,8 +32,7 @@ pub fn with_client(hello: Option<Hello>) -> (Server, mpsc::Receiver<ServerMsg>) 
             hello,
             att: None,
             user: String::new(),
-            user_read_only: false,
-            attach_read_only: false,
+            rights: crate::rights::Rights::default(),
             ignore_size: false,
             no_detach_on_destroy: false,
             stdin: None,
@@ -88,6 +87,11 @@ pub fn report(kitty: bool, version: Option<&str>) -> KeyboardReport {
 /// Client 1 says `report` of its terminal's keyboard.
 pub fn say_keyboard(srv: &mut Server, report: KeyboardReport) {
     srv.client_msg(1, ClientMsg::Keyboard(report));
+}
+
+/// Client `id`'s terminal sends `events`.
+pub fn input(srv: &mut Server, id: crate::model::ClientId, events: Vec<ttyr::event::Event>) {
+    srv.client_msg(id, ClientMsg::Input(events));
 }
 
 /// Mark client 1 for a frame and draw it, as anything that changes what it

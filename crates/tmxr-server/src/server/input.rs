@@ -157,15 +157,19 @@ impl Server {
                 self.queue_hook(hook, ctx, crate::hooks::HookScope::default());
             }
             TermEvent::Paste(text) => {
+                let read_only = self.client_read_only(id);
                 if let Some(ov) = self
                     .clients
                     .get_mut(&id)
                     .and_then(|c| c.att.as_mut())
                     .and_then(|a| a.overlay.as_mut())
                 {
-                    ov.paste(&text);
-                    self.mark_client_dirty(id);
-                } else if !self.client_read_only(id) {
+                    // A popup's paste goes to its program.
+                    if !(read_only && matches!(ov, Overlay::Popup(_))) {
+                        ov.paste(&text);
+                        self.mark_client_dirty(id);
+                    }
+                } else if !read_only {
                     self.paste_to_active(session, &text);
                 }
             }
@@ -406,6 +410,7 @@ impl Server {
     /// [`crate::menu::Menu::mouse`], an item it chooses run against the
     /// menu's target.
     pub fn menu_mouse(&mut self, id: ClientId, m: ttyr::event::MouseEvent) {
+        let base = self.ctx_of(id);
         let Some(att) = self.clients.get_mut(&id).and_then(|c| c.att.as_mut()) else {
             return;
         };
@@ -417,10 +422,9 @@ impl Server {
         let action = menu.mouse(&m, cols, rows);
         att.dirty = true;
         let ctx = Ctx {
-            client: Some(id),
             pane: menu.pane,
             mouse: menu.mouse,
-            ..Ctx::default()
+            ..base
         };
         match action {
             OverlayAction::Run(cmd) => self.run_bind_ctx(id, &ctx, &cmd),
@@ -443,16 +447,18 @@ impl Server {
         // A menu's item runs against the menu's target, as tmux's.
         let menu_ctx = match &ov {
             Overlay::Menu(m) => Some(Ctx {
-                client: Some(id),
                 pane: m.pane,
                 mouse: m.mouse,
-                ..Ctx::default()
+                ..self.ctx_of(id)
             }),
             _ => None,
         };
+        let read_only = self.client_read_only(id);
+        // The history is the server's, shown to every client.
         if let Overlay::Prompt(p) = &ov
             && p.submitted
             && !p.key
+            && !read_only
         {
             self.remember_prompt(&p.kind, p.text());
         }
@@ -465,10 +471,13 @@ impl Server {
             OverlayAction::Close => {}
             // Answered before this match.
             OverlayAction::Pass => {}
-            OverlayAction::Run(cmd) => match menu_ctx {
-                Some(ctx) => self.run_bind_ctx(id, &ctx, &cmd),
-                None => self.run_bind(id, &cmd, None),
-            },
+            OverlayAction::Run(cmd) => {
+                let mut ctx = menu_ctx.unwrap_or_else(|| self.bind_ctx(id, None));
+                if matches!(&ov, Overlay::Picker(p) if p.read_only) {
+                    ctx.authority = crate::rights::Authority::ReadOnly;
+                }
+                self.run_bind_ctx(id, &ctx, &cmd);
+            }
             OverlayAction::Preview(cmd) => {
                 self.run_bind(id, &cmd, None);
                 // The prompt stays, unless the command opened something
@@ -482,6 +491,18 @@ impl Server {
             OverlayAction::Edit(line) => {
                 if let Some(a) = self.clients.get_mut(&id).and_then(|c| c.att.as_mut()) {
                     a.overlay = Some(Overlay::prompt(":".into(), line, None));
+                }
+            }
+            // An editor is a program started, and a session's current window
+            // is everyone's on it.
+            OverlayAction::EditBuffer(..) if read_only => {
+                self.show_caused(id, true, "the client is read-only".into());
+            }
+            OverlayAction::SwitchWindow(sid, idx) if read_only => {
+                if self.sessions.get(&sid).is_some_and(|s| s.current == idx) {
+                    self.switch_client(id, sid);
+                } else {
+                    self.show_caused(id, true, "the client is read-only".into());
                 }
             }
             OverlayAction::EditBuffer(name, reopen) => {
@@ -583,6 +604,7 @@ impl Server {
             });
         let (extended_keys, extended_keys_format) =
             (self.extended_keys(), self.extended_keys_format());
+        let read_only = self.client_read_only(id);
         let Some(att) = self.clients.get_mut(&id).and_then(|c| c.att.as_mut()) else {
             return;
         };
@@ -598,12 +620,17 @@ impl Server {
             }
             let peeked = ov.peeked();
             let action = match &mut ov {
+                // No key of a read-only client's reaches a popup's program,
+                // nor ends it; one that has exited it may close.
+                Overlay::Popup(p) if read_only && !p.exited => OverlayAction::Keep,
                 Overlay::Popup(p) => p.key(&ev, extended_keys, extended_keys_format),
                 _ => ov.key(&ev),
             };
             // A popup keeps a key its running program took.
             let popup = match &ov {
-                Overlay::Popup(p) if !p.exited && action == OverlayAction::Keep => Some(p.id),
+                Overlay::Popup(p) if !read_only && !p.exited && action == OverlayAction::Keep => {
+                    Some(p.id)
+                }
                 _ => None,
             };
             // display-panes -N: the overlay stays and the key goes on.
@@ -622,14 +649,18 @@ impl Server {
         let key = Key::from_event(&ev);
         let session = att.session;
         let now = Instant::now();
-        let since = self
-            .sessions
-            .get_mut(&session)
-            .and_then(|s| s.key_at.replace(now))
-            .map(|t| now.duration_since(t));
-        if !sent && !self.brackets_pastes(id) && self.assume_paste(session, since) {
-            self.paste_key(id, session, &ev);
-            return;
+        // The session's paste detection is its typists': a read-only
+        // client's keys are not in it.
+        if !read_only {
+            let since = self
+                .sessions
+                .get_mut(&session)
+                .and_then(|s| s.key_at.replace(now))
+                .map(|t| now.duration_since(t));
+            if !sent && !self.brackets_pastes(id) && self.assume_paste(session, since) {
+                self.paste_key(id, session, &ev);
+                return;
+            }
         }
         let Some(att) = self.clients.get_mut(&id).and_then(|c| c.att.as_mut()) else {
             return;
@@ -692,7 +723,8 @@ impl Server {
             // mode itself, ahead of its key table.
             let pane = active.expect("copy mode is in the active pane");
             let emacs = self.emacs_keys(pane);
-            if let Some(p) = self.panes.get_mut(&pane)
+            if !read_only
+                && let Some(p) = self.panes.get_mut(&pane)
                 && p.copy.as_mut().is_some_and(|cm| cm.take_key(&ev, emacs))
             {
                 let window = p.window;
@@ -719,8 +751,8 @@ impl Server {
             return;
         }
         if let Some(p) = active
+            && !read_only
             && !self.clock_takes_key(p, true)
-            && !self.client_read_only(id)
         {
             self.client_key_to_pane(id, p, &ev, sent);
         }
@@ -770,46 +802,56 @@ impl Server {
     /// Run a bind's command list for an attached client; errors become a
     /// status-line message.
     pub fn run_bind(&mut self, id: ClientId, cmd: &str, key: Option<KeyEvent>) {
+        let ctx = self.bind_ctx(id, key);
+        self.run_bind_ctx(id, &ctx, cmd);
+    }
+
+    /// The context of a bind client `id` runs now, for its active pane.
+    fn bind_ctx(&self, id: ClientId, key: Option<KeyEvent>) -> Ctx {
         let session = self
             .clients
             .get(&id)
             .and_then(|c| c.att.as_ref())
             .map(|a| a.session);
         let pane = session.and_then(|s| self.active_pane_of_session(s));
-        let ctx = Ctx {
-            client: Some(id),
+        Ctx {
             pane,
             key,
-            ..Ctx::default()
-        };
-        self.run_bind_ctx(id, &ctx, cmd);
+            ..self.ctx_of(id)
+        }
     }
 
     /// Run a bind's command list in `ctx`, reporting to client `id`.
     pub fn run_bind_ctx(&mut self, id: ClientId, ctx: &Ctx, cmd: &str) {
         self.live_state_dirty = true;
         let out = crate::cmds::run_string(self, ctx, cmd);
-        self.report(id, &out);
+        self.report(id, ctx.authority.read_only(), &out);
     }
 
     /// Show what a command run for an attached client printed: an error in
     /// the status line, and command output in the active pane's view mode,
-    /// as tmux's `cmdq_print` does.
-    pub fn report(&mut self, id: ClientId, out: &Outcome) {
+    /// as tmux's `cmdq_print` does. `by_read_only` is the authority of the
+    /// list that printed, as `Self::show_caused` takes it.
+    pub fn report(&mut self, id: ClientId, by_read_only: bool, out: &Outcome) {
         if !out.stderr.is_empty() {
-            self.show_message(id, out.stderr.trim_end().to_owned());
+            let msg = out.stderr.trim_end().to_owned();
+            self.show_caused(id, by_read_only, msg);
         } else if !out.stdout.is_empty() {
+            // View mode is on the pane, which others see: the output of a
+            // read-only list or client shows on the client's own screen.
+            let read_only = by_read_only || self.client_read_only(id);
             let pane = self
                 .clients
                 .get(&id)
                 .and_then(|c| c.att.as_ref())
-                .and_then(|a| self.active_pane_of_session(a.session));
+                .and_then(|a| self.active_pane_of_session(a.session))
+                .filter(|_| !read_only);
             if let Some(pane) = pane {
                 crate::copy::add_to_view(self, pane, &out.stdout);
             } else {
                 let lines: Vec<String> = out.stdout.lines().map(str::to_owned).collect();
                 if lines.len() == 1 {
-                    self.show_message(id, lines[0].clone());
+                    self.show_caused(id, by_read_only, lines[0].clone());
                 } else if let Some(a) = self.clients.get_mut(&id).and_then(|c| c.att.as_mut()) {
                     a.overlay = Some(Overlay::text(lines));
                 }
@@ -820,11 +862,8 @@ impl Server {
 
     /// A key taken as pasted text, as tmux's paste_key: to the session's
     /// active pane (and its synchronized siblings) as it is, unless the
-    /// client is read-only or the pane is in a mode or takes no input.
+    /// pane is in a mode or takes no input. Never a read-only client's.
     fn paste_key(&mut self, id: ClientId, session: SessionId, ev: &KeyEvent) {
-        if self.client_read_only(id) {
-            return;
-        }
         let Some(pane) = self.active_pane_of_session(session) else {
             return;
         };

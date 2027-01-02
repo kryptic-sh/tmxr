@@ -486,7 +486,7 @@ mod tests {
             .emu
             .process(b"line one\r\nline two\r\nline three");
         enter(&mut srv, pid, false);
-        command(&mut srv, &Ctx::default(), pid, "cursor-up", &[]).unwrap();
+        command(&mut srv, &Ctx::owner(), pid, "cursor-up", &[]).unwrap();
         let saved_cy = srv.panes[&pid].copy.as_ref().unwrap().cy;
         assert!(!srv.panes[&pid].copy.as_ref().unwrap().view);
 
@@ -499,7 +499,7 @@ mod tests {
         );
 
         // Leaving view mode pops back to the underlying copy mode.
-        command(&mut srv, &Ctx::default(), pid, "cancel", &[]).unwrap();
+        command(&mut srv, &Ctx::owner(), pid, "cancel", &[]).unwrap();
         let cm = srv.panes[&pid]
             .copy
             .as_ref()
@@ -510,7 +510,7 @@ mod tests {
         assert!(srv.panes[&pid].view.is_none());
 
         // Leaving again exits copy mode completely.
-        command(&mut srv, &Ctx::default(), pid, "cancel", &[]).unwrap();
+        command(&mut srv, &Ctx::owner(), pid, "cancel", &[]).unwrap();
         assert!(srv.panes[&pid].copy.is_none());
     }
 
@@ -559,7 +559,7 @@ mod tests {
             .emu
             .process(b"\r\nmore pane output");
 
-        command(&mut srv, &Ctx::default(), pid, "refresh-from-pane", &[]).unwrap();
+        command(&mut srv, &Ctx::owner(), pid, "refresh-from-pane", &[]).unwrap();
         let cm = srv.panes[&pid].copy.as_ref().unwrap();
         assert!(cm.view);
         let all: Vec<String> = cm

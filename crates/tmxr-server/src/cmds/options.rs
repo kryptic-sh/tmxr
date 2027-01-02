@@ -655,7 +655,7 @@ mod tests {
 
     /// `line`'s output on `srv`, or its error.
     fn run(srv: &mut Server, line: &str) -> Result<String, String> {
-        let out = super::super::run_line(srv, &Ctx::default(), line);
+        let out = super::super::run_line(srv, &Ctx::owner(), line);
         if out.status == 0 {
             Ok(out.stdout)
         } else {

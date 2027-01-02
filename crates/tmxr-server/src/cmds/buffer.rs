@@ -201,7 +201,7 @@ fn clipboard_client(
     a: &tmxr_command::Args,
 ) -> Option<crate::model::ClientId> {
     match a.value('t') {
-        Some(name) => super::session::target_client(srv, name).ok(),
+        Some(name) => super::session::target_client(srv, ctx, name).ok(),
         None => super::display_client(srv, ctx),
     }
 }

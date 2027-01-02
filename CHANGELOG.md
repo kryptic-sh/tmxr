@@ -6,8 +6,31 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Security
+
+- **The commands, keys, pastes and mouse of a read-only client
+  (`server-access -r` users, and `attach -r` clients once attached) now start no
+  process, write to no pane or popup and change no other client, nor a session's
+  current window, directory or environment, even when another switches it.** A
+  command list keeps the rights it started with, so one that runs
+  `switch-client -r` stays read-only to its end. Terminal focus, colour and
+  theme reports still reach pane programs, and its size still counts unless
+  `ignore-size`.
+- **What a read-only client does no longer reaches the message log or paste
+  detection,** and logged messages hold no control characters.
+- **A `server-access` change also applies to a connection still being taken.**
+- **A client's `TERM` and tty name are taken only if made of the characters
+  terminals' names use,** so `#{client_termname}` and `#{client_tty}` are safe
+  in shell commands.
+
 ### Fixed
 
+- **An alert is logged once in `show-messages`,** also when no client is
+  watching its session.
+- **Clients attached when the server binds its socket again (SIGUSR1) stay
+  attached when others connect.**
+- **`switch-client -T` refuses a key table with no binds,** other than `root`
+  and the client's default `key-table`.
 - **Closing delimiters in formats are found in one read of the text:** those of
   glob classes (`#{m:…}`, `#{C:…}`), of `#[…]` when measuring, and of `#(…)`.
   `#{C:…}` also translates its pattern once rather than for every line of the

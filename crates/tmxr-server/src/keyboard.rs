@@ -351,7 +351,7 @@ mod tests {
         let (mut srv, _rx) = attached(true);
         let ctx = crate::cmds::Ctx {
             client: Some(1),
-            ..crate::cmds::Ctx::default()
+            ..crate::cmds::Ctx::owner()
         };
         let run = |srv: &mut Server, line: &str| crate::cmds::run_line(srv, &ctx, line).stdout;
         run(&mut srv, "bind -T t C-S-h display a");

@@ -103,7 +103,7 @@ impl Server {
         });
         self.send(id, ServerMsg::Attached);
         self.make_latest(id);
-        self.touch_session(session);
+        self.touch_session(session, id);
         self.size_session(session);
         let ctx = Ctx {
             client: Some(id),
@@ -119,7 +119,8 @@ impl Server {
         // A config file that could not be used is said where it is seen, as
         // tmux shows its config errors to the first client.
         if let Some(e) = self.config_error.take() {
-            self.show_message(id, e);
+            // Logged as it was loaded.
+            self.put_message(id, e, None, false, false);
         }
         self.check_unattached();
     }
@@ -241,7 +242,7 @@ impl Server {
             self.leave_session(left);
         }
         self.make_latest(id);
-        self.touch_session(session);
+        self.touch_session(session, id);
         // The session it left loses a client too.
         self.size_all_sessions();
         self.check_unattached();
@@ -400,10 +401,15 @@ impl Server {
         }
     }
 
-    pub fn touch_session(&mut self, session: SessionId) {
+    /// Client `id` came to `session`.
+    pub fn touch_session(&mut self, session: SessionId, id: ClientId) {
+        // A read-only client's doings are no keys for `assume-paste-time`.
+        let typist = !self.client_read_only(id);
         if let Some(s) = self.sessions.get_mut(&session) {
             s.last_used = Instant::now();
-            s.key_at = Some(s.last_used);
+            if typist {
+                s.key_at = Some(s.last_used);
+            }
             s.activity = std::time::SystemTime::now();
             s.last_attached = Some(s.activity);
         }
@@ -688,8 +694,7 @@ mod tests {
                 }),
                 att: None,
                 user: String::new(),
-                user_read_only: false,
-                attach_read_only: false,
+                rights: crate::rights::Rights::default(),
                 ignore_size: false,
                 no_detach_on_destroy: false,
                 stdin: None,
@@ -725,7 +730,7 @@ mod tests {
         let ctx = Ctx {
             client: Some(cid),
             pane: srv.active_pane_of_session(sid),
-            ..Ctx::default()
+            ..Ctx::owner()
         };
         let out = run_string(srv, &ctx, cmd);
         assert_eq!(out.status, 0, "command failed: {}", out.stderr);
@@ -745,7 +750,7 @@ mod tests {
         let alpha = new_empty_session(&mut srv, "alpha", (80, 23));
         let main = new_empty_session(&mut srv, "main", (80, 23));
         // Two status rows on the clientless session must be subtracted from its preview height.
-        let out = run_string(&mut srv, &Ctx::default(), "set-option -t alpha status 2");
+        let out = run_string(&mut srv, &Ctx::owner(), "set-option -t alpha status 2");
         assert_eq!(out.status, 0, "{}", out.stderr);
 
         srv.attach(1, main);
@@ -857,7 +862,7 @@ mod tests {
 
         let out = run_string(
             &mut srv,
-            &Ctx::default(),
+            &Ctx::owner(),
             "set-window-option -t alpha window-size manual",
         );
         assert_eq!(out.status, 0, "{}", out.stderr);
@@ -917,7 +922,7 @@ mod tests {
         // `window-size largest` takes the larger previewer.
         let out = run_string(
             &mut srv,
-            &Ctx::default(),
+            &Ctx::owner(),
             "set-window-option -t target window-size largest",
         );
         assert_eq!(out.status, 0, "{}", out.stderr);
@@ -927,7 +932,7 @@ mod tests {
         // remaining previewer resize `target` back up.
         let out = run_string(
             &mut srv,
-            &Ctx::default(),
+            &Ctx::owner(),
             "set-window-option -t target window-size latest",
         );
         assert_eq!(out.status, 0, "{}", out.stderr);
@@ -951,7 +956,7 @@ mod tests {
 
         let out = run_string(
             &mut srv,
-            &Ctx::default(),
+            &Ctx::owner(),
             "set-window-option -g aggressive-resize on",
         );
         assert_eq!(out.status, 0, "{}", out.stderr);

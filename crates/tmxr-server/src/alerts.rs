@@ -110,6 +110,8 @@ pub fn raise(srv: &mut Server, window: WindowId, alert: Alert) {
         srv.mark_window_dirty(window);
     }
     let pane = srv.windows.get(&window).map(|w| w.active);
+    // Sessions that word it the same add no copy to the message log.
+    let mut logged = BTreeSet::new();
     for (session, index, current, visual) in acting {
         let scope = HookScope {
             session: Some(session),
@@ -126,12 +128,16 @@ pub fn raise(srv: &mut Server, window: WindowId, alert: Alert) {
         } else {
             format!("{} in window {index}", alert.label())
         };
+        // The server's own: logged once, whoever is there to see it.
+        if visual.message() && logged.insert(text.clone()) {
+            srv.log_message(text.clone());
+        }
         for id in clients_of(srv, session) {
             if visual.bell() {
                 srv.send(id, ServerMsg::Output(b"\x07".to_vec()));
             }
             if visual.message() {
-                srv.show_message(id, text.clone());
+                srv.put_message(id, text.clone(), None, false, false);
             }
         }
     }

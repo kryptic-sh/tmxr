@@ -37,6 +37,7 @@ pub mod popup;
 pub mod render;
 pub mod requests;
 pub mod resurrect;
+pub mod rights;
 pub mod scrollbar;
 pub mod server;
 pub mod state_file;

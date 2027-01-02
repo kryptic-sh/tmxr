@@ -41,6 +41,11 @@ Differences the oracle knows are in
   typed in one go reaches the prompt; tmux's prompt does not.
 - A loop over sessions from a command client marks none current; tmux 3.6
   crashes there.
+- A read-only client may also run commands that only look, unlike tmux's 3.6,
+  but none of its commands acts on another client, changes a session's current
+  window, directory or environment, or runs `#(…)`. Its terminal reports, its
+  size and `switch-client -r` still count
+  ([read-only clients](protocol.md#read-only-clients)).
 - Client flags `-f` takes only `read-only`, `ignore-size` and
   `no-detach-on-destroy`: the rest need control mode or a per-client active
   pane.

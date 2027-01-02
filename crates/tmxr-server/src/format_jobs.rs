@@ -114,8 +114,12 @@ fn now() -> u64 {
 
 impl Server {
     /// What `cmd` (expanded to `expanded`) shows for `client`'s formats,
-    /// starting its run when it is due, as tmux's format_job_get.
+    /// starting its run when it is due, as tmux's format_job_get. A format of
+    /// a read-only client's command starts none and shows nothing.
     pub fn format_job(&self, client: Option<ClientId>, cmd: &str, expanded: &str) -> String {
+        if self.read_only_run {
+            return String::new();
+        }
         let Ok(mut jobs) = self.format_jobs.lock() else {
             return String::new();
         };
@@ -142,6 +146,12 @@ impl Server {
             job.out = Some(format!("<'{cmd}' not ready>"));
         }
         job.out.clone().unwrap_or_default()
+    }
+
+    /// How many jobs there are.
+    #[cfg(test)]
+    pub(crate) fn format_job_count(&self) -> usize {
+        self.format_jobs.lock().map_or(0, |j| j.jobs.len())
     }
 
     /// `expanded` started with the client's session's shell, in its

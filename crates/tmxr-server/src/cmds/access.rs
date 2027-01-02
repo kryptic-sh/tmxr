@@ -40,11 +40,20 @@ pub const READ_ONLY: &[&str] = &[
     "switch-client",
 ];
 
-/// Whether a read-only client may run `p`: a [`READ_ONLY`] command that
-/// changes nothing as given (`capture-pane` only with `-p`, as without it
-/// it makes a buffer).
+/// Whether `p` is a [`READ_ONLY`] command that changes nothing by its flags:
+/// `capture-pane` only with `-p` (without it, it makes a buffer), no
+/// `display-message -I` (it writes to a pane), no `attach-session` setting
+/// the directory or detaching others, and `detach-client` of one client.
 pub(super) fn read_only_may_run(p: &Parsed) -> bool {
-    READ_ONLY.contains(&p.name()) && (p.name() != "capture-pane" || p.args.has('p'))
+    let a = &p.args;
+    READ_ONLY.contains(&p.name())
+        && match p.name() {
+            "capture-pane" => a.has('p'),
+            "display-message" => !a.has('I'),
+            "attach-session" => !"cdx".chars().any(|f| a.has(f)),
+            "detach-client" => !a.has('a') && a.value('s').is_none(),
+            _ => true,
+        }
 }
 
 pub(super) fn run(
@@ -79,6 +88,8 @@ pub(super) fn run(
         }
         // Their clients go too, as in tmux.
         for c in clients_of(srv, &id) {
+            // Their lists still waiting are read-only.
+            srv.set_user_read_only(c, true);
             if srv.clients.get(&c).is_some_and(|c| c.att.is_some()) {
                 srv.detach(c, "server access removed");
             } else {
@@ -115,9 +126,7 @@ pub(super) fn run(
         return Err("server-access: give -a, -d, -l, -r or -w".into());
     };
     for c in clients_of(srv, &id) {
-        if let Some(c) = srv.clients.get_mut(&c) {
-            c.user_read_only = !write;
-        }
+        srv.set_user_read_only(c, !write);
     }
     Ok(true)
 }
@@ -131,26 +140,4 @@ fn clients_of(srv: &Server, user: &str) -> Vec<ClientId> {
 }
 
 #[cfg(test)]
-mod tests {
-    #[test]
-    fn a_read_only_client_captures_only_to_look() {
-        let may = |line: &str| {
-            let argv: Vec<String> = line.split(' ').map(str::to_owned).collect();
-            super::read_only_may_run(&tmxr_command::parse(&argv).unwrap())
-        };
-        assert!(may("capture-pane -p"));
-        assert!(!may("capture-pane"));
-        assert!(may("list-panes"));
-        assert!(!may("kill-server"));
-    }
-
-    #[test]
-    fn read_only_names_are_commands() {
-        for name in super::READ_ONLY {
-            assert!(
-                tmxr_command::lookup(name).is_ok_and(|c| c.name == *name),
-                "{name} is not a command name"
-            );
-        }
-    }
-}
+mod tests;

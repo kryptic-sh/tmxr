@@ -742,6 +742,12 @@ impl Server {
                     .session
                     .or_else(|| window.and_then(|w| self.session_of_window(w)))
                     .or_else(|| crate::target::current_session(self, &ctx));
+                // A hook's commands are the owner's, whoever's event fired
+                // it, and stay so past a wait.
+                let ctx = Ctx {
+                    authority: crate::rights::Authority::Owner,
+                    ..ctx
+                };
                 let client = ctx.client;
 
                 // Populate standard tmux 3.8 event payload keys.
@@ -847,6 +853,9 @@ impl Server {
                         let matched = match &w.format {
                             None => true,
                             Some(fmt) => {
+                                // The format is the waiting list's own.
+                                let outer = self.read_only_run;
+                                self.read_only_run = w.waiter.then.ctx.authority.read_only();
                                 let base = crate::vars::Vars {
                                     srv: self,
                                     session,
@@ -860,6 +869,7 @@ impl Server {
                                     hook: &hook_fmt,
                                 };
                                 let expanded = tmxr_command::format::expand(fmt, &hvars);
+                                self.read_only_run = outer;
                                 tmxr_command::format::truthy(&expanded)
                             }
                         };
@@ -970,8 +980,8 @@ mod tests {
 
     fn take_log(srv: &mut Server) -> Vec<String> {
         srv.settle();
-        let val = crate::cmds::run_string(srv, &Ctx::default(), "show -gv @log").stdout;
-        let _ = crate::cmds::run_string(srv, &Ctx::default(), "set -gu @log");
+        let val = crate::cmds::run_string(srv, &Ctx::owner(), "show -gv @log").stdout;
+        let _ = crate::cmds::run_string(srv, &Ctx::owner(), "set -gu @log");
         val.split_whitespace().map(str::to_owned).collect()
     }
 
@@ -1008,7 +1018,7 @@ mod tests {
         let ctx = Ctx {
             client: Some(1),
             pane: Some(p0),
-            ..Ctx::default()
+            ..Ctx::owner()
         };
 
         // pane-created & pane-resized on split
@@ -1147,12 +1157,12 @@ mod tests {
     #[test]
     fn show_hooks_preserves_tmux_38_table_order() {
         let (mut srv, _rx) = crate::server::testing::with_client(None);
-        let global = crate::cmds::run_string(&mut srv, &Ctx::default(), "show-hooks -g");
+        let global = crate::cmds::run_string(&mut srv, &Ctx::owner(), "show-hooks -g");
         assert_eq!(global.status, 0, "{}", global.stderr);
         let session_names: Vec<&str> = global.stdout.lines().collect();
         assert_eq!(session_names, TMUX_SESSION_HOOKS);
 
-        let window = crate::cmds::run_string(&mut srv, &Ctx::default(), "show-hooks -gw");
+        let window = crate::cmds::run_string(&mut srv, &Ctx::owner(), "show-hooks -gw");
         assert_eq!(window.status, 0, "{}", window.stderr);
         let pane_names: Vec<&str> = window.stdout.lines().collect();
         assert_eq!(pane_names, PANE_HOOKS);
@@ -1175,7 +1185,7 @@ mod tests {
         let ctx = Ctx {
             client: Some(1),
             pane: Some(p0),
-            ..Ctx::default()
+            ..Ctx::owner()
         };
         srv.settle();
 
@@ -1234,7 +1244,7 @@ mod tests {
         let p0 = srv.active_pane_of_session(s0).unwrap();
         let ctx = Ctx {
             pane: Some(p0),
-            ..Ctx::default()
+            ..Ctx::owner()
         };
         srv.settle();
 
@@ -1373,7 +1383,7 @@ mod tests {
         let ctx = Ctx {
             client: Some(1),
             pane: Some(p0),
-            ..Ctx::default()
+            ..Ctx::owner()
         };
         srv.settle();
 
@@ -1437,7 +1447,7 @@ mod tests {
         let ctx = Ctx {
             client: Some(1),
             pane: Some(p0),
-            ..Ctx::default()
+            ..Ctx::owner()
         };
         srv.settle();
 

@@ -36,7 +36,7 @@ pub(super) fn run(
             // -t names the client; else the caller, or (from a command
             // client) the best attached one, as tmux's.
             let c = match a.value('t') {
-                Some(spec) => super::session::target_client(srv, spec)?,
+                Some(spec) => super::session::target_client(srv, ctx, spec)?,
                 None => super::display_client(srv, ctx).ok_or("no current client")?,
             };
             // Formats (-F's template, -I's inputs) are expanded for the
@@ -255,7 +255,7 @@ pub(super) fn run(
             // -t names the client to ask; else the caller, or (from a
             // command client) the best attached one, as tmux's.
             let c = match a.value('t') {
-                Some(spec) => super::session::target_client(srv, spec)?,
+                Some(spec) => super::session::target_client(srv, ctx, spec)?,
                 None => super::display_client(srv, ctx).ok_or("no current client")?,
             };
             let cmd = if pos.len() == 1 {
@@ -315,7 +315,7 @@ pub(super) fn run(
             // with none, as tmux's, it shows nowhere. Its formats are that
             // client's, as tmux's format_defaults.
             let client = match a.value('c') {
-                Some(c) => Some(super::session::target_client(srv, c)?),
+                Some(c) => Some(super::session::target_client(srv, ctx, c)?),
                 None => super::display_client(srv, ctx),
             };
             // The target's session, which a linked window has several of.
@@ -606,6 +606,8 @@ pub(super) fn run(
                 && p.name() != "find-window"
             {
                 picker.template = pos.first().cloned();
+                // A template a read-only list gave stays read-only.
+                picker.read_only = srv.read_only_run;
                 // -N: no preview; -y: no question before a kill.
                 picker.no_preview = a.has('N');
                 picker.no_confirm = a.has('y');

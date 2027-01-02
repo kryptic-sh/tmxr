@@ -8,6 +8,10 @@
 //! without limit.
 
 use std::io::Read as _;
+use std::sync::atomic::{
+    AtomicU32,
+    Ordering,
+};
 use std::sync::mpsc::{
     Receiver,
     Sender,
@@ -57,6 +61,10 @@ const CLIENT_QUEUE: usize = 256;
 /// The client writer threads still running.
 pub type Writers = Arc<Mutex<Vec<JoinHandle<()>>>>;
 
+/// Where every accept thread of one server takes its client ids from, so that
+/// none is handed out twice.
+pub type ClientIds = Arc<AtomicU32>;
+
 /// How long an exiting server waits for its clients' last frames to go out.
 pub(crate) const FLUSH_LIMIT: Duration = Duration::from_secs(1);
 
@@ -86,8 +94,8 @@ pub fn accept_loop(
     acl: &SharedAcl,
     owner: &str,
     writers: &Writers,
+    ids: &ClientIds,
 ) {
-    let mut next_id: ClientId = 0;
     for conn in listener.incoming() {
         let stream = match conn {
             Ok(s) => s,
@@ -103,19 +111,19 @@ pub fn accept_loop(
                 continue;
             }
         };
-        let Some(read_only) = crate::access::lock(acl).admit(owner, &user) else {
+        // The server asks again as it takes the connection.
+        if crate::access::lock(acl).admit(owner, &user).is_none() {
             warn!(
                 user,
                 "refused a connection from a user server-access does not admit"
             );
             continue;
-        };
-        next_id += 1;
-        let id = next_id;
+        }
+        let id = ids.fetch_add(1, Ordering::Relaxed) + 1;
         let spawn = |name: String, f: Box<dyn FnOnce() + Send>| {
             std::thread::Builder::new().name(name).spawn(f)
         };
-        if !start_connection(id, stream, &events, user, read_only, writers, spawn, spawn) {
+        if !start_connection(id, stream, &events, user, writers, spawn, spawn) {
             return;
         }
     }
@@ -133,7 +141,6 @@ fn start_connection(
     stream: interprocess::local_socket::Stream,
     events: &Sender<Event>,
     user: String,
-    read_only: bool,
     writers: &Writers,
     spawn_writer: impl FnOnce(String, Box<dyn FnOnce() + Send>) -> std::io::Result<JoinHandle<()>>,
     spawn_reader: impl FnOnce(String, Box<dyn FnOnce() + Send>) -> std::io::Result<JoinHandle<()>>,
@@ -180,12 +187,7 @@ fn start_connection(
         }
     };
 
-    let connected = Event::Connected {
-        id,
-        tx,
-        user,
-        read_only,
-    };
+    let connected = Event::Connected { id, tx, user };
     if events.send(connected).is_err() {
         // `tx` was dropped with `connected`, so the writer exits and hangs up.
         return false;
@@ -473,6 +475,7 @@ mod tests {
                 &SharedAcl::default(),
                 &owner,
                 &Writers::default(),
+                &ClientIds::default(),
             );
         });
 
@@ -547,7 +550,6 @@ mod tests {
             server_stream,
             &events_tx,
             "user".into(),
-            false,
             &writers,
             fail,
             real,
@@ -584,7 +586,6 @@ mod tests {
             server_stream,
             &events_tx,
             "user".into(),
-            false,
             &writers,
             real,
             fail,

@@ -183,7 +183,7 @@ impl Server {
             }
             None => {
                 if let Some(c) = ctx.client {
-                    self.report(c, &err);
+                    self.report(c, ctx.authority.read_only(), &err);
                 }
             }
         }
@@ -257,7 +257,7 @@ impl Server {
                 if let Some(c) = ctx.client {
                     for out in [done, rest] {
                         if !out.stdout.is_empty() || !out.stderr.is_empty() {
-                            self.report(c, &out);
+                            self.report(c, ctx.authority.read_only(), &out);
                         }
                     }
                 }
@@ -317,7 +317,7 @@ mod tests {
             ..Outcome::default()
         };
         let then = Then {
-            ctx: Ctx::default(),
+            ctx: Ctx::owner(),
             reply: Some((1, earlier)),
         };
         srv.job_failed(then, "if-shell: could not start the job: no thread".into());
@@ -332,5 +332,24 @@ mod tests {
         assert_eq!(status, 1);
         assert_eq!(stdout, "x", "what ran before the job is kept");
         assert_eq!(stderr, "if-shell: could not start the job: no thread");
+    }
+
+    #[test]
+    fn a_job_that_cannot_start_is_logged_by_its_lists_authority() {
+        use crate::rights::Authority;
+        // The client itself may write: only the list's authority says.
+        for (authority, logged) in [(Authority::ReadOnly, 0), (Authority::Owner, 1)] {
+            let (mut srv, _rx) = crate::server::testing::with_client(None);
+            let then = Then {
+                ctx: Ctx {
+                    client: Some(1),
+                    authority,
+                    ..Ctx::default()
+                },
+                reply: None,
+            };
+            srv.job_failed(then, "run-shell: could not start the job: no thread".into());
+            assert_eq!(srv.messages.len(), logged, "{:?}", srv.messages);
+        }
     }
 }

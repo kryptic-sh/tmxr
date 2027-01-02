@@ -57,6 +57,11 @@ impl KeyTables {
         })
     }
 
+    /// Whether `table` has a bind, as tmux keeps only the tables that do.
+    pub fn has_table(&self, table: &str) -> bool {
+        self.tables.get(table).is_some_and(|t| !t.is_empty())
+    }
+
     pub fn bind(&mut self, table: &str, key: BindKey, spec: BindSpec) {
         self.tables
             .entry(table.to_owned())

@@ -146,6 +146,8 @@ pub struct PickerOverlay {
     /// A command for the chosen item, its `%%` the item's target, as the
     /// template `choose-tree`, `choose-client` and `choose-buffer` take.
     pub template: Option<String>,
+    /// A read-only list opened it: what it runs is read-only.
+    pub read_only: bool,
     /// `-N`: no preview under the list.
     pub no_preview: bool,
     /// `-y`: a kill goes without asking first.
@@ -203,6 +205,7 @@ impl PickerOverlay {
             rows,
             typing: false,
             template: None,
+            read_only: false,
             no_preview: false,
             no_confirm: false,
             keys: Vec::new(),

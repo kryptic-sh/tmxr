@@ -132,7 +132,7 @@ pub(super) fn run(
             // The target client, as tmux's: -t, else the caller attached,
             // else (from a shell) the best one.
             let target = match a.value('t') {
-                Some(t) => Some(target_client(srv, t)?),
+                Some(t) => Some(target_client(srv, ctx, t)?),
                 None => super::display_client(srv, ctx),
             };
             let targets: Vec<ClientId> = if let Some(s) = a.value('s') {
@@ -199,7 +199,7 @@ pub(super) fn run(
         "lock-client" | "lock-session" | "lock-server" => {
             let clients: Vec<ClientId> = match p.name() {
                 "lock-client" => vec![match a.value('t') {
-                    Some(t) => target_client(srv, t)?,
+                    Some(t) => target_client(srv, ctx, t)?,
                     None => super::display_client(srv, ctx).ok_or("no current client")?,
                 }],
                 "lock-session" => {
@@ -213,7 +213,7 @@ pub(super) fn run(
         "suspend-client" => {
             // From a shell, the best client, as tmux's target client.
             let c = match a.value('t') {
-                Some(t) => target_client(srv, t)?,
+                Some(t) => target_client(srv, ctx, t)?,
                 None => super::display_client(srv, ctx).ok_or("no current client")?,
             };
             if !job_control(srv, c) {
@@ -319,7 +319,7 @@ pub(super) fn run(
             // -c names the client; else the caller, or (from a command
             // client) the best attached one, as tmux's.
             let c = match a.value('c') {
-                Some(spec) => target_client(srv, spec)?,
+                Some(spec) => target_client(srv, ctx, spec)?,
                 None => super::display_client(srv, ctx).ok_or("no current client")?,
             };
             // -r: the client read-only (and ignoring its size) or back, as
@@ -327,11 +327,20 @@ pub(super) fn run(
             if a.has('r')
                 && let Some(client) = srv.clients.get_mut(&c)
             {
-                let ro = !client.attach_read_only;
-                client.attach_read_only = ro;
+                let ro = !client.rights.attach_read_only();
                 client.ignore_size = ro;
+                srv.set_attach_read_only(c, ro);
             }
             if let Some(table) = a.value('T') {
+                // `root` and the client's default table are how it leaves
+                // another, bound or not.
+                let home = srv.clients.get(&c).and_then(|c| c.att.as_ref());
+                if table != "root"
+                    && !srv.keys.has_table(table)
+                    && home.is_none_or(|a| srv.default_key_table(a.session) != table)
+                {
+                    return Err(format!("table {table} doesn't exist"));
+                }
                 if let Some(att) = srv.clients.get_mut(&c).and_then(|c| c.att.as_mut()) {
                     table.clone_into(&mut att.table);
                     // From now, for prefix-timeout, as tmux's
@@ -365,8 +374,9 @@ pub(super) fn run(
             } else {
                 session_with_window(srv, ctx, a.value('t'), a.has('Z'))?
             };
-            // The switching client's variables, unless -E, as tmux's.
-            if !a.has('E') {
+            // The switching client's variables, unless -E, as tmux's; a
+            // read-only client gives the session none, whoever switches it.
+            if !a.has('E') && !srv.read_only_run && !srv.client_read_only(c) {
                 let env = srv.clients[&c]
                     .hello
                     .as_ref()
@@ -410,6 +420,16 @@ fn session_with_window(
         return target::session(srv, ctx, spec);
     };
     let (sid, wid, pid) = target::pane(srv, ctx, Some(spec))?;
+    // The current window and its active pane are everyone's on the session.
+    if srv.read_only_run {
+        let shown = srv.sessions.get(&sid).and_then(|s| s.current_window()) == Some(wid)
+            && srv.windows.get(&wid).is_some_and(|w| w.active == pid);
+        return if shown {
+            Ok(sid)
+        } else {
+            Err("the client is read-only".into())
+        };
+    }
     if srv.windows.get(&wid).is_some_and(|w| w.active != pid) {
         let zoom = srv.push_zoom(wid, false, keep_zoom);
         srv.select_pane(pid);
@@ -431,12 +451,18 @@ fn clients_of(srv: &Server, on: impl Fn(SessionId) -> bool) -> Vec<ClientId> {
         .collect()
 }
 
-pub(super) fn target_client(srv: &Server, spec: &str) -> Result<ClientId, String> {
-    spec.trim_start_matches('=')
+/// A read-only list may name only its own client.
+pub(super) fn target_client(srv: &Server, ctx: &Ctx, spec: &str) -> Result<ClientId, String> {
+    let id = spec
+        .trim_start_matches('=')
         .parse::<ClientId>()
         .ok()
         .filter(|id| srv.clients.get(id).is_some_and(|c| c.att.is_some()))
-        .ok_or_else(|| format!("can't find client: {spec}"))
+        .ok_or_else(|| format!("can't find client: {spec}"))?;
+    if srv.read_only_run && ctx.client != Some(id) {
+        return Err("the client is read-only".into());
+    }
+    Ok(id)
 }
 
 /// Columns and rows.
@@ -506,7 +532,7 @@ fn attach_to(
     {
         s.cwd = cwd;
     }
-    if !a.has('E') {
+    if !a.has('E') && !srv.read_only_run && !ctx.client.is_some_and(|c| srv.client_read_only(c)) {
         update_env(srv, sid, &ctx.env);
     }
     if others != Others::Keep {
@@ -624,10 +650,12 @@ pub(super) fn client_flags(list: Option<&str>) -> Result<ClientFlags, String> {
 /// Give a client the flags asked for, resizing the windows when its size
 /// stops or starts counting.
 pub(super) fn set_client_flags(srv: &mut Server, client: ClientId, flags: &ClientFlags) {
+    if flags.read_only {
+        srv.set_attach_read_only(client, true);
+    }
     let Some(c) = srv.clients.get_mut(&client) else {
         return;
     };
-    c.attach_read_only |= flags.read_only;
     if let Some(keep) = flags.no_detach_on_destroy {
         c.no_detach_on_destroy = keep;
     }

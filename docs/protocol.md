@@ -50,7 +50,45 @@ A Unix domain socket, or a named pipe on Windows:
 - Every accepted connection is identified by the user its process runs as and
   admitted only when that is the owner, root or SYSTEM, or a user
   `server-access` names. A `server-access -r` user's clients, and an `attach -r`
-  client, are read-only (`cmds::access::READ_ONLY`).
+  client, are read-only.
+
+## Read-only clients
+
+A read-only client's commands, keys, pastes and mouse start no process, write to
+no pane or popup and change no other client, and no session's current window,
+directory or environment.
+
+- It runs only the commands in `cmds::access::READ_ONLY`, and of those none that
+  by its flags or its target would do more.
+- The formats of a command it runs start no jobs: `#(…)` shows nothing. The
+  owner's formats (status line, titles, hooks) run theirs as for any client.
+- A command list takes its authority (`rights::Authority`) as it starts and
+  keeps it across waits, whether or not the client stays connected. A client
+  made read-only while it is still connected makes its waiting lists read-only.
+- The limits of `attach -r` start once the client is attached: the command that
+  attaches it has a writer's rights (environment, `-c`, a window target), as in
+  tmux.
+- The message log holds nothing that its commands or its own input cause, and
+  its keys do not count toward `assume-paste-time`. The log goes by who caused a
+  message, not by who is shown it: the owner's message to a read-only client,
+  the error of a writer's list whose client has gone, and the server's own
+  alerts are logged. An alert adds one line however many clients see it or
+  sessions hold its window; sessions that word it differently add one each.
+- `server-access` is asked again as the server takes a connection.
+- A hook's commands are the owner's and are not restricted, whoever's event
+  fired it.
+- A `TERM` or tty name holding other characters than terminals' names do is
+  taken as not given.
+
+What a read-only client still does:
+
+- Its terminal's focus, colour and theme reports reach pane programs.
+- Its size counts toward window sizes unless it has `ignore-size`.
+- Attaching or switching makes that session the most recently used, which a
+  command without `-t` from a shell outside tmxr then picks, as in tmux.
+- `switch-client -r` lifts what `attach -r` set. It does not lift
+  `server-access -r`.
+- `detach-client -E` and `-P` on itself run in its own process, as its own user.
 
 ## Framing and messages
 

@@ -4,11 +4,13 @@ mod attach;
 mod history;
 mod input;
 mod key_timing;
+mod message_log;
 mod options;
 mod panes;
 mod releases;
 mod shell;
 pub mod signals;
+mod terminal_names;
 #[cfg(test)]
 pub(crate) mod testing;
 mod windows;
@@ -86,8 +88,6 @@ pub enum Event {
         tx: SyncSender<ServerMsg>,
         /// The user the client's process runs as.
         user: crate::access::UserId,
-        /// `server-access -r` made that user read-only.
-        read_only: bool,
     },
     Msg(ClientId, ClientMsg),
     Disconnected(ClientId),
@@ -143,10 +143,8 @@ pub struct Client {
     pub att: Option<Attached>,
     /// The user its process runs as.
     pub user: crate::access::UserId,
-    /// `server-access -r` made its user read-only.
-    pub user_read_only: bool,
-    /// It attached with `attach -r`.
-    pub attach_read_only: bool,
+    /// Whether it is read-only.
+    pub rights: crate::rights::Rights,
     /// It attached with `-f ignore-size`.
     pub ignore_size: bool,
     /// `-f no-detach-on-destroy`: when its session is destroyed and
@@ -172,7 +170,7 @@ pub struct Client {
 impl Client {
     /// Its keys reach no pane and its commands change nothing.
     pub fn read_only(&self) -> bool {
-        self.user_read_only || self.attach_read_only
+        self.rights.read_only()
     }
 }
 
@@ -427,6 +425,8 @@ pub struct Server {
     pub owner: crate::access::UserId,
     /// The threads writing to clients, waited for as the server exits.
     pub writers: crate::conn::Writers,
+    /// The last client id handed out; shared with every accept thread.
+    client_ids: crate::conn::ClientIds,
     /// Other users `server-access` admits; shared with the accept thread.
     pub acl: crate::access::SharedAcl,
     /// Who could open the endpoint when it was bound (`socket-access`).
@@ -454,6 +454,9 @@ pub struct Server {
     pub in_hook: bool,
     /// The command running now, for `#{command}`.
     pub running: Option<&'static str>,
+    /// The command running now has a read-only list's authority: its formats
+    /// start no jobs, and it may name no client but its own.
+    pub read_only_run: bool,
     /// While a hook's commands run, the command that fired it, which
     /// `#{command}` is in them, as tmux 3.8's hooks_insert_event.
     pub hook_fired_by: Option<&'static str>,
@@ -616,6 +619,7 @@ impl Server {
             clipboard: crate::clipboard::Local::default(),
             owner: String::new(),
             writers: crate::conn::Writers::default(),
+            client_ids: crate::conn::ClientIds::default(),
             acl: crate::access::SharedAcl::default(),
             socket_access: tmxr_proto::socket::Access::Owner,
             hooks,
@@ -629,6 +633,7 @@ impl Server {
             config_error: None,
             in_hook: false,
             running: None,
+            read_only_run: false,
             source_depth: 0,
             sent_key_depth: 0,
             last_save: Instant::now(),
@@ -809,9 +814,12 @@ impl Server {
         let acl = std::sync::Arc::clone(&self.acl);
         let owner = self.owner.clone();
         let writers = std::sync::Arc::clone(&self.writers);
+        let ids = std::sync::Arc::clone(&self.client_ids);
         std::thread::Builder::new()
             .name("tmxr-accept".into())
-            .spawn(move || crate::conn::accept_loop(listener, events, &acl, &owner, &writers))
+            .spawn(move || {
+                crate::conn::accept_loop(listener, events, &acl, &owner, &writers, &ids);
+            })
             .map(drop)
     }
 
@@ -848,33 +856,36 @@ impl Server {
 
     fn handle(&mut self, ev: Event) {
         match ev {
-            Event::Connected {
-                id,
-                tx,
-                user,
-                read_only,
-            } => {
-                self.live_state_dirty = true;
-                self.clients.insert(
-                    id,
-                    Client {
+            Event::Connected { id, tx, user } => {
+                // One not admitted is dropped, its queue with it, which
+                // closes the connection.
+                if let Some(rights) = self.admitted(&user) {
+                    self.live_state_dirty = true;
+                    self.clients.insert(
                         id,
-                        tx,
-                        hello: None,
-                        att: None,
+                        Client {
+                            id,
+                            tx,
+                            hello: None,
+                            att: None,
+                            user,
+                            rights,
+                            ignore_size: false,
+                            no_detach_on_destroy: false,
+                            stdin: None,
+                            created: std::time::SystemTime::now(),
+                            terminal_colours: (None, None),
+                            theme: None,
+                            colours_asked: None,
+                            control: false,
+                        },
+                    );
+                } else {
+                    warn!(
                         user,
-                        user_read_only: read_only,
-                        attach_read_only: false,
-                        ignore_size: false,
-                        no_detach_on_destroy: false,
-                        stdin: None,
-                        created: std::time::SystemTime::now(),
-                        terminal_colours: (None, None),
-                        theme: None,
-                        colours_asked: None,
-                        control: false,
-                    },
-                );
+                        "dropped a connection from a user server-access does not admit"
+                    );
+                }
             }
             Event::Disconnected(id) => {
                 self.live_state_dirty = true;
@@ -1056,7 +1067,7 @@ impl Server {
                     .filter_map(|c| {
                         c.att
                             .as_ref()
-                            .map(|a| (c.id, a.session, c.attach_read_only))
+                            .map(|a| (c.id, a.session, c.rights.attach_read_only()))
                     })
                     .collect();
                 for (cid, session, read_only) in attached {
@@ -1170,6 +1181,7 @@ impl Server {
                 }
                 if let Some(t) = hello.terminal.as_mut() {
                     (t.cols, t.rows) = terminal_size(t.cols, t.rows);
+                    terminal_names::keep_safe_names(t);
                 }
                 if let Some(c) = self.clients.get_mut(&id) {
                     c.hello = Some(hello);
@@ -1232,7 +1244,8 @@ impl Server {
                     a.last_input = Instant::now();
                 }
                 if let ClientMsg::LockFailed(why) = msg {
-                    self.show_message(id, why);
+                    let read_only = self.ctx_of(id).authority.read_only();
+                    self.show_caused(id, read_only, why);
                 }
             }
         }
@@ -1298,13 +1311,15 @@ impl Server {
                         pid == self.pid || instance == Some(self.instance_id)
                     })
             });
+        let ctx = self.ctx_of(id);
+        // A read-only client's directory and environment go nowhere, its
+        // commands' hooks included.
+        let gives = hello.filter(|_| !ctx.authority.read_only());
         Ctx {
-            client: Some(id),
             pane,
-            key: None,
-            cwd: hello.map(|h| PathBuf::from(&h.cwd)),
-            env: hello.map(|h| h.env.clone()).unwrap_or_default(),
-            mouse: None,
+            cwd: gives.map(|h| PathBuf::from(&h.cwd)),
+            env: gives.map(|h| h.env.clone()).unwrap_or_default(),
+            ..ctx
         }
     }
 
@@ -1324,7 +1339,7 @@ impl Server {
             Some(session) if self.client_terminal(id).is_some() => {
                 self.attach(id, session);
                 if !out.stderr.is_empty() {
-                    self.show_message(id, out.stderr);
+                    self.show_caused(id, ctx.authority.read_only(), out.stderr);
                 }
             }
             _ => self.finish_command(id, out),
@@ -1352,37 +1367,9 @@ impl Server {
     /// Keep `msg` for `show-messages`, the oldest going past
     /// `message-limit`.
     pub fn log_message(&mut self, msg: String) {
-        self.messages.push_back(msg);
+        self.messages.push_back(message_log::printable(&msg));
         while self.messages.len() > self.cfg.message_limit {
             self.messages.pop_front();
-        }
-    }
-
-    pub fn show_message(&mut self, id: ClientId, msg: String) {
-        self.show_message_for(id, msg, None, false, false);
-    }
-
-    /// Show `msg` on client `id` for `delay` milliseconds, else for the
-    /// session's `display-time`; 0 keeps it until a key, as tmux's. With
-    /// `keep`, a key does not take a timed message down
-    /// (`display-message -N`). A `styled` message's `#[…]` are styles,
-    /// as tmux's for `display-message`; others' are text.
-    pub fn show_message_for(
-        &mut self,
-        id: ClientId,
-        msg: String,
-        delay: Option<u64>,
-        keep: bool,
-        styled: bool,
-    ) {
-        self.log_message(msg.clone());
-        let time = delay.unwrap_or_else(|| self.client_session_options(id).display_time);
-        let until = (time > 0).then(|| Instant::now() + Duration::from_millis(time));
-        if let Some(a) = self.clients.get_mut(&id).and_then(|c| c.att.as_mut()) {
-            a.message_keep = keep && until.is_some();
-            a.message_styled = styled;
-            a.message = Some((msg, until));
-            a.dirty = true;
         }
     }
 
@@ -1986,6 +1973,8 @@ pub(crate) fn config_file(source: tmxr_config::ConfigSource) -> Option<PathBuf> 
 
 #[cfg(test)]
 mod tests {
+    mod rebind;
+
     use super::*;
     use testing::{
         attached,

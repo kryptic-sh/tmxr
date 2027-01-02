@@ -33,15 +33,18 @@ pub fn speaks(srv: &Server, id: ClientId) -> bool {
 
 /// Where a key client `id` types goes when it runs no bind: the program
 /// keys go to past its overlay ([`target`]), the active pane's when no
-/// mode in it reads keys, no key table is held and the client is not
-/// read-only. `None` where tmxr reads the keys itself.
+/// mode in it reads keys and no key table is held. `None` where tmxr reads
+/// the keys itself, and for a read-only client.
 pub fn keys_to(srv: &Server, id: ClientId) -> Option<KeyTarget> {
+    if srv.client_read_only(id) {
+        return None;
+    }
     let att = srv.clients.get(&id)?.att.as_ref()?;
     target(att.overlay.as_ref(), || {
         let pane = srv
             .active_pane_of_session(att.session)
             .filter(|&p| !crate::mouse::in_mode(srv, p))?;
-        let held = att.table != srv.default_key_table(att.session) || srv.client_read_only(id);
+        let held = att.table != srv.default_key_table(att.session);
         (!held).then_some(pane)
     })
 }
