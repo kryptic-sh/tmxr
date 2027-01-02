@@ -54,13 +54,19 @@ pub(super) fn run(
             let cwd = cwd_arg(srv, ctx, Some(pid), a)
                 .or_else(|| srv.panes.get(&pid).map(|p| p.start_cwd.clone()))
                 .unwrap_or_else(crate::util::home_dir);
-            // -Z: the window zoomed on the active pane after, zoomed before
-            // or not, as tmux's.
-            let zoom = srv.push_zoom(wid, true, a.has('Z'));
             // -I with no command, or an empty command: an empty pane, as
             // tmux's SPAWN_EMPTY; -I shows the client's input in it.
             let input = a.has('I') && pos.is_empty();
             let empty = input || matches!(pos, [only] if only.is_empty());
+            // Taken before anything changes, so refused input makes no pane.
+            let stdin = if input {
+                super::take_stdin(srv, ctx)?
+            } else {
+                None
+            };
+            // -Z: the window zoomed on the active pane after, zoomed before
+            // or not, as tmux's.
+            let zoom = srv.push_zoom(wid, true, a.has('Z'));
             let (new, close) = srv.split_pane(
                 pid,
                 a.has('h'),
@@ -74,7 +80,7 @@ pub(super) fn run(
             )?;
             if !close {
                 srv.pop_zoom(wid, zoom);
-                if input && let Some(bytes) = super::take_stdin(srv, ctx) {
+                if let Some(bytes) = stdin {
                     srv.feed_empty_pane(new, &bytes)?;
                 }
             }

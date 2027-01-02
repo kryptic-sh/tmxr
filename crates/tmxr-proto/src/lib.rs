@@ -43,8 +43,9 @@ pub const PROTOCOL_VERSION: u32 = 17;
 pub const SPAWN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// The most bytes of standard input one [`ClientMsg::Stdin`] carries, and
-/// of a reply's output one [`ServerMsg::Output`] carries, so input or a
-/// reply of any size stays under [`codec::MAX_FRAME`].
+/// of a reply's output one [`ServerMsg::Output`] carries, so that each frame
+/// stays under [`codec::MAX_FRAME`]. The server takes a limited total of
+/// standard input.
 pub const STDIN_PIECE: usize = 1 << 20;
 
 /// First message a client sends.
@@ -146,7 +147,8 @@ pub enum ClientMsg {
     LockFailed(String),
     /// The client's standard input, sent before a [`ClientMsg::Command`]
     /// that reads it (`load-buffer -`), in pieces of at most
-    /// [`STDIN_PIECE`] bytes, which the server joins.
+    /// [`STDIN_PIECE`] bytes, which the server joins up to a limited total;
+    /// past it, the command that reads it fails.
     Stdin(Vec<u8>),
 }
 

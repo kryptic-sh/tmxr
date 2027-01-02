@@ -35,7 +35,7 @@ pub fn with_client(hello: Option<Hello>) -> (Server, mpsc::Receiver<ServerMsg>) 
             rights: crate::rights::Rights::default(),
             ignore_size: false,
             no_detach_on_destroy: false,
-            stdin: None,
+            stdin: crate::server::ClientStdin::default(),
             created: std::time::SystemTime::now(),
             terminal_colours: (None, None),
             theme: None,

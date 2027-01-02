@@ -5,7 +5,8 @@
 //! come from that client's environment, not the server's, which may be from
 //! a session long gone (a server outlives a logout) or have none at all (a
 //! server started from a TTY). A client over SSH gets OSC 52 only, its
-//! desktop being elsewhere.
+//! desktop being elsewhere. A read-only client's environment is never used
+//! (`Server::desktop_env`).
 //!
 //! On Linux and the BSDs a Wayland or X11 selection lives only as long as
 //! the process that set it serves it, so each copy runs `tmxr __clipboard`
@@ -13,6 +14,9 @@
 //! input and serves it until the next copy replaces it (the server stops
 //! the previous helper) or the server is gone. On macOS and Windows the
 //! clipboard keeps a copy by itself, so it is set from the server.
+
+use crate::model::ClientId;
+use crate::server::Server;
 
 /// The argument that makes `tmxr` the clipboard helper.
 pub const CLIPBOARD_ARG: &str = "__clipboard";
@@ -44,15 +48,38 @@ pub struct Local {
     helper: Option<std::process::Child>,
 }
 
+impl Server {
+    /// The environment naming the desktop a copy goes to: that of `named` if
+    /// it can write, else of the attached client that can which was last
+    /// typed in. `None` with no such client: the copy then goes by the
+    /// server's own environment, as with no client attached.
+    pub(crate) fn desktop_env(&self, named: Option<ClientId>) -> Option<&[(String, String)]> {
+        let client = named
+            .and_then(|id| self.clients.get(&id))
+            .filter(|c| !c.read_only())
+            .or_else(|| {
+                self.clients
+                    .values()
+                    .filter(|c| !c.read_only())
+                    .filter_map(|c| c.att.as_ref().map(|a| (c, a.last_input)))
+                    .max_by_key(|(_, typed)| *typed)
+                    .map(|(c, _)| c)
+            });
+        client
+            .and_then(|c| c.hello.as_ref())
+            .map(|h| h.env.as_slice())
+    }
+}
+
 /// Whether the environment `var` reads is an SSH session's.
 fn remote(var: impl Fn(&str) -> Option<String>) -> bool {
     SSH_VARS.iter().any(|name| var(name).is_some())
 }
 
 impl Local {
-    /// Put `text` on the desktop clipboard of the client whose environment
-    /// is `env`, or the server's own without one; best effort, as the desktop
-    /// may be gone.
+    /// Put `text` on the desktop clipboard that `env`, a client's
+    /// environment, names, or the server's own without one; best effort, as
+    /// the desktop may be gone.
     pub fn copy(&mut self, text: &str, env: Option<&[(String, String)]>) {
         let var = |name: &str| match env {
             Some(env) => env.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone()),

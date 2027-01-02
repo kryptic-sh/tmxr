@@ -10,6 +10,7 @@ mod panes;
 mod releases;
 mod shell;
 pub mod signals;
+mod stdin;
 mod terminal_names;
 #[cfg(test)]
 pub(crate) mod testing;
@@ -22,6 +23,7 @@ pub use shell::{
     shell_succeeds,
     shell_text,
 };
+pub use stdin::ClientStdin;
 
 use std::borrow::Cow;
 use std::collections::{
@@ -151,7 +153,7 @@ pub struct Client {
     /// `detach-on-destroy` would detach it, it moves to another session.
     pub no_detach_on_destroy: bool,
     /// The standard input it sent for `load-buffer -`, until that takes it.
-    pub stdin: Option<Vec<u8>>,
+    pub stdin: ClientStdin,
     /// When it connected (`#{client_created}`).
     pub created: std::time::SystemTime,
     /// The default foreground and background colours its terminal said
@@ -872,7 +874,7 @@ impl Server {
                             rights,
                             ignore_size: false,
                             no_detach_on_destroy: false,
-                            stdin: None,
+                            stdin: ClientStdin::default(),
                             created: std::time::SystemTime::now(),
                             terminal_colours: (None, None),
                             theme: None,
@@ -1197,6 +1199,9 @@ impl Server {
                     self.finish_command(id, Outcome::error("no hello".into()));
                     return;
                 }
+                if self.refuse_long_stdin(id) {
+                    return;
+                }
                 let argv = if argv.is_empty() {
                     let hello = self.clients.get(&id).and_then(|c| c.hello.as_ref());
                     bare_command(hello.map_or("", |h| h.cwd.as_str()))
@@ -1207,12 +1212,7 @@ impl Server {
                 let out = crate::cmds::run_argv_list(self, &ctx, &argv);
                 self.conclude_command(id, &ctx, out);
             }
-            // The client's input comes in pieces, joined here.
-            ClientMsg::Stdin(data) => {
-                if let Some(c) = self.clients.get_mut(&id) {
-                    c.stdin.get_or_insert_with(Vec::new).extend(data);
-                }
-            }
+            ClientMsg::Stdin(data) => self.stdin_piece(id, data, stdin::STDIN_MAX_BYTES),
             ClientMsg::Input(events) => self.inputs(id, events),
             ClientMsg::Resize {
                 cols,
@@ -1452,8 +1452,8 @@ impl Server {
     }
 
     /// Put text on the clipboard: OSC 52 to every attached client (works
-    /// locally and over SSH), plus the local desktop's of the client last
-    /// typed in.
+    /// locally and over SSH), plus the local desktop's
+    /// (`Server::desktop_env`).
     pub fn set_clipboard(&mut self, text: &str) {
         if self.cfg.set_clipboard == "off" {
             return;
@@ -1463,20 +1463,10 @@ impl Server {
         self.local_clipboard(None, text);
     }
 
-    /// The local desktop's clipboard of `client`, else of the attached
-    /// client last typed in, else of the server's own environment.
+    /// The local desktop's clipboard that [`Server::desktop_env`] names for
+    /// `client`.
     fn local_clipboard(&mut self, client: Option<ClientId>, text: &str) {
-        let client = client.or_else(|| {
-            self.clients
-                .values()
-                .filter_map(|c| c.att.as_ref().map(|a| (c.id, a.last_input)))
-                .max_by_key(|(_, t)| *t)
-                .map(|(id, _)| id)
-        });
-        let env = client
-            .and_then(|id| self.clients.get(&id))
-            .and_then(|c| c.hello.as_ref())
-            .map(|h| h.env.clone());
+        let env = self.desktop_env(client).map(<[_]>::to_vec);
         self.clipboard.copy(text, env.as_deref());
     }
 

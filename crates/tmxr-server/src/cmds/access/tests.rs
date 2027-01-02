@@ -9,6 +9,7 @@ use ttyr::event::{
 };
 
 mod authority;
+mod desktop;
 mod guards;
 
 use crate::cmds::{
@@ -46,6 +47,25 @@ fn read_only_names_are_commands() {
             tmxr_command::lookup(name).is_ok_and(|c| c.name == *name),
             "{name} is not a command name"
         );
+    }
+}
+
+#[test]
+fn a_read_only_client_is_shown_no_environment() {
+    for how in BOTH {
+        let mut f = fixture();
+        f.write(&["set-environment", "-g", "TMXR_TEST_NAME", "value"]);
+        f.write(&["show-environment", "-g"]);
+        f.read_only(how, ATTACHED);
+        for argv in [
+            &["show-environment", "-g"][..],
+            &["show-environment", "-g", "TMXR_TEST_NAME"],
+            &["showenv"],
+        ] {
+            let out = f.run(ATTACHED, argv);
+            assert_ne!(out.status, 0, "{how:?} {argv:?}");
+            assert_eq!(out.stdout, "", "{how:?} {argv:?}");
+        }
     }
 }
 
@@ -108,7 +128,7 @@ fn add_client(srv: &mut Server, id: ClientId, attaches: bool) {
             rights: crate::rights::Rights::default(),
             ignore_size: false,
             no_detach_on_destroy: false,
-            stdin: None,
+            stdin: crate::server::ClientStdin::default(),
             created: std::time::SystemTime::now(),
             terminal_colours: (None, None),
             theme: None,
@@ -313,7 +333,8 @@ fn a_read_only_client_writes_nothing_to_an_empty_pane() {
             .0;
         let target = format!("%{pane}");
         f.read_only(how, SHELL);
-        f.srv.clients.get_mut(&SHELL).unwrap().stdin = Some(b"injected".to_vec());
+        f.srv.clients.get_mut(&SHELL).unwrap().stdin =
+            crate::server::ClientStdin::Held(b"injected".to_vec());
         let out = f.run(SHELL, &["display-message", "-p", "-I", "-t", &target]);
         assert_ne!(out.status, 0, "{how:?}");
         let screen = f.srv.panes[&pane].emu.screen().contents();

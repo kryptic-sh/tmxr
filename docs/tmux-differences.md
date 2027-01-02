@@ -46,6 +46,8 @@ Differences the oracle knows are in
   window, directory or environment, or runs `#(…)`. Its terminal reports, its
   size and `switch-client -r` still count
   ([read-only clients](protocol.md#read-only-clients)).
+- Standard input for `load-buffer -` and `-I` is taken up to `STDIN_MAX_BYTES`;
+  past it the command fails.
 - Client flags `-f` takes only `read-only`, `ignore-size` and
   `no-detach-on-destroy`: the rest need control mode or a per-client active
   pane.

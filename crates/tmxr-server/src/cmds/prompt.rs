@@ -329,7 +329,7 @@ pub(super) fn run(
                 let Some((_, _, pane)) = target else {
                     return Ok(true);
                 };
-                if let Some(bytes) = super::take_stdin(srv, ctx) {
+                if let Some(bytes) = super::take_stdin(srv, ctx)? {
                     srv.feed_empty_pane(pane, &bytes)?;
                 } else if srv.panes.get(&pane).is_some_and(|p| !p.pty.is_empty()) {
                     return Err("pane is not empty".into());

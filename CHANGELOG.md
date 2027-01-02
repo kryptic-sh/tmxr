@@ -19,6 +19,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **What a read-only client does no longer reaches the message log or paste
   detection,** and logged messages hold no control characters.
 - **A `server-access` change also applies to a connection still being taken.**
+- **A copy to the desktop clipboard takes its display variables only from a
+  client that can write,** or from the server's own environment when there is
+  none, also when `-t` names a read-only client.
+- **A read-only client may not run `show-environment`,** as in tmux.
+- **The standard input a client sends for `load-buffer -` or `-I` is limited to
+  64 MiB.** Longer input is refused, and the command does not run.
 - **A client's `TERM` and tty name are taken only if made of the characters
   terminals' names use,** so `#{client_termname}` and `#{client_tty}` are safe
   in shell commands.

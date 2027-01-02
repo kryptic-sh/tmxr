@@ -31,7 +31,6 @@ pub const READ_ONLY: &[&str] = &[
     "list-sessions",
     "list-windows",
     "show-buffer",
-    "show-environment",
     "show-hooks",
     "show-messages",
     "show-options",

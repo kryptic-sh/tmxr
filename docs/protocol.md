@@ -59,7 +59,11 @@ no pane or popup and change no other client, and no session's current window,
 directory or environment.
 
 - It runs only the commands in `cmds::access::READ_ONLY`, and of those none that
-  by its flags or its target would do more.
+  by its flags or its target would do more. `show-environment` is not in that
+  list.
+- Its environment never names the desktop a copy goes to. The copy goes by the
+  client that can write which was last typed in, or by the server's own
+  environment when there is none.
 - The formats of a command it runs start no jobs: `#(…)` shows nothing. The
   owner's formats (status line, titles, hooks) run theirs as for any client.
 - A command list takes its authority (`rights::Authority`) as it starts and
@@ -94,12 +98,16 @@ What a read-only client still does:
 
 Each message is a little-endian `u32` length and a `postcard` body; a frame past
 `MAX_FRAME` closes the connection, and nothing is allocated from a length past
-it. Input and output of any size go in pieces (`STDIN_PIECE`).
+it. Standard input and command output go in pieces (`STDIN_PIECE`).
 
 A connection starts with a `Hello` each way, then the client sends one
 `Command`. An attaching command turns the connection into an attached client;
 any other gets one `CommandResult` and the connection closes.
 
+- A client's `Stdin` pieces are joined up to `STDIN_MAX_BYTES` in all. Past that
+  the server keeps none of it and answers the `Command` with an error, without
+  running it. Input that passes the limit after the `Command`, while its list
+  waits, fails the command that reads it.
 - A protocol mismatch is reported with both versions, never tolerated.
 - The events a client reads together travel in one `Input`, as tmux takes one
   read of its terminal: a menu or popup open when they arrive takes them.

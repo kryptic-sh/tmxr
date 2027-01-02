@@ -351,9 +351,12 @@ fn print_new(
 /// expanded with the item's variables; `None` when `-f`'s filter expands to
 /// nothing or `0` for it, as tmux's filters.
 /// The command client's standard input, which it sent ahead for a command
-/// that reads it ([`tmxr_command::reads_stdin`]).
-fn take_stdin(srv: &mut Server, ctx: &Ctx) -> Option<Vec<u8>> {
-    srv.clients.get_mut(&ctx.client?)?.stdin.take()
+/// that reads it ([`tmxr_command::reads_stdin`]); an error if it sent more
+/// than is taken.
+fn take_stdin(srv: &mut Server, ctx: &Ctx) -> Result<Option<Vec<u8>>, String> {
+    ctx.client
+        .and_then(|id| srv.clients.get_mut(&id))
+        .map_or(Ok(None), |c| c.stdin.take())
 }
 
 /// Whether an expanded format counts as true, as tmux's format_true: it
